@@ -40,6 +40,9 @@ jobs:
       - name: Run quality gate (typecheck + lint + unit)
         run: pnpm check
 
+      - name: Check Drizzle migration drift
+        run: pnpm db:check
+
       - name: Build production bundle
         run: pnpm build
 
