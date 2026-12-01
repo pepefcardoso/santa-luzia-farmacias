@@ -30,6 +30,7 @@ export default function FaqSection() {
               </summary>
               <p
                 className="px-5 pb-5 text-sm text-ink-muted"
+                // eslint-disable-next-line react/no-danger -- static constant FAQ HTML from lib/data.ts
                 dangerouslySetInnerHTML={{ __html: faq.answerHtml }}
               />
             </details>

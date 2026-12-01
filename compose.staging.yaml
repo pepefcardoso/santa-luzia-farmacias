@@ -1,0 +1,39 @@
+# F0-08: Staging override for docker-compose.yml
+# Usage: docker compose -p santaluzia-staging --env-file .env.staging -f docker-compose.yml -f compose.staging.yaml up -d
+services:
+  web:
+    container_name: santaluzia-staging-web
+    env_file:
+      - .env.staging
+    volumes:
+      - app_staging_uploads:/app/uploads
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.santaluzia-staging.rule=Host(`staging.santaluziafarmacias.com.br`)"
+      - "traefik.http.routers.santaluzia-staging.entrypoints=websecure"
+      - "traefik.http.routers.santaluzia-staging.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.santaluzia-staging.middlewares=security-headers@file,santaluzia-staging-auth,santaluzia-staging-noindex"
+      - "traefik.http.routers.santaluzia-staging.service=santaluzia-staging"
+      - "traefik.http.services.santaluzia-staging.loadbalancer.server.port=3000"
+      # Basic Auth hash generated via htpasswd -nbB (escape $ as $$ in .env.staging)
+      - "traefik.http.middlewares.santaluzia-staging-auth.basicauth.users=${STAGING_BASIC_AUTH_USERS:?STAGING_BASIC_AUTH_USERS is required}"
+      # Prevent search engine indexing on staging (F0-08 AC-4)
+      - "traefik.http.middlewares.santaluzia-staging-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow, noarchive"
+
+  db:
+    container_name: santaluzia-staging-db
+    env_file:
+      - .env.staging
+    volumes:
+      - pg_staging_data:/var/lib/postgresql/data
+      - ./docker/db/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./docker/db/init:/docker-entrypoint-initdb.d:ro
+
+  worker:
+    container_name: santaluzia-staging-worker
+    env_file:
+      - .env.staging
+
+volumes:
+  pg_staging_data:
+  app_staging_uploads:

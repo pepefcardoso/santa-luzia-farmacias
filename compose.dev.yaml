@@ -1,0 +1,32 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: santaluzia-dev-db
+    restart: unless-stopped
+    shm_size: 256m
+    environment:
+      POSTGRES_DB: santaluzia_dev
+      POSTGRES_USER: migrator
+      POSTGRES_PASSWORD: dev_migrator_password
+      APP_DB_PASSWORD: dev_app_password
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg_dev_data:/var/lib/postgresql/data
+      - ./docker/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U migrator -d santaluzia_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.24
+    container_name: santaluzia-dev-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1025:1025" # SMTP
+      - "127.0.0.1:8025:8025" # Web UI
+
+volumes:
+  pg_dev_data:

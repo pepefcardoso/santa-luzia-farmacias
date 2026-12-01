@@ -1,0 +1,96 @@
+import "server-only";
+import { z } from "zod";
+
+export const publicEnvSchema = z.object({
+  NEXT_PUBLIC_APP_URL: z.url().default("http://localhost:3000"),
+});
+
+export const serverEnvSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  APP_VERSION: z.string().min(1).default("0.2.0"),
+  APP_COMMIT_SHA: z.string().min(1).default("local"),
+  LOG_LEVEL: z
+    .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+    .default("info"),
+  DATABASE_URL: z.string().min(1).optional(),
+  DATABASE_MIGRATOR_URL: z.string().min(1).optional(),
+  SENTRY_DSN: z.url().optional(),
+  SENTRY_ENVIRONMENT: z.string().min(1).optional(),
+});
+
+export const envSchema = publicEnvSchema.extend(serverEnvSchema.shape);
+
+export type PublicEnv = z.infer<typeof publicEnvSchema>;
+export type ServerEnv = z.infer<typeof serverEnvSchema>;
+export type AppEnv = z.infer<typeof envSchema>;
+
+export class EnvValidationError extends Error {
+  readonly invalidKeys: readonly string[];
+
+  constructor(invalidKeys: readonly string[]) {
+    super(
+      `Invalid or missing environment variables: ${invalidKeys.join(", ")}`,
+    );
+    this.name = "EnvValidationError";
+    this.invalidKeys = invalidKeys;
+  }
+}
+
+function normalizeSource(
+  source: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const cleaned: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(source)) {
+    cleaned[key] = value === "" ? undefined : value;
+  }
+  return cleaned;
+}
+
+export function parseEnv(
+  source: Record<string, string | undefined> = process.env,
+  schema: z.ZodObject<z.ZodRawShape> = envSchema,
+): AppEnv {
+  const result = schema.safeParse(normalizeSource(source));
+  if (!result.success) {
+    const keys = Array.from(
+      new Set(
+        result.error.issues.map((issue) =>
+          issue.path.length > 0 ? String(issue.path[0]) : "UNKNOWN",
+        ),
+      ),
+    ).sort();
+    throw new EnvValidationError(keys);
+  }
+  return result.data as AppEnv;
+}
+
+export function parseRequiredEnv<T extends z.ZodObject<z.ZodRawShape>>(
+  schema: T,
+  source: Record<string, string | undefined> = process.env,
+): z.infer<T> {
+  const result = schema.safeParse(normalizeSource(source));
+  if (!result.success) {
+    const keys = Array.from(
+      new Set(
+        result.error.issues.map((issue) =>
+          issue.path.length > 0 ? String(issue.path[0]) : "UNKNOWN",
+        ),
+      ),
+    ).sort();
+    throw new EnvValidationError(keys);
+  }
+  return result.data;
+}
+
+let cachedEnv: AppEnv | undefined;
+
+export function getEnv(): AppEnv {
+  if (!cachedEnv) {
+    cachedEnv = parseEnv(process.env);
+  }
+  return cachedEnv;
+}
+
+export function resetEnvCacheForTests(): void {
+  cachedEnv = undefined;
+}

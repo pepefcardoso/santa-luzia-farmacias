@@ -5,7 +5,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: "*",
       allow: "/",
-      disallow: ["/go/"],
+      disallow: ["/admin", "/conta", "/checkout", "/pagar", "/api", "/go/"],
     },
     sitemap: "https://santaluziafarmacias.com.br/sitemap.xml",
   };

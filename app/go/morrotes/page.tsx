@@ -1,9 +1,8 @@
 import { redirect } from "next/navigation";
+import { buildWhatsAppUrl } from "@/lib/data";
 
 export default function GoMorrotes() {
-  const number = "5548974008106";
-  const message = "Olá! Vim pelo site e gostaria de mais informações. (Unidade Morrotes)";
-  const url = `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
-  
-  redirect(url);
+  const message =
+    "Olá! Vim pelo site e gostaria de mais informações. (Unidade Morrotes)";
+  redirect(buildWhatsAppUrl(2, message));
 }

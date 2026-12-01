@@ -44,6 +44,14 @@ export const UNITS: Record<UnitId, Unit> = {
   },
 };
 
+export function buildWhatsAppUrl(unitId: UnitId, message?: string): string {
+  const number = UNITS[unitId].phone;
+  if (!message) {
+    return `https://wa.me/${number}`;
+  }
+  return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
+}
+
 export const SERVICES = [
   {
     title: "Entrega",

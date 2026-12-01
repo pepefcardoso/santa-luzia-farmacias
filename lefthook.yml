@@ -1,0 +1,8 @@
+pre-commit:
+  parallel: true
+  commands:
+    lint-staged:
+      glob: "*.{ts,tsx,mts,mjs,js}"
+      run: pnpm exec eslint {staged_files}
+    gitleaks:
+      run: gitleaks protect --staged --no-banner --redact

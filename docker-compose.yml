@@ -1,18 +1,28 @@
 services:
   web:
+    image: ${APP_IMAGE:-santaluzia-web:local}
     build: .
     container_name: santaluzia-web
     restart: unless-stopped
-    mem_limit: 512m
-    networks:
-      - traefik-public
+    mem_limit: 1g
+    env_file:
+      - .env
     environment:
       - NODE_ENV=production
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - traefik-public
+      - internal
+    volumes:
+      - app_uploads:/app/uploads
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 20s
     logging:
       driver: "json-file"
       options:
@@ -35,6 +45,71 @@ services:
       - "traefik.http.middlewares.santaluzia-www-redirect.redirectregex.replacement=https://santaluziafarmacias.com.br/$${1}"
       - "traefik.http.middlewares.santaluzia-www-redirect.redirectregex.permanent=true"
 
+  db:
+    image: postgres:17-alpine
+    container_name: santaluzia-db
+    restart: unless-stopped
+    mem_limit: 2g
+    shm_size: 256m
+    user: postgres
+    env_file:
+      - .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-santaluzia}
+      POSTGRES_USER: ${POSTGRES_USER:-migrator}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+    # Explicitly no host ports: DB is reachable only over the internal Docker network.
+    networks:
+      - internal
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./docker/db/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./docker/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-migrator} -d $${POSTGRES_DB:-santaluzia}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  worker:
+    image: ${APP_IMAGE:-santaluzia-web:local}
+    container_name: santaluzia-worker
+    profiles: ["worker"]
+    restart: unless-stopped
+    mem_limit: 512m
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+    command: ["node", "-e", "console.log('Worker placeholder idle'); setInterval(() => {}, 60000);"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - internal
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  pg_data:
+  app_uploads:
+
 networks:
   traefik-public:
     external: true
+  internal:
+    internal: true
