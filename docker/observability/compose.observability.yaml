@@ -1,0 +1,110 @@
+# F0-10: Self-hosted observability stack (GlitchTip + Uptime Kuma)
+# Runs in its own Compose project on the VPS, sharing only traefik-public.
+# Both UIs require authentication and emit X-Robots-Tag: noindex, nofollow (AC-3).
+services:
+  glitchtip-db:
+    image: postgres:17-alpine
+    container_name: obs-glitchtip-db
+    restart: unless-stopped
+    mem_limit: 256m
+    env_file:
+      - .env.observability
+    environment:
+      POSTGRES_DB: glitchtip
+      POSTGRES_USER: glitchtip
+      POSTGRES_PASSWORD: ${GLITCHTIP_DB_PASSWORD:?GLITCHTIP_DB_PASSWORD is required}
+    networks:
+      - obs-internal
+    volumes:
+      - glitchtip_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U glitchtip -d glitchtip"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  glitchtip-valkey:
+    image: valkey/valkey:8-alpine
+    container_name: obs-glitchtip-valkey
+    restart: unless-stopped
+    mem_limit: 64m
+    networks:
+      - obs-internal
+
+  glitchtip-web:
+    image: glitchtip/glitchtip:v4.2
+    container_name: obs-glitchtip-web
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      glitchtip-db:
+        condition: service_healthy
+      glitchtip-valkey:
+        condition: service_started
+    env_file:
+      - .env.observability
+    environment:
+      DATABASE_URL: postgres://glitchtip:${GLITCHTIP_DB_PASSWORD}@glitchtip-db:5432/glitchtip
+      REDIS_URL: redis://glitchtip-valkey:6379/0
+      GLITCHTIP_DOMAIN: https://glitchtip.santaluziafarmacias.com.br
+      ENABLE_USER_REGISTRATION: "false"
+      ENABLE_ORGANIZATION_CREATION: "false"
+      GLITCHTIP_MAX_EVENT_LIFE_DAYS: "30"
+    networks:
+      - traefik-public
+      - obs-internal
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.glitchtip.rule=Host(`glitchtip.santaluziafarmacias.com.br`)"
+      - "traefik.http.routers.glitchtip.entrypoints=websecure"
+      - "traefik.http.routers.glitchtip.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.glitchtip.middlewares=security-headers@file,obs-noindex"
+      - "traefik.http.services.glitchtip.loadbalancer.server.port=8000"
+      - "traefik.http.middlewares.obs-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow, noarchive"
+
+  glitchtip-worker:
+    image: glitchtip/glitchtip:v4.2
+    container_name: obs-glitchtip-worker
+    restart: unless-stopped
+    mem_limit: 384m
+    command: ./bin/run-celery-with-beat.sh
+    depends_on:
+      glitchtip-db:
+        condition: service_healthy
+      glitchtip-valkey:
+        condition: service_started
+    env_file:
+      - .env.observability
+    environment:
+      DATABASE_URL: postgres://glitchtip:${GLITCHTIP_DB_PASSWORD}@glitchtip-db:5432/glitchtip
+      REDIS_URL: redis://glitchtip-valkey:6379/0
+      GLITCHTIP_MAX_EVENT_LIFE_DAYS: "30"
+    networks:
+      - obs-internal
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: obs-uptime-kuma
+    restart: unless-stopped
+    mem_limit: 256m
+    networks:
+      - traefik-public
+    volumes:
+      - uptime_kuma_data:/app/data
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.uptime.rule=Host(`status.santaluziafarmacias.com.br`)"
+      - "traefik.http.routers.uptime.entrypoints=websecure"
+      - "traefik.http.routers.uptime.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.uptime.middlewares=security-headers@file,obs-noindex"
+      - "traefik.http.services.uptime.loadbalancer.server.port=3001"
+
+volumes:
+  glitchtip_db_data:
+  uptime_kuma_data:
+
+networks:
+  traefik-public:
+    external: true
+  obs-internal:
+    internal: true
