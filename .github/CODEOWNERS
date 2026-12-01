@@ -1,0 +1,14 @@
+# .github/CODEOWNERS
+
+/modules/identity/ @pepefcardoso
+/modules/payments/ @pepefcardoso
+/drizzle/ @pepefcardoso
+/lib/db/ @pepefcardoso
+/.github/ @pepefcardoso
+/Dockerfile @pepefcardoso
+/compose*.y*ml @pepefcardoso
+/docker/ @pepefcardoso
+/scripts/ @pepefcardoso
+/AGENTS.md @pepefcardoso
+/docs/adr/ @pepefcardoso
+/docs/security/ @pepefcardoso
