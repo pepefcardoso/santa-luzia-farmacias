@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Nunito, Nunito_Sans } from "next/font/google";
+import { UNITS } from "@/lib/data";
 import "./globals.css";
 
 const nunito = Nunito({
@@ -53,7 +54,7 @@ const jsonLdKM60 = {
   "name": "Farmácias Santa Luzia - Unidade KM 60",
   "image": "https://santaluziafarmacias.com.br/img/fachada-unidade-1.jpg",
   "url": "https://santaluziafarmacias.com.br/#unidades",
-  "telephone": "+5548991565677",
+  "telephone": `+${UNITS[1].phone}`,
   "priceRange": "$$",
   "hasOfferCatalog": {
     "@type": "OfferCatalog",
@@ -106,7 +107,7 @@ const jsonLdMorrotes = {
   "name": "Farmácias Santa Luzia - Unidade Morrotes",
   "image": "https://santaluziafarmacias.com.br/img/fachada-unidade-2.jpg",
   "url": "https://santaluziafarmacias.com.br/#unidades",
-  "telephone": "+5548974008106",
+  "telephone": `+${UNITS[2].phone}`,
   "priceRange": "$$",
   "hasOfferCatalog": {
     "@type": "OfferCatalog",
