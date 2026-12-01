@@ -1,0 +1,25 @@
+# F0-09: Nightly encrypted backup service (pg_dump + uploads -> restic on B2/R2)
+# Run manually: docker compose -f compose.backup.yaml run --rm backup
+# Or schedule via host cron / systemd timer invoking scripts/backup.sh.
+services:
+  backup:
+    image: restic/restic:0.17.3
+    container_name: santaluzia-backup
+    profiles: ["backup"]
+    mem_limit: 512m
+    env_file:
+      - .env.backup
+    volumes:
+      - app_uploads:/data/uploads:ro
+      - backup_staging:/data/dump
+    networks:
+      - internal
+
+volumes:
+  app_uploads:
+    external: true
+  backup_staging:
+
+networks:
+  internal:
+    external: true
