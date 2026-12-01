@@ -207,16 +207,20 @@ export default function RootLayout({
     <html lang="pt-BR" className={`${nunito.variable} ${nunitoSans.variable}`}>
       <head>
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        {/* Static JSON-LD constants (permitted exception per AGENTS.md) */}
         <script
           type="application/ld+json"
+          // eslint-disable-next-line react/no-danger -- static JSON-LD constant
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLdKM60) }}
         />
         <script
           type="application/ld+json"
+          // eslint-disable-next-line react/no-danger -- static JSON-LD constant
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLdMorrotes) }}
         />
         <script
           type="application/ld+json"
+          // eslint-disable-next-line react/no-danger -- static JSON-LD constant
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLdFaq) }}
         />
       </head>
