@@ -5,7 +5,7 @@ Site institucional e plataforma de loja online (retirada e entrega em Tubarão-S
 ## Requisitos
 
 - Node.js 22 LTS (ver `.nvmrc`)
-- pnpm 12 (via Corepack: `corepack enable`)
+- pnpm 10 (`pnpm@10.28.2`, definido em `packageManager` no `package.json`, via Corepack: `corepack enable`)
 - Docker e Docker Compose (para Postgres local e deploy em produção)
 
 ## Desenvolvimento local
@@ -53,5 +53,6 @@ docker compose up -d
 
 - [AGENTS.md](AGENTS.md) — Regras e invariantes do projeto
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Roadmap e gates por fase
+- [docs/design/](docs/design/phase-1-3-overview.md) — Arquitetura, modelo de dados, segurança e catálogos (Fases 1–3)
 - [docs/adr/](docs/adr/README.md) — Architecture Decision Records (ADRs)
 - [docs/specs/](docs/specs/README.md) — Especificações executáveis
