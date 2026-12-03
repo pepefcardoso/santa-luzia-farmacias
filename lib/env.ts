@@ -16,6 +16,10 @@ export const serverEnvSchema = z.object({
   DATABASE_MIGRATOR_URL: z.string().min(1).optional(),
   SENTRY_DSN: z.url().optional(),
   SENTRY_ENVIRONMENT: z.string().min(1).optional(),
+  CSP_MODE: z.enum(["report-only", "enforce"]).default("enforce"),
+  TRUSTED_PROXY_HOPS: z.coerce.number().int().min(1).max(5).default(1),
+  CLIENT_IP_HEADER: z.string().min(1).optional(),
+  UPLOADS_DIR: z.string().min(1).default("./uploads"),
 });
 
 export const envSchema = publicEnvSchema.extend(serverEnvSchema.shape);

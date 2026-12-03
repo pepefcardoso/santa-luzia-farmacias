@@ -3,6 +3,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
 import * as schema from "@/lib/db/schema";
+import { bootstrapDatabaseRoles } from "@/scripts/db-bootstrap";
 
 export interface IntegrationDbContext {
   migratorPool: Pool;
@@ -29,27 +30,7 @@ export async function setupIntegrationDb(): Promise<IntegrationDbContext> {
   const migratorPool = new Pool({ connectionString: migratorUrl, max: 5 });
 
   // Ensure `app` role matches docker/db/init/01-roles.sh even in fresh CI service containers
-  await migratorPool.query(`
-    DO $$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app') THEN
-        CREATE ROLE app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
-      END IF;
-    END
-    $$;
-  `);
-  await migratorPool.query(
-    `ALTER ROLE app WITH PASSWORD '${appPassword.replace(/'/g, "''")}';`,
-  );
-  await migratorPool.query("REVOKE CREATE ON SCHEMA public FROM PUBLIC;");
-  await migratorPool.query("REVOKE CREATE ON SCHEMA public FROM app;");
-  await migratorPool.query("GRANT USAGE ON SCHEMA public TO app;");
-  await migratorPool.query(
-    "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app;",
-  );
-  await migratorPool.query(
-    "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO app;",
-  );
+  await bootstrapDatabaseRoles(migratorPool, appPassword);
 
   const migratorDb = drizzle(migratorPool, { schema });
   await migrate(migratorDb, {

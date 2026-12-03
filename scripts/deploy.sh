@@ -42,18 +42,20 @@ fi
 
 # Capture previous image for automatic rollback
 PREVIOUS_IMAGE="$(docker inspect --format='{{.Config.Image}}' "$WEB_CONTAINER" 2>/dev/null || true)"
-echo "[deploy] Environment=$ENVIRONMENT PreviousImage=${PREVIOUS_IMAGE:-none} NewImage=$NEW_IMAGE"
+TOOLS_IMAGE="${NEW_IMAGE}-tools"
+echo "[deploy] Environment=$ENVIRONMENT PreviousImage=${PREVIOUS_IMAGE:-none} NewImage=$NEW_IMAGE ToolsImage=$TOOLS_IMAGE"
 
-echo "[deploy] Pulling $NEW_IMAGE..."
+echo "[deploy] Pulling $NEW_IMAGE and $TOOLS_IMAGE..."
 docker pull "$NEW_IMAGE"
+docker pull "$TOOLS_IMAGE"
 
 echo "[deploy] Ensuring database is up and healthy..."
-APP_IMAGE="$NEW_IMAGE" docker compose -p "$PROJECT_NAME" --env-file "$ENV_FILE" "${COMPOSE_FILES[@]}" up -d db
+APP_IMAGE="$NEW_IMAGE" TOOLS_IMAGE="$TOOLS_IMAGE" docker compose -p "$PROJECT_NAME" --env-file "$ENV_FILE" "${COMPOSE_FILES[@]}" up -d db
 
-echo "[deploy] Running forward-only migrations with migrator role BEFORE starting new web..."
-# Migrations run using DATABASE_MIGRATOR_URL from ENV_FILE
-APP_IMAGE="$NEW_IMAGE" docker compose -p "$PROJECT_NAME" --env-file "$ENV_FILE" "${COMPOSE_FILES[@]}" \
-  run --rm --no-deps web sh -c "pnpm db:migrate" || {
+echo "[deploy] Running forward-only migrations with tools image (migrator role) BEFORE starting new web..."
+# Migrations run using DATABASE_MIGRATOR_URL from .env.tools / .env.staging.tools (never present in web)
+APP_IMAGE="$NEW_IMAGE" TOOLS_IMAGE="$TOOLS_IMAGE" docker compose -p "$PROJECT_NAME" --env-file "$ENV_FILE" "${COMPOSE_FILES[@]}" \
+  --profile tools run --rm tools pnpm db:migrate || {
     echo "ERROR: Migration failed; aborting deploy before switching traffic." >&2
     exit 1
   }

@@ -64,11 +64,25 @@ jobs:
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
+      mailpit:
+        image: axllent/mailpit:v1.24
+        ports:
+          - 1025:1025
+          - 8025:8025
     env:
       NODE_ENV: test
       DATABASE_URL: postgres://app:test_app_password@127.0.0.1:5432/santaluzia_test
       DATABASE_MIGRATOR_URL: postgres://migrator:test_migrator_password@127.0.0.1:5432/santaluzia_test
       APP_DB_PASSWORD: test_app_password
+      MAIL_TRANSPORT: smtp
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: "1025"
+      SMTP_SECURE: "false"
+      MAIL_FROM: "Santa Luzia <nao-responda@example.test>"
+      MAILPIT_URL: http://127.0.0.1:8025
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
+      AUTH_CUSTOMER_SECRET: ci_synthetic_customer_auth_secret_32_bytes_min_01
+      AUTH_STAFF_SECRET: ci_synthetic_staff_auth_secret_32_bytes_min_02
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -92,6 +106,38 @@ jobs:
     name: e2e
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: migrator
+          POSTGRES_PASSWORD: test_migrator_password
+          POSTGRES_DB: santaluzia_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U migrator -d santaluzia_e2e"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      mailpit:
+        image: axllent/mailpit:v1.24
+        ports:
+          - 1025:1025
+          - 8025:8025
+    env:
+      DATABASE_URL: postgres://app:test_app_password@127.0.0.1:5432/santaluzia_e2e
+      DATABASE_MIGRATOR_URL: postgres://migrator:test_migrator_password@127.0.0.1:5432/santaluzia_e2e
+      APP_DB_PASSWORD: test_app_password
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
+      AUTH_CUSTOMER_SECRET: ci_synthetic_customer_auth_secret_32_bytes_min_01
+      AUTH_STAFF_SECRET: ci_synthetic_staff_auth_secret_32_bytes_min_02
+      MAIL_TRANSPORT: smtp
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: "1025"
+      SMTP_SECURE: "false"
+      MAIL_FROM: "Santa Luzia <nao-responda@example.test>"
+      MAILPIT_URL: http://127.0.0.1:8025
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -107,6 +153,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Bootstrap database roles and apply migrations
+        run: pnpm db:bootstrap && pnpm db:migrate
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
@@ -155,10 +204,32 @@ jobs:
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
 
-      - name: Build Docker image (no push)
+      - name: Build Docker web image (no push)
         uses: docker/build-push-action@14487ce63c7a62a4a324b0bfb37086795e31c6c1 # v6.16.0
         with:
           context: .
+          target: runner
+          tags: santaluzia-web:ci
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke do sharp na imagem final
+        run: |
+          docker run --rm santaluzia-web:ci node -e "
+            const sharp = require('sharp');
+            sharp({ create: { width: 8, height: 8, channels: 3, background: '#fff' } })
+              .webp().toBuffer()
+              .then(b => { if (!b.length) process.exit(1); console.log('sharp ok'); })
+              .catch(e => { console.error(e); process.exit(1); });
+          "
+
+      - name: Build Docker tools image (no push)
+        uses: docker/build-push-action@14487ce63c7a62a4a324b0bfb37086795e31c6c1 # v6.16.0
+        with:
+          context: .
+          target: tools
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max

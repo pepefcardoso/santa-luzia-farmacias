@@ -1,0 +1,1 @@
+ALTER TABLE "stock_level" ADD COLUMN "counted_by" text;

@@ -1,0 +1,175 @@
+import { redirect } from "next/navigation";
+import { isOk } from "@/lib/result";
+import {
+  authorize,
+  getStaffSessionState,
+  resolveActiveAdminUnit,
+} from "@/modules/identity/queries";
+import type {
+  SettingRecordDto,
+  UnitHourIntervalDto,
+} from "@/modules/settings/dto";
+import {
+  getSettingWithMeta,
+  getUnitHours,
+  listUnitClosures,
+  listUnitProfiles,
+} from "@/modules/settings/queries";
+import { AdminShell } from "../AdminShell";
+import {
+  SettingsConsole,
+  type StockSettingsBundle,
+  type StoreLegalSettingsBundle,
+} from "./SettingsConsole";
+
+export const dynamic = "force-dynamic";
+
+export default async function AdminSettingsPage() {
+  const state = await getStaffSessionState();
+
+  if (state.status === "unauthenticated") {
+    redirect("/admin/login?next=%2Fadmin%2Fconfiguracoes");
+  }
+
+  if (state.status === "needs_2fa_enrollment") {
+    redirect("/admin/2fa/setup");
+  }
+
+  const { actor } = state;
+  const unitState = await resolveActiveAdminUnit(actor);
+  const allowedUnitIds = unitState.units.map((u) => u.id);
+
+  const canManageLegal = isOk(authorize(actor, "settings.legal_manage"));
+  const canManageUnits =
+    actor.isAdmin ||
+    allowedUnitIds.some((unitId) =>
+      isOk(authorize(actor, "settings.units_manage", { unitId })),
+    );
+  const canManageStoreEnabled = isOk(
+    authorize(actor, "settings.store_enabled"),
+  );
+  const canManageCheckoutEnabled =
+    actor.isAdmin ||
+    allowedUnitIds.some((unitId) =>
+      isOk(authorize(actor, "settings.checkout_enabled", { unitId })),
+    );
+  const canManageStockSettings = isOk(
+    authorize(actor, "catalog.manage_taxonomy"),
+  );
+
+  if (
+    !canManageLegal &&
+    !canManageUnits &&
+    !canManageStoreEnabled &&
+    !canManageCheckoutEnabled &&
+    !canManageStockSettings
+  ) {
+    redirect("/admin");
+  }
+
+  const [
+    noticeBanner,
+    legalName,
+    cnpj,
+    afe,
+    sanitaryLicense,
+    rtName,
+    rtCrf,
+    dpoEmail,
+    termsVersion,
+    privacyVersion,
+    returnsVersion,
+    storeEnabled,
+    stockLowThreshold,
+    stockSafetyMargin,
+    stockReviewStaleDays,
+    stockBigChangeConfirmPct,
+    units,
+    closures,
+  ] = await Promise.all([
+    getSettingWithMeta("store.noticeBanner", { fresh: true }),
+    getSettingWithMeta("store.legal.legalName", { fresh: true }),
+    getSettingWithMeta("store.legal.cnpj", { fresh: true }),
+    getSettingWithMeta("store.legal.afe", { fresh: true }),
+    getSettingWithMeta("store.legal.sanitaryLicense", { fresh: true }),
+    getSettingWithMeta("store.legal.rtName", { fresh: true }),
+    getSettingWithMeta("store.legal.rtCrf", { fresh: true }),
+    getSettingWithMeta("store.legal.dpoEmail", { fresh: true }),
+    getSettingWithMeta("legal.termsVersion", { fresh: true }),
+    getSettingWithMeta("legal.privacyVersion", { fresh: true }),
+    getSettingWithMeta("legal.returnsVersion", { fresh: true }),
+    getSettingWithMeta("store.enabled", { fresh: true }),
+    getSettingWithMeta("stock.lowThreshold", { fresh: true }),
+    getSettingWithMeta("stock.safetyMargin", { fresh: true }),
+    getSettingWithMeta("stock.reviewStaleDays", { fresh: true }),
+    getSettingWithMeta("stock.bigChangeConfirmPct", { fresh: true }),
+    listUnitProfiles({ unitIds: allowedUnitIds }),
+    listUnitClosures(),
+  ]);
+
+  const hoursEntries = await Promise.all(
+    units.map(async (u) => [u.unitId, await getUnitHours(u.unitId)] as const),
+  );
+  const hoursByUnit: Record<string, UnitHourIntervalDto[]> =
+    Object.fromEntries(hoursEntries);
+
+  const checkoutEntries = await Promise.all(
+    units.map(
+      async (u) =>
+        [
+          u.unitId,
+          await getSettingWithMeta("checkout.enabled", {
+            unitId: u.unitId,
+            fresh: true,
+          }),
+        ] as const,
+    ),
+  );
+  const checkoutByUnit: Record<string, SettingRecordDto<boolean>> =
+    Object.fromEntries(checkoutEntries);
+
+  const storeLegal: StoreLegalSettingsBundle = {
+    noticeBanner,
+    legalName,
+    cnpj,
+    afe,
+    sanitaryLicense,
+    rtName,
+    rtCrf,
+    dpoEmail,
+    termsVersion,
+    privacyVersion,
+    returnsVersion,
+  };
+
+  const stockSettings: StockSettingsBundle = {
+    lowThreshold: stockLowThreshold,
+    safetyMargin: stockSafetyMargin,
+    reviewStaleDays: stockReviewStaleDays,
+    bigChangeConfirmPct: stockBigChangeConfirmPct,
+  };
+
+  return (
+    <AdminShell
+      actor={actor}
+      unitState={unitState}
+      currentPath="/admin/configuracoes"
+    >
+      <SettingsConsole
+        canManageLegal={canManageLegal}
+        canManageUnits={canManageUnits}
+        canManageStoreEnabled={canManageStoreEnabled}
+        canManageCheckoutEnabled={canManageCheckoutEnabled}
+        canManageStockSettings={canManageStockSettings}
+        isAdmin={actor.isAdmin}
+        storeLegal={storeLegal}
+        stockSettings={stockSettings}
+        storeEnabled={storeEnabled}
+        checkoutByUnit={checkoutByUnit}
+        units={units}
+        hoursByUnit={hoursByUnit}
+        closures={closures}
+      />
+    </AdminShell>
+  );
+}

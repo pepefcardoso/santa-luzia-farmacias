@@ -53,7 +53,7 @@ services:
     shm_size: 256m
     user: postgres
     env_file:
-      - .env
+      - .env.tools
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-santaluzia}
       POSTGRES_USER: ${POSTGRES_USER:-migrator}
@@ -103,6 +103,23 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  tools:
+    image: ${TOOLS_IMAGE:-santaluzia-tools:local}
+    build:
+      context: .
+      target: tools
+    container_name: santaluzia-tools
+    profiles: ["tools"]
+    restart: "no"
+    mem_limit: 512m
+    env_file:
+      - .env.tools
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - internal
 
 volumes:
   pg_data:

@@ -12,3 +12,12 @@
 /AGENTS.md @pepefcardoso
 /docs/adr/ @pepefcardoso
 /docs/security/ @pepefcardoso
+/eslint.config.mjs @pepefcardoso
+/drizzle.config.ts @pepefcardoso
+/next.config.ts @pepefcardoso
+/proxy.ts @pepefcardoso
+/instrumentation.ts @pepefcardoso
+/lib/crypto.ts @pepefcardoso
+/lib/rate-limit.ts @pepefcardoso
+/modules/orders/state-machine.ts @pepefcardoso
+/modules/inventory/ledger.ts @pepefcardoso

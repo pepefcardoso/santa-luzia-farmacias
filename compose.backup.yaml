@@ -16,8 +16,10 @@ services:
       - internal
 
 volumes:
+  # F2-03: Covers production `app_uploads` by default; pass UPLOADS_VOLUME=app_staging_uploads for staging backups
   app_uploads:
     external: true
+    name: ${UPLOADS_VOLUME:-app_uploads}
   backup_staging:
 
 networks:

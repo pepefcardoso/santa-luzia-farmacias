@@ -1,0 +1,1054 @@
+"use client";
+
+import { useActionState, useState } from "react";
+import { Badge, Button, FormField, Input, Textarea, Toast } from "@/app/_ui";
+import type { Result } from "@/lib/result";
+import type {
+  SettingRecordDto,
+  UnitClosureDto,
+  UnitHourIntervalDto,
+  UnitProfileDto,
+} from "@/modules/settings/dto";
+import {
+  addUnitClosureAction,
+  removeUnitClosureAction,
+  saveCheckoutEnabledAction,
+  saveStockSettingsAction,
+  saveStoreEnabledAction,
+  saveStoreLegalAction,
+  saveUnitHoursAction,
+  saveUnitProfileAction,
+} from "./actions";
+
+type ActionUiState<T> = Result<T, { code: string; message: string }> | null;
+
+const WEEKDAY_LABELS = [
+  "Domingo",
+  "Segunda-feira",
+  "Terça-feira",
+  "Quarta-feira",
+  "Quinta-feira",
+  "Sexta-feira",
+  "Sábado",
+] as const;
+
+export interface StoreLegalSettingsBundle {
+  noticeBanner: SettingRecordDto<string | null>;
+  legalName: SettingRecordDto<string | null>;
+  cnpj: SettingRecordDto<string | null>;
+  afe: SettingRecordDto<string | null>;
+  sanitaryLicense: SettingRecordDto<string | null>;
+  rtName: SettingRecordDto<string | null>;
+  rtCrf: SettingRecordDto<string | null>;
+  dpoEmail: SettingRecordDto<string | null>;
+  termsVersion: SettingRecordDto<string>;
+  privacyVersion: SettingRecordDto<string>;
+  returnsVersion: SettingRecordDto<string>;
+}
+
+export interface StockSettingsBundle {
+  lowThreshold: SettingRecordDto<number>;
+  safetyMargin: SettingRecordDto<number>;
+  reviewStaleDays: SettingRecordDto<number>;
+  bigChangeConfirmPct: SettingRecordDto<number>;
+}
+
+export interface SettingsConsoleProps {
+  canManageLegal: boolean;
+  canManageUnits: boolean;
+  canManageStoreEnabled: boolean;
+  canManageCheckoutEnabled: boolean;
+  canManageStockSettings: boolean;
+  isAdmin: boolean;
+  storeLegal: StoreLegalSettingsBundle;
+  stockSettings: StockSettingsBundle;
+  storeEnabled: SettingRecordDto<boolean>;
+  checkoutByUnit: Record<string, SettingRecordDto<boolean>>;
+  units: UnitProfileDto[];
+  hoursByUnit: Record<string, UnitHourIntervalDto[]>;
+  closures: UnitClosureDto[];
+}
+
+type TabId = "loja" | "unidades" | "horarios" | "estoque" | "flags";
+
+export function SettingsConsole({
+  canManageLegal,
+  canManageUnits,
+  canManageStoreEnabled,
+  canManageCheckoutEnabled,
+  canManageStockSettings,
+  isAdmin,
+  storeLegal,
+  stockSettings,
+  storeEnabled,
+  checkoutByUnit,
+  units,
+  hoursByUnit,
+  closures,
+}: SettingsConsoleProps) {
+  const availableTabs: Array<{ id: TabId; label: string }> = [];
+  if (canManageLegal) availableTabs.push({ id: "loja", label: "Loja e dados legais" });
+  if (canManageUnits) availableTabs.push({ id: "unidades", label: "Unidades" });
+  if (canManageUnits) availableTabs.push({ id: "horarios", label: "Horários e feriados" });
+  if (canManageStockSettings) availableTabs.push({ id: "estoque", label: "Estoque" });
+  if (canManageStoreEnabled || canManageCheckoutEnabled) {
+    availableTabs.push({ id: "flags", label: "Flags" });
+  }
+
+  const [activeTab, setActiveTab] = useState<TabId>(
+    availableTabs[0]?.id ?? "unidades",
+  );
+  const [selectedUnitId, setSelectedUnitId] = useState<string>(
+    units[0]?.unitId ?? "",
+  );
+
+  const selectedUnit =
+    units.find((u) => u.unitId === selectedUnitId) ?? units[0] ?? null;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-ink">
+          Configurações
+        </h1>
+        <p className="mt-1 text-sm text-ink-muted">
+          Dados legais, unidades, horários de funcionamento, feriados e flags
+          operacionais. Todas as alterações são auditadas.
+        </p>
+      </div>
+
+      <nav
+        aria-label="Seções de configurações"
+        className="flex flex-wrap gap-2 border-b border-brand-200 pb-3"
+      >
+        {availableTabs.map((tab) => {
+          const active = tab.id === activeTab;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors ${
+                active
+                  ? "bg-brand-700 text-white"
+                  : "bg-white text-ink hover:bg-brand-50"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {activeTab === "loja" && canManageLegal && (
+        <StoreLegalTab storeLegal={storeLegal} />
+      )}
+
+      {activeTab === "unidades" && canManageUnits && selectedUnit && (
+        <UnitsTab
+          units={units}
+          selectedUnit={selectedUnit}
+          onSelectUnit={setSelectedUnitId}
+        />
+      )}
+
+      {activeTab === "horarios" && canManageUnits && selectedUnit && (
+        <HoursAndClosuresTab
+          key={selectedUnit.unitId}
+          units={units}
+          selectedUnit={selectedUnit}
+          onSelectUnit={setSelectedUnitId}
+          initialIntervals={hoursByUnit[selectedUnit.unitId] ?? []}
+          closures={closures}
+          isAdmin={isAdmin}
+        />
+      )}
+
+      {activeTab === "estoque" && canManageStockSettings && (
+        <StockSettingsTab stockSettings={stockSettings} />
+      )}
+
+      {activeTab === "flags" &&
+        (canManageStoreEnabled || canManageCheckoutEnabled) && (
+          <FlagsTab
+            canManageStoreEnabled={canManageStoreEnabled}
+            canManageCheckoutEnabled={canManageCheckoutEnabled}
+            storeEnabled={storeEnabled}
+            units={units}
+            checkoutByUnit={checkoutByUnit}
+          />
+        )}
+    </div>
+  );
+}
+
+function StoreLegalTab({
+  storeLegal,
+}: {
+  storeLegal: StoreLegalSettingsBundle;
+}) {
+  const [state, action, pending] = useActionState<
+    ActionUiState<{ saved: boolean }>,
+    FormData
+  >(saveStoreLegalAction, null);
+
+  return (
+    <form
+      action={action}
+      className="space-y-5 rounded-xl border border-brand-200 bg-white p-6 shadow-sm"
+    >
+      <h2 className="font-display text-lg font-bold text-ink">
+        Dados legais e aviso global
+      </h2>
+
+      {state?.ok === false && (
+        <Toast tone="danger" message={state.error.message} />
+      )}
+      {state?.ok === true && (
+        <Toast tone="brand" message="Dados legais atualizados com sucesso." />
+      )}
+
+      <input type="hidden" name="noticeBannerVersion" value={storeLegal.noticeBanner.version} />
+      <input type="hidden" name="legalNameVersion" value={storeLegal.legalName.version} />
+      <input type="hidden" name="cnpjVersion" value={storeLegal.cnpj.version} />
+      <input type="hidden" name="afeVersion" value={storeLegal.afe.version} />
+      <input type="hidden" name="sanitaryLicenseVersion" value={storeLegal.sanitaryLicense.version} />
+      <input type="hidden" name="rtNameVersion" value={storeLegal.rtName.version} />
+      <input type="hidden" name="rtCrfVersion" value={storeLegal.rtCrf.version} />
+      <input type="hidden" name="dpoEmailVersion" value={storeLegal.dpoEmail.version} />
+      <input type="hidden" name="termsVersionVer" value={storeLegal.termsVersion.version} />
+      <input type="hidden" name="privacyVersionVer" value={storeLegal.privacyVersion.version} />
+      <input type="hidden" name="returnsVersionVer" value={storeLegal.returnsVersion.version} />
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <FormField id="legal-name" label="Razão social">
+          <Input
+            id="legal-name"
+            name="legalName"
+            defaultValue={storeLegal.legalName.value ?? ""}
+            placeholder="Ex.: Farmácia Santa Luzia Ltda."
+          />
+        </FormField>
+        <FormField id="legal-cnpj" label="CNPJ">
+          <Input
+            id="legal-cnpj"
+            name="cnpj"
+            defaultValue={storeLegal.cnpj.value ?? ""}
+            placeholder="00.000.000/0001-00"
+          />
+        </FormField>
+        <FormField id="legal-afe" label="AFE (Anvisa)">
+          <Input
+            id="legal-afe"
+            name="afe"
+            defaultValue={storeLegal.afe.value ?? ""}
+          />
+        </FormField>
+        <FormField id="legal-license" label="Alvará sanitário">
+          <Input
+            id="legal-license"
+            name="sanitaryLicense"
+            defaultValue={storeLegal.sanitaryLicense.value ?? ""}
+          />
+        </FormField>
+        <FormField id="legal-rt-name" label="Responsável Técnico (RT)">
+          <Input
+            id="legal-rt-name"
+            name="rtName"
+            defaultValue={storeLegal.rtName.value ?? ""}
+          />
+        </FormField>
+        <FormField id="legal-rt-crf" label="CRF do RT">
+          <Input
+            id="legal-rt-crf"
+            name="rtCrf"
+            defaultValue={storeLegal.rtCrf.value ?? ""}
+          />
+        </FormField>
+        <FormField id="legal-dpo-email" label="E-mail do encarregado (DPO / LGPD)">
+          <Input
+            id="legal-dpo-email"
+            name="dpoEmail"
+            type="email"
+            defaultValue={storeLegal.dpoEmail.value ?? ""}
+            placeholder="privacidade@santaluziafarmacias.com.br"
+          />
+        </FormField>
+      </div>
+
+      <FormField id="notice-banner" label="Banner de aviso global (opcional)">
+        <Textarea
+          id="notice-banner"
+          name="noticeBanner"
+          rows={2}
+          defaultValue={storeLegal.noticeBanner.value ?? ""}
+          placeholder="Ex.: Atendimento em horário especial no feriado."
+        />
+      </FormField>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <FormField id="terms-version" label="Versão dos Termos">
+          <Input
+            id="terms-version"
+            name="termsVersion"
+            defaultValue={storeLegal.termsVersion.value}
+            required
+          />
+        </FormField>
+        <FormField id="privacy-version" label="Versão da Privacidade">
+          <Input
+            id="privacy-version"
+            name="privacyVersion"
+            defaultValue={storeLegal.privacyVersion.value}
+            required
+          />
+        </FormField>
+        <FormField id="returns-version" label="Versão de Trocas">
+          <Input
+            id="returns-version"
+            name="returnsVersion"
+            defaultValue={storeLegal.returnsVersion.value}
+            required
+          />
+        </FormField>
+      </div>
+
+      <div className="flex justify-end">
+        <Button type="submit" disabled={pending}>
+          {pending ? "Salvando..." : "Salvar dados legais"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function UnitsTab({
+  units,
+  selectedUnit,
+  onSelectUnit,
+}: {
+  units: UnitProfileDto[];
+  selectedUnit: UnitProfileDto;
+  onSelectUnit: (unitId: string) => void;
+}) {
+  const [state, action, pending] = useActionState<
+    ActionUiState<UnitProfileDto>,
+    FormData
+  >(saveUnitProfileAction, null);
+
+  return (
+    <div className="space-y-4">
+      {units.length > 1 && (
+        <div className="flex flex-wrap gap-2">
+          {units.map((u) => (
+            <Button
+              key={u.unitId}
+              type="button"
+              size="sm"
+              variant={u.unitId === selectedUnit.unitId ? "primary" : "secondary"}
+              onClick={() => onSelectUnit(u.unitId)}
+            >
+              {u.name}
+            </Button>
+          ))}
+        </div>
+      )}
+
+      <form
+        key={selectedUnit.unitId}
+        action={action}
+        className="space-y-4 rounded-xl border border-brand-200 bg-white p-6 shadow-sm"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-lg font-bold text-ink">
+            {selectedUnit.name}
+          </h2>
+          {selectedUnit.temporarilyClosed ? (
+            <Badge tone="danger">Fechada temporariamente</Badge>
+          ) : (
+            <Badge tone="brand">Operação normal</Badge>
+          )}
+        </div>
+
+        {state?.ok === false && (
+          <Toast tone="danger" message={state.error.message} />
+        )}
+        {state?.ok === true && (
+          <Toast tone="brand" message="Os dados da unidade foram salvos." />
+        )}
+
+        <input type="hidden" name="unitId" value={selectedUnit.unitId} />
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField id="unit-address" label="Endereço">
+            <Input
+              id="unit-address"
+              name="addressLine"
+              defaultValue={selectedUnit.addressLine}
+              required
+            />
+          </FormField>
+          <FormField id="unit-neighborhood" label="Bairro">
+            <Input
+              id="unit-neighborhood"
+              name="neighborhood"
+              defaultValue={selectedUnit.neighborhood}
+              required
+            />
+          </FormField>
+          <FormField id="unit-city" label="Cidade">
+            <Input
+              id="unit-city"
+              name="city"
+              defaultValue={selectedUnit.city}
+              required
+            />
+          </FormField>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField id="unit-state" label="UF">
+              <Input
+                id="unit-state"
+                name="state"
+                maxLength={2}
+                defaultValue={selectedUnit.state}
+                required
+              />
+            </FormField>
+            <FormField id="unit-cep" label="CEP">
+              <Input
+                id="unit-cep"
+                name="cep"
+                defaultValue={selectedUnit.cep}
+                required
+              />
+            </FormField>
+          </div>
+          <FormField id="unit-phone" label="Telefone (dígitos com DDI)">
+            <Input
+              id="unit-phone"
+              name="phone"
+              defaultValue={selectedUnit.phone}
+              required
+            />
+          </FormField>
+          <FormField id="unit-whatsapp" label="WhatsApp (dígitos com DDI)">
+            <Input
+              id="unit-whatsapp"
+              name="whatsapp"
+              defaultValue={selectedUnit.whatsapp}
+              required
+            />
+          </FormField>
+          <FormField id="unit-email" label="E-mail da unidade (opcional)">
+            <Input
+              id="unit-email"
+              name="email"
+              type="email"
+              defaultValue={selectedUnit.email ?? ""}
+            />
+          </FormField>
+          <FormField id="unit-cnpj" label="CNPJ da filial (opcional)">
+            <Input
+              id="unit-cnpj"
+              name="cnpj"
+              defaultValue={selectedUnit.cnpj ?? ""}
+            />
+          </FormField>
+        </div>
+
+        <div className="flex flex-wrap gap-6 pt-1">
+          <label className="inline-flex items-center gap-2 text-sm text-ink">
+            <input
+              type="checkbox"
+              name="pickupEnabled"
+              defaultChecked={selectedUnit.pickupEnabled}
+              className="h-4 w-4 rounded border-brand-300"
+            />
+            Retirada na loja habilitada
+          </label>
+          <label className="inline-flex items-center gap-2 text-sm text-ink">
+            <input
+              type="checkbox"
+              name="deliveryEnabled"
+              defaultChecked={selectedUnit.deliveryEnabled}
+              className="h-4 w-4 rounded border-brand-300"
+            />
+            Entrega local habilitada
+          </label>
+        </div>
+
+        <FormField id="unit-notes" label="Observações internas / aviso da unidade">
+          <Textarea
+            id="unit-notes"
+            name="notes"
+            rows={2}
+            defaultValue={selectedUnit.notes ?? ""}
+          />
+        </FormField>
+
+        <div className="flex justify-end">
+          <Button type="submit" disabled={pending}>
+            {pending ? "Salvando..." : "Salvar unidade"}
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function HoursAndClosuresTab({
+  units,
+  selectedUnit,
+  onSelectUnit,
+  initialIntervals,
+  closures,
+  isAdmin,
+}: {
+  units: UnitProfileDto[];
+  selectedUnit: UnitProfileDto;
+  onSelectUnit: (unitId: string) => void;
+  initialIntervals: UnitHourIntervalDto[];
+  closures: UnitClosureDto[];
+  isAdmin: boolean;
+}) {
+  const [intervals, setIntervals] = useState<
+    Array<{ weekday: number; opens: string; closes: string }>
+  >(() =>
+    initialIntervals.map((i) => ({
+      weekday: i.weekday,
+      opens: i.opens,
+      closes: i.closes,
+    })),
+  );
+
+  const [hoursState, hoursAction, hoursPending] = useActionState<
+    ActionUiState<UnitHourIntervalDto[]>,
+    FormData
+  >(saveUnitHoursAction, null);
+
+  const [closureState, closureAction, closurePending] = useActionState<
+    ActionUiState<UnitClosureDto>,
+    FormData
+  >(addUnitClosureAction, null);
+
+  const [removeState, removeAction, removePending] = useActionState<
+    ActionUiState<{ deletedId: string }>,
+    FormData
+  >(removeUnitClosureAction, null);
+
+  const [closedAllDay, setClosedAllDay] = useState(true);
+
+  const unitClosures = closures.filter(
+    (c) => c.unitId === null || c.unitId === selectedUnit.unitId,
+  );
+
+  return (
+    <div className="space-y-6">
+      {units.length > 1 && (
+        <div className="flex flex-wrap gap-2">
+          {units.map((u) => (
+            <Button
+              key={u.unitId}
+              type="button"
+              size="sm"
+              variant={u.unitId === selectedUnit.unitId ? "primary" : "secondary"}
+              onClick={() => onSelectUnit(u.unitId)}
+            >
+              {u.name}
+            </Button>
+          ))}
+        </div>
+      )}
+
+      <form
+        action={hoursAction}
+        className="space-y-4 rounded-xl border border-brand-200 bg-white p-6 shadow-sm"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-bold text-ink">
+            Horário semanal — {selectedUnit.shortName}
+          </h2>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              setIntervals((prev) => [
+                ...prev,
+                { weekday: 1, opens: "08:00", closes: "12:00" },
+              ])
+            }
+          >
+            + Adicionar faixa
+          </Button>
+        </div>
+
+        {hoursState?.ok === false && (
+          <Toast tone="danger" message={hoursState.error.message} />
+        )}
+        {hoursState?.ok === true && (
+          <Toast tone="brand" message="Faixas semanais atualizadas." />
+        )}
+
+        <input type="hidden" name="unitId" value={selectedUnit.unitId} />
+        <input
+          type="hidden"
+          name="intervalsJson"
+          value={JSON.stringify(intervals)}
+        />
+
+        <div className="space-y-2">
+          {intervals.map((slot, idx) => (
+            <div
+              key={`${slot.weekday}-${slot.opens}-${idx}`}
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-brand-100 bg-surface-muted/40 p-2.5"
+            >
+              <select
+                aria-label="Dia da semana"
+                value={slot.weekday}
+                onChange={(e) => {
+                  const nextDay = Number(e.target.value);
+                  setIntervals((prev) =>
+                    prev.map((item, i) =>
+                      i === idx ? { ...item, weekday: nextDay } : item,
+                    ),
+                  );
+                }}
+                className="rounded-lg border border-brand-200 bg-white px-2.5 py-1.5 text-sm text-ink"
+              >
+                {WEEKDAY_LABELS.map((label, dayIdx) => (
+                  <option key={label} value={dayIdx}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                type="time"
+                aria-label="Abertura"
+                value={slot.opens}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setIntervals((prev) =>
+                    prev.map((item, i) =>
+                      i === idx ? { ...item, opens: val } : item,
+                    ),
+                  );
+                }}
+                className="rounded-lg border border-brand-200 bg-white px-2.5 py-1.5 text-sm text-ink"
+              />
+              <span className="text-xs text-ink-muted">até</span>
+              <input
+                type="time"
+                aria-label="Fechamento"
+                value={slot.closes}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setIntervals((prev) =>
+                    prev.map((item, i) =>
+                      i === idx ? { ...item, closes: val } : item,
+                    ),
+                  );
+                }}
+                className="rounded-lg border border-brand-200 bg-white px-2.5 py-1.5 text-sm text-ink"
+              />
+
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  setIntervals((prev) => prev.filter((_, i) => i !== idx))
+                }
+              >
+                Remover
+              </Button>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex justify-end">
+          <Button type="submit" disabled={hoursPending}>
+            {hoursPending ? "Salvando..." : "Salvar horários"}
+          </Button>
+        </div>
+      </form>
+
+      <div className="space-y-4 rounded-xl border border-brand-200 bg-white p-6 shadow-sm">
+        <h2 className="font-display text-lg font-bold text-ink">
+          Feriados e exceções
+        </h2>
+
+        {closureState?.ok === false && (
+          <Toast tone="danger" message={closureState.error.message} />
+        )}
+        {removeState?.ok === false && (
+          <Toast tone="danger" message={removeState.error.message} />
+        )}
+
+        <form action={closureAction} className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="closure-unit"
+              className="block text-sm font-medium text-ink"
+            >
+              Escopo
+            </label>
+            <select
+              id="closure-unit"
+              name="unitId"
+              defaultValue={selectedUnit.unitId}
+              className="mt-1 w-full rounded-lg border border-brand-200 bg-white px-3 py-2 text-sm text-ink"
+            >
+              {isAdmin && <option value="all">Todas as unidades</option>}
+              {units.map((u) => (
+                <option key={u.unitId} value={u.unitId}>
+                  {u.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <FormField id="closure-date" label="Data">
+            <Input id="closure-date" name="date" type="date" required />
+          </FormField>
+
+          <FormField id="closure-reason" label="Motivo">
+            <Input
+              id="closure-reason"
+              name="reason"
+              placeholder="Ex.: Feriado municipal"
+              required
+            />
+          </FormField>
+
+          <div className="flex items-end pb-2">
+            <label className="inline-flex items-center gap-2 text-sm text-ink">
+              <input
+                type="checkbox"
+                name="closedAllDay"
+                checked={closedAllDay}
+                onChange={(e) => setClosedAllDay(e.target.checked)}
+                className="h-4 w-4 rounded border-brand-300"
+              />
+              Fechado o dia todo
+            </label>
+          </div>
+
+          {!closedAllDay && (
+            <>
+              <FormField id="closure-opens" label="Abre às">
+                <Input id="closure-opens" name="opens" type="time" required />
+              </FormField>
+              <FormField id="closure-closes" label="Fecha às">
+                <Input id="closure-closes" name="closes" type="time" required />
+              </FormField>
+            </>
+          )}
+
+          <div className="sm:col-span-2 flex justify-end">
+            <Button type="submit" disabled={closurePending}>
+              {closurePending ? "Adicionando..." : "Adicionar exceção"}
+            </Button>
+          </div>
+        </form>
+
+        {unitClosures.length > 0 && (
+          <ul className="divide-y divide-brand-100 border-t border-brand-100 pt-3">
+            {unitClosures.map((c) => (
+              <li
+                key={c.id}
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
+              >
+                <div>
+                  <strong className="text-ink">{c.date}</strong> — {c.reason}{" "}
+                  <span className="text-ink-muted">
+                    (
+                    {c.opens && c.closes
+                      ? `${c.opens} às ${c.closes}`
+                      : "Fechado o dia todo"}
+                    {c.unitId === null ? " · Todas as unidades" : ""})
+                  </span>
+                </div>
+                {(c.unitId !== null || isAdmin) && (
+                  <form action={removeAction}>
+                    <input type="hidden" name="closureId" value={c.id} />
+                    <input type="hidden" name="unitId" value={c.unitId ?? ""} />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="ghost"
+                      disabled={removePending}
+                    >
+                      Remover
+                    </Button>
+                  </form>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function FlagsTab({
+  canManageStoreEnabled,
+  canManageCheckoutEnabled,
+  storeEnabled,
+  units,
+  checkoutByUnit,
+}: {
+  canManageStoreEnabled: boolean;
+  canManageCheckoutEnabled: boolean;
+  storeEnabled: SettingRecordDto<boolean>;
+  units: UnitProfileDto[];
+  checkoutByUnit: Record<string, SettingRecordDto<boolean>>;
+}) {
+  const [storeState, storeAction, storePending] = useActionState<
+    ActionUiState<SettingRecordDto<boolean>>,
+    FormData
+  >(saveStoreEnabledAction, null);
+
+  const [checkoutState, checkoutAction, checkoutPending] = useActionState<
+    ActionUiState<SettingRecordDto<boolean>>,
+    FormData
+  >(saveCheckoutEnabledAction, null);
+
+  return (
+    <div className="space-y-4">
+      {canManageStoreEnabled && (
+        <section className="rounded-xl border border-brand-200 bg-white p-6 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-bold text-ink">
+                Loja online (`store.enabled`)
+              </h2>
+              <p className="text-sm text-ink-muted">
+                Kill switch global da vitrine e loja online. Somente
+                administradores podem alterar.
+              </p>
+            </div>
+            <Badge tone={storeEnabled.value ? "brand" : "warning"}>
+              {storeEnabled.value ? "Ativa" : "Desativada"}
+            </Badge>
+          </div>
+
+          {storeState?.ok === false && (
+            <Toast tone="danger" message={storeState.error.message} />
+          )}
+
+          <form action={storeAction} className="flex items-center gap-3">
+            <input
+              type="hidden"
+              name="enabled"
+              value={String(!storeEnabled.value)}
+            />
+            <input
+              type="hidden"
+              name="expectedVersion"
+              value={storeEnabled.version}
+            />
+            <Button
+              type="submit"
+              variant={storeEnabled.value ? "danger" : "primary"}
+              disabled={storePending}
+            >
+              {storeEnabled.value ? "Desativar loja" : "Ativar loja"}
+            </Button>
+          </form>
+        </section>
+      )}
+
+      {canManageCheckoutEnabled && (
+        <section className="rounded-xl border border-brand-200 bg-white p-6 shadow-sm space-y-4">
+          <div>
+            <h2 className="font-display text-base font-bold text-ink">
+              Checkout por unidade (`checkout.enabled`)
+            </h2>
+            <p className="text-sm text-ink-muted">
+              Habilita ou suspende a criação de pedidos para cada unidade.
+            </p>
+          </div>
+
+          {checkoutState?.ok === false && (
+            <Toast tone="danger" message={checkoutState.error.message} />
+          )}
+
+          <div className="divide-y divide-brand-100">
+            {units.map((u) => {
+              const rec = checkoutByUnit[u.unitId];
+              const enabled = rec?.value ?? false;
+              const version = rec?.scope === "unit" ? rec.version : 0;
+
+              return (
+                <div
+                  key={u.unitId}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-sm font-semibold text-ink">
+                      {u.name}
+                    </span>
+                    <Badge tone={enabled ? "brand" : "warning"}>
+                      {enabled ? "Checkout ativo" : "Checkout pausado"}
+                    </Badge>
+                  </div>
+                  <form action={checkoutAction}>
+                    <input type="hidden" name="unitId" value={u.unitId} />
+                    <input
+                      type="hidden"
+                      name="enabled"
+                      value={String(!enabled)}
+                    />
+                    <input
+                      type="hidden"
+                      name="expectedVersion"
+                      value={version}
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant={enabled ? "secondary" : "primary"}
+                      disabled={checkoutPending}
+                    >
+                      {enabled ? "Pausar checkout" : "Ativar checkout"}
+                    </Button>
+                  </form>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function StockSettingsTab({
+  stockSettings,
+}: {
+  stockSettings: StockSettingsBundle;
+}) {
+  const [state, action, pending] = useActionState<
+    ActionUiState<{ saved: boolean }>,
+    FormData
+  >(saveStockSettingsAction, null);
+
+  return (
+    <form
+      action={action}
+      className="space-y-5 rounded-xl border border-brand-200 bg-white p-6 shadow-sm"
+    >
+      <div>
+        <h2 className="font-display text-lg font-bold text-ink">
+          Parâmetros de estoque
+        </h2>
+        <p className="mt-1 text-sm text-ink-muted">
+          Configurações globais de disponibilidade na vitrine e revisão de
+          estoque. A margem de segurança aplica-se apenas à vitrine pública.
+        </p>
+      </div>
+
+      {state?.ok === false && (
+        <Toast tone="danger" message={state.error.message} />
+      )}
+      {state?.ok === true && (
+        <Toast
+          tone="brand"
+          message="Parâmetros de estoque atualizados com sucesso."
+        />
+      )}
+
+      <input
+        type="hidden"
+        name="lowThresholdVersion"
+        value={stockSettings.lowThreshold.version}
+      />
+      <input
+        type="hidden"
+        name="safetyMarginVersion"
+        value={stockSettings.safetyMargin.version}
+      />
+      <input
+        type="hidden"
+        name="reviewStaleDaysVersion"
+        value={stockSettings.reviewStaleDays.version}
+      />
+      <input
+        type="hidden"
+        name="bigChangeConfirmPctVersion"
+        value={stockSettings.bigChangeConfirmPct.version}
+      />
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <FormField
+          id="stock-low-threshold"
+          label="Limite de estoque baixo (`stock.lowThreshold`)"
+        >
+          <Input
+            id="stock-low-threshold"
+            name="lowThreshold"
+            type="number"
+            min={0}
+            max={1000}
+            defaultValue={stockSettings.lowThreshold.value}
+            required
+          />
+        </FormField>
+
+        <FormField
+          id="stock-safety-margin"
+          label="Margem de segurança da vitrine (`stock.safetyMargin`)"
+        >
+          <Input
+            id="stock-safety-margin"
+            name="safetyMargin"
+            type="number"
+            min={0}
+            max={100}
+            defaultValue={stockSettings.safetyMargin.value}
+            required
+          />
+        </FormField>
+
+        <FormField
+          id="stock-review-stale"
+          label="Dias sem contagem para revisão (`stock.reviewStaleDays`)"
+        >
+          <Input
+            id="stock-review-stale"
+            name="reviewStaleDays"
+            type="number"
+            min={1}
+            max={365}
+            defaultValue={stockSettings.reviewStaleDays.value}
+            required
+          />
+        </FormField>
+
+        <FormField
+          id="stock-big-change-pct"
+          label="Variação (%) que exige confirmação (`stock.bigChangeConfirmPct`)"
+        >
+          <Input
+            id="stock-big-change-pct"
+            name="bigChangeConfirmPct"
+            type="number"
+            min={10}
+            max={1000}
+            defaultValue={stockSettings.bigChangeConfirmPct.value}
+            required
+          />
+        </FormField>
+      </div>
+
+      <div className="flex justify-end">
+        <Button type="submit" disabled={pending}>
+          {pending ? "Salvando..." : "Salvar parâmetros de estoque"}
+        </Button>
+      </div>
+    </form>
+  );
+}

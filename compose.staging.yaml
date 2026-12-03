@@ -23,7 +23,7 @@ services:
   db:
     container_name: santaluzia-staging-db
     env_file:
-      - .env.staging
+      - .env.staging.tools
     volumes:
       - pg_staging_data:/var/lib/postgresql/data
       - ./docker/db/postgresql.conf:/etc/postgresql/postgresql.conf:ro
@@ -33,6 +33,11 @@ services:
     container_name: santaluzia-staging-worker
     env_file:
       - .env.staging
+
+  tools:
+    container_name: santaluzia-staging-tools
+    env_file:
+      - .env.staging.tools
 
 volumes:
   pg_staging_data:
