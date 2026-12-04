@@ -15,6 +15,7 @@ O app é o sistema de registro (ADR-002). O Trier (PDV/NF) é operado manualment
 
 Next 16 (App Router; `proxy.ts` substitui `middleware.ts`), React 19, TypeScript strict, Tailwind 4, pnpm,
 PostgreSQL 17, Drizzle, Better Auth, Zod, pg-boss, Vitest, Playwright. Sem Redis.
+Dois realms de autenticação (ADR-009).
 Deploy: Docker + Traefik em VPS própria (8 GB).
 APIs do Next mudam entre versões (ex.: `params` assíncrono). Confira a doc da versão instalada, não a memória.
 
@@ -46,12 +47,13 @@ lib/                                env, db, logger, money, result, time (não i
 docs/  drizzle/  tests/{integration,e2e,lint}
 ```
 
-Domínios: identity, catalog, inventory, orders, payments, fulfillment, settings, audit, notifications.
+Domínios: identity, catalog, inventory, orders, payments, fulfillment, settings, audit, notifications, jobs, privacy.
 
 ## Regras de dependência (impostas por lint)
 
 - `app/` importa de `modules/*` apenas `commands`, `queries`, `dto`.
 - Módulo importa de outro módulo apenas `commands`/`queries`/`dto`/`events` exportados. `schema.ts` é privado.
+- `schema.ts` pode importar `schema.ts` de outro módulo **somente** para FKs; o grafo é acíclico (`docs/design/phase-1-3-overview.md`). Bibliotecas de infraestrutura só podem ser importadas pelo módulo dono (tabela no `eslint.config.mjs`).
 - Tipos/DTOs de Trier, PagBank e Cielo não saem de `modules/integrations/**` e `modules/payments/providers/**`.
 - `process.env` só em `lib/env.ts`. Tudo que toca banco/segredo importa `server-only`.
 
@@ -59,7 +61,7 @@ Domínios: identity, catalog, inventory, orders, payments, fulfillment, settings
 
 1. Autorização em `policies.ts`, checada em **todo** command/query. `proxy.ts` só redireciona; não é fronteira de segurança.
 2. Toda entrada externa (form, action, webhook, query string, CSV) passa por Zod.
-3. Mutações de UI via Server Actions. Route Handlers só para webhooks, health e `integration/v1`.
+3. Mutações de UI via Server Actions. Route Handlers só em: `api/health`, `api/webhooks/*`, `api/integration/v1/*`, `api/auth/*`, `acesso/[token]`, `media/*`.
 4. Escrita de estoque **somente** por `applyStock()` (ADR-008). Leitura/escrita de configuração **somente** por `getSetting()`/`setSetting()` (ADR-005).
 5. Estado de pedido e de pagamento só muda por funções da máquina de estados; transição inválida lança erro.
 6. Comandos que criam cobrança, pedido ou enviam algo externo são idempotentes (chave de idempotência ou unique).
@@ -69,6 +71,10 @@ Domínios: identity, catalog, inventory, orders, payments, fulfillment, settings
 10. Cartão nunca toca o servidor (somente token do provedor). Nenhum PAN/CVV em log, banco ou fixture.
 11. Medicamentos: só categorias da allowlist são publicáveis. Itens suspeitos vão para quarentena (ADR-006).
 12. Nada de PII em logs (`pino` com redact), em analytics/pixels, em URLs ou em mensagens de erro ao cliente.
+13. Token de acesso/cookie de pedido em claro nunca é persistido nem logado (ADR-010).
+14. Server Action de equipe usa `withStaffAction`; de cliente, `withCustomerAction`. Nenhuma action lê sessão por conta própria.
+15. Dado por unidade é sempre filtrado por `unitId` autorizado (`authorize(actor, action, { unitId })`).
+16. Migration cria as tabelas **e** os grants da role `app`; tabelas append-only recebem `REVOKE` + trigger.
 
 ## Protocolo do agente
 
@@ -82,15 +88,17 @@ Domínios: identity, catalog, inventory, orders, payments, fulfillment, settings
 
 ## Caminhos protegidos (revisão humana obrigatória; rotule o PR `needs-human`)
 
-`modules/identity/**`, `modules/payments/**`, `drizzle/**`, `lib/db/**`, `.github/**`, `Dockerfile`, `compose*.y*ml`, `docker/**`, `scripts/**`, `AGENTS.md`, `docs/adr/**`, `docs/security/**`, `.env*`.
+`modules/identity/**`, `modules/payments/**`, `drizzle/**`, `lib/db/**`, `.github/**`, `Dockerfile`, `compose*.y*ml`, `docker/**`, `scripts/**`, `AGENTS.md`, `docs/adr/**`, `docs/security/**`, `.env*`, `eslint.config.mjs`, `drizzle.config.ts`, `next.config.ts`, `proxy.ts`, `instrumentation.ts`, `lib/crypto.ts`, `lib/rate-limit.ts`, `modules/orders/state-machine.ts`, `modules/inventory/ledger.ts`.
 
 ## Proibido
 
 - Dados reais, segredos ou acesso a produção. Fixtures só sintéticas.
 - Commitar `docs/integrations/trier/vendor/` (PDFs da Trier) ou qualquer token.
-- Adicionar dependência sem justificar no PR (necessidade, alternativa nativa, tamanho, licença, manutenção). Versão fixa exata.
+- Adicionar dependência sem justificar no PR (necessidade, alternativa nativa, tamanho, licença, manutenção). Versão fixa exata **publicada há pelo menos 14 dias** (conferir com `npm view <pkg> time`). Não adicionar `@types/*` sem confirmar que o pacote não traz tipos próprios.
 - `dangerouslySetInnerHTML` com conteúdo que não seja constante do código (JSON-LD com nonce é a exceção).
 - Mock de banco em teste de integração. Teste com relógio real: congele o tempo.
+- Criar mocks de `getDb()` em testes de módulo; usar banco real.
+- Ler `process.env` ou cookies de sessão fora dos pontos oficiais.
 
 ## Segurança e LGPD (resumo)
 

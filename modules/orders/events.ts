@@ -1,0 +1,99 @@
+import "server-only";
+import { emitDomainEvent } from "@/lib/db/audit";
+import type { DbExecutor } from "@/lib/db/types";
+import type { FulfillmentType, OrderReasonCode, OrderStatus, PaymentMode } from "./dto";
+
+/**
+ * Typed, PII-free domain events for orders (docs/design/order-lifecycle.md, F3a-01 AC-24).
+ * Never include customer name, email, phone, address, or free-text notes in any event payload.
+ */
+export type OrderDomainEvent =
+  | {
+      type: "order.created";
+      orderId: string;
+      payload: {
+        unitId: string;
+        fulfillmentType: FulfillmentType;
+        paymentMode: PaymentMode;
+        totalCents: number;
+        itemCount: number;
+      };
+    }
+  | {
+      type: "order.confirmed";
+      orderId: string;
+      payload: {
+        unitId: string;
+        toStatus: OrderStatus;
+        totalCents: number;
+        expiresAt: string;
+      };
+    }
+  | {
+      type: "order.rejected";
+      orderId: string;
+      payload: {
+        unitId: string;
+        reasonCode: OrderReasonCode;
+      };
+    }
+  | {
+      type: "order.revised";
+      orderId: string;
+      payload: {
+        unitId: string;
+        revision: number;
+        reasonCode: OrderReasonCode;
+        totalBeforeCents: number;
+        totalAfterCents: number;
+        refundDeltaCents: number;
+      };
+    }
+  | {
+      type: "order.paid";
+      orderId: string;
+      payload: {
+        unitId: string;
+        totalCents: number;
+      };
+    }
+  | {
+      type: "order.status_changed";
+      orderId: string;
+      payload: {
+        unitId: string;
+        fromStatus: OrderStatus;
+        toStatus: OrderStatus;
+        hasShortfall?: boolean;
+      };
+    }
+  | {
+      type: "order.cancelled";
+      orderId: string;
+      payload: {
+        unitId: string;
+        fromStatus: OrderStatus;
+        reasonCode: OrderReasonCode;
+        returnStock: boolean;
+      };
+    }
+  | {
+      type: "order.expired";
+      orderId: string;
+      payload: {
+        unitId: string;
+        fromStatus: OrderStatus;
+      };
+    };
+
+export async function emitOrderEvent(
+  exec: DbExecutor,
+  event: OrderDomainEvent,
+): Promise<void> {
+  await emitDomainEvent(exec, {
+    type: event.type,
+    aggregateType: "order",
+    aggregateId: event.orderId,
+    payload: event.payload,
+  });
+}

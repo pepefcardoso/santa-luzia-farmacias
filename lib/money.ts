@@ -81,3 +81,16 @@ export function formatBrl(amount: Cents): string {
   assertSafeIntegerCents(amount);
   return brlFormatter.format(amount / 100);
 }
+
+/**
+ * Formats integer cents as a schema.org decimal string (e.g. `3590` -> `"35.90"`)
+ * using pure integer arithmetic without float `toFixed` (F2-07).
+ */
+export function formatCentsAsSchemaDecimal(amount: Cents): string {
+  assertSafeIntegerCents(amount);
+  const sign = amount < 0 ? "-" : "";
+  const abs = Math.abs(amount);
+  const whole = Math.trunc(abs / 100);
+  const frac = String(abs % 100).padStart(2, "0");
+  return `${sign}${whole}.${frac}`;
+}

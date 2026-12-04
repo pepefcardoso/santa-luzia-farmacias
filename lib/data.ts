@@ -44,12 +44,38 @@ export const UNITS: Record<UnitId, Unit> = {
   },
 };
 
+export type UnitSlug = "km60" | "morrotes";
+
+export const UNIT_SLUG_TO_ID: Readonly<Record<UnitSlug, UnitId>> = {
+  km60: 1,
+  morrotes: 2,
+};
+
+export function unitSlugToId(slug: string): UnitId | null {
+  if (slug === "km60" || slug === "morrotes") {
+    return UNIT_SLUG_TO_ID[slug];
+  }
+  return null;
+}
+
 export function buildWhatsAppUrl(unitId: UnitId, message?: string): string {
   const number = UNITS[unitId].phone;
   if (!message) {
     return `https://wa.me/${number}`;
   }
   return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildWhatsAppProductUrl(
+  unitSlug: string,
+  productName: string,
+): string | null {
+  const id = unitSlugToId(unitSlug);
+  if (!id) return null;
+  return buildWhatsAppUrl(
+    id,
+    `Olá! Gostaria de consultar a disponibilidade do produto: ${productName}`,
+  );
 }
 
 export const SERVICES = [

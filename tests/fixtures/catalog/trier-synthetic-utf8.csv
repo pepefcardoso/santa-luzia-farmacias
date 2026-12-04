@@ -1,0 +1,7 @@
+codigo_trier,ean,sku,nome,preco,categoria,marca,principio_ativo,telefone
+1001,7891000100103,SKU-UTF-1,Água Micelar Café 200 ml,39.90,Higiene,Dermacare,,48999990001
+1002,012345678905,SKU-UTF-2,Shampoo Hidratante 400 ml,24.50,Higiene,Dermacare,,48999990002
+1003,,SKU-UTF-3,Dipirona 500 mg,12.00,Higiene,Genérico,Dipirona Sódica,48999990003
+1001,,SKU-UTF-4,Duplicado Trier,15.00,Higiene,Dermacare,,48999990004
+1005,7891000100104,SKU-UTF-5,EAN Inválido,18.00,Higiene,Dermacare,,48999990005
+1006,,SKU-UTF-6,=HYPERLINK("https://evil.test","Formula"),19.90,Higiene,Dermacare,,48999990006

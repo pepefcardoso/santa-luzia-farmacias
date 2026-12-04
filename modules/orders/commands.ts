@@ -1,0 +1,1865 @@
+import "server-only";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { recordAudit } from "@/lib/db/audit";
+import { getDb, type AppDatabase } from "@/lib/db/client";
+import type { DbExecutor } from "@/lib/db/types";
+import { consume } from "@/lib/rate-limit";
+import { err, isErr, ok, type Result } from "@/lib/result";
+import { systemClock, type Clock } from "@/lib/time";
+import { buildAppUrl } from "@/lib/url";
+import { getProductsForOrder } from "@/modules/catalog/queries";
+import { authorize } from "@/modules/identity/queries";
+import {
+  adjustReservation,
+  applyStockBatch,
+  commitReservation,
+  extendReservation,
+  releaseReservation,
+  reserve,
+} from "@/modules/inventory/commands";
+import { getAvailabilityMap } from "@/modules/inventory/queries";
+import type { JobQueue } from "@/modules/jobs/dto";
+import { enqueueOrderEmail } from "@/modules/notifications/commands";
+import { getSetting } from "@/modules/settings/queries";
+import {
+  cancelOrderInputSchema,
+  createOrderInputSchema,
+  PUBLIC_ORDER_ID_REGEX,
+  recordStorePaymentInputSchema,
+  rejectOrderInputSchema,
+  reviseOrderInputSchema,
+  type CancelOrderInput,
+  type CreateOrderInput,
+  type MarkReadyResult,
+  type OrderAccessScope,
+  type OrderDto,
+  type OrderError,
+  type OrderItemDto,
+  type OrderStatus,
+  type OrderViewer,
+  type RecordStorePaymentInput,
+  type RejectOrderInput,
+  type ReviseOrderInput,
+} from "./dto";
+import { emitOrderEvent } from "./events";
+import { emailsForTransition, toWhatsAppNumber } from "./notifications";
+import {
+  authorizeStaffOrderAction,
+  getOrderActorMeta,
+  type OrderActor,
+} from "./policies";
+import {
+  order,
+  orderItem,
+  orderRevision,
+  orderStatusHistory,
+  type OrderItemRow,
+  type OrderRow,
+} from "./schema";
+import {
+  assertValidOrderTransition,
+  canTransition,
+  InvalidTransitionError,
+  isRevisableStatus,
+} from "./state-machine";
+import {
+  mintAccessToken,
+  revokeAccessTokens,
+  VIEW_TOKEN_TTL_MS,
+} from "./tokens";
+
+/**
+ * Reservation extension horizon when an order enters `PREPARING` or `PAID` (F3a-01 AC-16).
+ * 90 days ensures `expireReservations` running 30 days later will never release an active
+ * preparing/paid order reservation while still keeping a finite safety-net expiry.
+ */
+const PREPARING_RESERVATION_HOLD_MS = 90 * 24 * 60 * 60 * 1_000;
+
+const OPEN_ORDER_STATUSES: readonly OrderStatus[] = [
+  "PENDING_CONFIRMATION",
+  "AWAITING_PAYMENT",
+  "CONFIRMED_PAY_AT_STORE",
+  "PAID",
+  "PREPARING",
+  "READY",
+  "OUT_FOR_DELIVERY",
+];
+
+export interface OrderCommandDeps {
+  db?: AppDatabase;
+  clock?: Clock;
+  jobQueue?: JobQueue;
+  baseUrl?: string;
+}
+
+/**
+ * Generates a 128-bit cryptographically random URL-safe public order ID (F3a-01 AC-15).
+ */
+export function generateOrderPublicId(): string {
+  return randomBytes(16).toString("base64url");
+}
+
+/**
+ * Computes a deterministic HMAC-SHA256 request hash over the normalized `createOrder`
+ * payload for scoped idempotency conflict detection (F3a-01 AC-14).
+ */
+export function computeOrderRequestHash(input: CreateOrderInput): string {
+  const normalizedItems = [...input.items]
+    .reduce<Map<string, number>>((acc, item) => {
+      acc.set(item.productId, (acc.get(item.productId) ?? 0) + item.quantity);
+      return acc;
+    }, new Map())
+    .entries();
+
+  const sortedItems = Array.from(normalizedItems).sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
+
+  const canonical = JSON.stringify({
+    unitId: input.unitId,
+    fulfillmentType: input.fulfillmentType,
+    paymentMode: input.paymentMode,
+    contact: {
+      name: input.contact.name.trim(),
+      email: input.contact.email.trim().toLowerCase(),
+      phone: input.contact.phone.trim(),
+    },
+    note: input.note?.trim() ?? null,
+    items: sortedItems,
+  });
+
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+function hashesMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function mapOrderItem(row: OrderItemRow): OrderItemDto {
+  return {
+    id: row.id,
+    productId: row.productId,
+    nameSnapshot: row.nameSnapshot,
+    eanSnapshot: row.eanSnapshot,
+    trierCodeSnapshot: row.trierCodeSnapshot,
+    unitPriceCents: row.unitPriceCents,
+    originalQuantity: row.originalQuantity,
+    quantity: row.quantity,
+    lineTotalCents: row.lineTotalCents,
+    unavailableReason: row.unavailableReason,
+  };
+}
+
+function mapOrder(row: OrderRow, items: OrderItemRow[]): OrderDto {
+  return {
+    id: row.id,
+    number: row.number,
+    publicId: row.publicId,
+    unitId: row.unitId,
+    customerId: row.customerId,
+    contactName: row.contactName,
+    contactEmail: row.contactEmail,
+    contactPhone: row.contactPhone,
+    fulfillmentType: row.fulfillmentType,
+    paymentMode: row.paymentMode,
+    status: row.status,
+    fiscalStatus: row.fiscalStatus,
+    subtotalCents: row.subtotalCents,
+    discountCents: row.discountCents,
+    shippingCents: row.shippingCents,
+    totalCents: row.totalCents,
+    refundedCents: row.refundedCents,
+    storePaymentMethod: row.storePaymentMethod,
+    storePaymentAmountCents: row.storePaymentAmountCents,
+    storePaymentRecordedAt: row.storePaymentRecordedAt
+      ? row.storePaymentRecordedAt.toISOString()
+      : null,
+    customerNote: row.customerNote,
+    expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+    confirmedAt: row.confirmedAt ? row.confirmedAt.toISOString() : null,
+    paidAt: row.paidAt ? row.paidAt.toISOString() : null,
+    readyAt: row.readyAt ? row.readyAt.toISOString() : null,
+    completedAt: row.completedAt ? row.completedAt.toISOString() : null,
+    cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+    cancelReason: row.cancelReason,
+    revision: row.revision,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    items: items.map(mapOrderItem),
+  };
+}
+
+async function lockOrderForUpdate(
+  tx: DbExecutor,
+  orderId: string,
+): Promise<OrderRow | null> {
+  const rows = await tx
+    .select()
+    .from(order)
+    .where(eq(order.id, orderId))
+    .for("update")
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+async function loadOrderItems(
+  tx: DbExecutor,
+  orderId: string,
+): Promise<OrderItemRow[]> {
+  return tx
+    .select()
+    .from(orderItem)
+    .where(eq(orderItem.orderId, orderId))
+    .orderBy(asc(orderItem.productId));
+}
+
+async function transitionOrderRow(
+  tx: DbExecutor,
+  current: OrderRow,
+  toStatus: OrderStatus,
+  actor: OrderActor,
+  now: Date,
+  options?: {
+    patch?: Partial<typeof order.$inferInsert>;
+    historyNote?: string | null;
+    auditAction?: string;
+    auditExtra?: Record<string, unknown>;
+  },
+): Promise<Result<OrderRow, OrderError>> {
+  try {
+    assertValidOrderTransition(current.status, toStatus, {
+      fulfillmentType: current.fulfillmentType,
+      paymentMode: current.paymentMode,
+    });
+  } catch (e) {
+    if (e instanceof InvalidTransitionError) {
+      return err({ code: "InvalidTransition", message: e.message });
+    }
+    throw e;
+  }
+
+  const [updated] = await tx
+    .update(order)
+    .set({
+      ...options?.patch,
+      status: toStatus,
+      updatedAt: now,
+    })
+    .where(and(eq(order.id, current.id), eq(order.status, current.status)))
+    .returning();
+
+  if (!updated) {
+    return err({
+      code: "StaleTransition",
+      message: "O status do pedido foi alterado por outra operação.",
+    });
+  }
+
+  const meta = getOrderActorMeta(actor);
+  await tx.insert(orderStatusHistory).values({
+    orderId: current.id,
+    fromStatus: current.status,
+    toStatus,
+    actorType: meta.actorType,
+    actorId: meta.actorId,
+    note: options?.historyNote ?? null,
+    createdAt: now,
+  });
+
+  await recordAudit(tx, {
+    actor: { id: meta.actorId, role: meta.auditRole },
+    action: options?.auditAction ?? "order.status_changed",
+    entityType: "order",
+    entityId: current.id,
+    unitId: current.unitId,
+    payload: {
+      fromStatus: current.status,
+      toStatus,
+      ...options?.auditExtra,
+    },
+  });
+
+  return ok(updated);
+}
+
+/**
+ * Creates a new order in `PENDING_CONFIRMATION` (no stock reservation yet, F3a-01).
+ * Prices, names, EANs, and totals are ALWAYS loaded from the database inside the transaction.
+ */
+export async function createOrder(
+  actor: OrderActor,
+  rawInput: CreateOrderInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  if (actor.realm !== "system") {
+    const authz = authorize(actor, "order.create");
+    if (isErr(authz)) {
+      return err({ code: "Forbidden", message: authz.error.message });
+    }
+  }
+
+  const parsed = createOrderInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message: parsed.error.issues[0]?.message ?? "Dados do pedido inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+
+  // F3a-01 AC-22: Phase 3a only supports pickup + pay_at_store
+  if (input.fulfillmentType === "delivery") {
+    return err({
+      code: "FulfillmentUnavailable",
+      message: "Entrega ainda não está disponível nesta fase.",
+    });
+  }
+  if (input.paymentMode === "online") {
+    return err({
+      code: "PaymentMethodUnavailable",
+      message: "Pagamento online ainda não está disponível nesta fase.",
+    });
+  }
+
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+  const requestHash = computeOrderRequestHash(input);
+
+  return db.transaction(async (tx) => {
+    // 1. Scoped idempotency check (F3a-01 AC-2, AC-14)
+    const [existingByKey] = await tx
+      .select()
+      .from(order)
+      .where(eq(order.idempotencyKey, input.idempotencyKey))
+      .limit(1);
+
+    if (existingByKey) {
+      if (!hashesMatch(existingByKey.requestHash, requestHash)) {
+        return err({
+          code: "IdempotencyConflict",
+          message:
+            "Chave de idempotência já utilizada com dados diferentes.",
+        });
+      }
+      const existingItems = await loadOrderItems(tx, existingByKey.id);
+      return ok(mapOrder(existingByKey, existingItems));
+    }
+
+    // 2. Blocking settings read with `fresh: true` (AGENTS.md / F2-01 / F3a-01)
+    const [
+      checkoutEnabled,
+      unitClosed,
+      minAmountCents,
+      maxItemsPerOrder,
+      maxOpenPerCustomer,
+    ] = await Promise.all([
+      getSetting("checkout.enabled", {
+        unitId: input.unitId,
+        fresh: true,
+        db: tx,
+      }),
+      getSetting("unit.temporarilyClosed", {
+        unitId: input.unitId,
+        fresh: true,
+        db: tx,
+      }),
+      getSetting("orders.minAmountCents", {
+        unitId: input.unitId,
+        fresh: true,
+        db: tx,
+      }),
+      getSetting("orders.maxItemsPerOrder", { fresh: true, db: tx }),
+      getSetting("orders.maxOpenPerCustomer", { fresh: true, db: tx }),
+    ]);
+
+    if (!checkoutEnabled || unitClosed) {
+      return err({
+        code: "CheckoutDisabled",
+        message: "Esta unidade não está recebendo pedidos no momento.",
+      });
+    }
+
+    // 3. Open-orders limit per customer / email (serialized per contact via advisory xact lock)
+    const customerId = actor.realm === "customer" ? actor.id : null;
+    const normalizedEmail = input.contact.email.trim().toLowerCase();
+    const lockKey = customerId
+      ? `order_open:customer:${customerId}`
+      : `order_open:email:${normalizedEmail}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+
+    const [openCountRow] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(order)
+      .where(
+        and(
+          customerId
+            ? eq(order.customerId, customerId)
+            : eq(order.contactEmail, normalizedEmail),
+          inArray(order.status, [...OPEN_ORDER_STATUSES]),
+        ),
+      );
+    if (Number(openCountRow?.count ?? 0) >= maxOpenPerCustomer) {
+      return err({
+        code: "ValidationError",
+        message: "Limite de pedidos em aberto atingido.",
+      });
+    }
+
+    // 4. Merge duplicate productIds and validate count
+    const qtyByProduct = new Map<string, number>();
+    for (const item of input.items) {
+      qtyByProduct.set(
+        item.productId,
+        (qtyByProduct.get(item.productId) ?? 0) + item.quantity,
+      );
+    }
+
+    const productIds = Array.from(qtyByProduct.keys()).sort();
+    if (productIds.length > maxItemsPerOrder) {
+      return err({
+        code: "ValidationError",
+        message: `Máximo de ${maxItemsPerOrder} itens distintos por pedido.`,
+      });
+    }
+
+    // 5. Authoritative catalog lookup inside transaction (AGENTS.md Invariant 8)
+    const productsMap = await getProductsForOrder(productIds, now, { db: tx });
+    const availabilityMap = await getAvailabilityMap(input.unitId, productIds, {
+      db: tx,
+      clock,
+    });
+
+    const itemInserts: Array<Omit<typeof orderItem.$inferInsert, "orderId">> =
+      [];
+    let subtotalCents = 0;
+
+    for (const productId of productIds) {
+      const prod = productsMap.get(productId);
+      const quantity = qtyByProduct.get(productId)!;
+
+      if (!prod || prod.status !== "published" || !prod.categorySellable) {
+        return err({
+          code: "ValidationError",
+          message: "Um ou mais produtos não estão disponíveis para venda.",
+        });
+      }
+      if (quantity < 1 || quantity > prod.maxPerCart) {
+        return err({
+          code: "ValidationError",
+          message: `Quantidade inválida para o produto selecionado (máximo ${prod.maxPerCart}).`,
+        });
+      }
+      if (availabilityMap[productId] === "out") {
+        return err({
+          code: "InsufficientStock",
+          message: "Um ou mais produtos estão sem estoque na unidade escolhida.",
+        });
+      }
+
+      const lineTotalCents = prod.effectivePriceCents * quantity;
+      subtotalCents += lineTotalCents;
+
+      itemInserts.push({
+        productId: prod.id,
+        nameSnapshot: prod.name,
+        eanSnapshot: prod.ean,
+        trierCodeSnapshot: prod.trierCode,
+        unitPriceCents: prod.effectivePriceCents,
+        originalQuantity: quantity,
+        quantity,
+        lineTotalCents,
+        unavailableReason: null,
+      });
+    }
+
+    const discountCents = 0;
+    const shippingCents = 0;
+    const totalCents = subtotalCents + shippingCents - discountCents;
+
+    if (totalCents < minAmountCents) {
+      return err({
+        code: "ValidationError",
+        message: "O valor total do pedido está abaixo do mínimo configurado.",
+      });
+    }
+
+    // 6. Generate sequential display number (`SL-000001`) and 128-bit random `public_id`
+    const seqRes = await tx.execute(
+      sql`SELECT nextval('public.order_number_seq')::text AS seq`,
+    );
+    const seqNum = String(
+      (seqRes.rows[0] as { seq?: string } | undefined)?.seq ?? "1",
+    );
+    const orderNumber = `SL-${seqNum.padStart(6, "0")}`;
+    const publicId = generateOrderPublicId();
+
+    const [created] = await tx
+      .insert(order)
+      .values({
+        number: orderNumber,
+        publicId,
+        unitId: input.unitId,
+        customerId,
+        contactName: input.contact.name.trim(),
+        contactEmail: normalizedEmail,
+        contactPhone: input.contact.phone.trim(),
+        fulfillmentType: input.fulfillmentType,
+        paymentMode: input.paymentMode,
+        status: "PENDING_CONFIRMATION",
+        fiscalStatus: "not_entered",
+        subtotalCents,
+        discountCents,
+        shippingCents,
+        totalCents,
+        refundedCents: 0,
+        customerNote: input.note?.trim() || null,
+        idempotencyKey: input.idempotencyKey,
+        requestHash,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    if (!created) {
+      throw new Error("Failed to insert order");
+    }
+
+    const insertedItems = await tx
+      .insert(orderItem)
+      .values(itemInserts.map((item) => ({ ...item, orderId: created.id })))
+      .returning();
+
+    const meta = getOrderActorMeta(actor);
+    await tx.insert(orderStatusHistory).values({
+      orderId: created.id,
+      fromStatus: null,
+      toStatus: "PENDING_CONFIRMATION",
+      actorType: meta.actorType,
+      actorId: meta.actorId,
+      note: null,
+      createdAt: now,
+    });
+
+    await emitOrderEvent(tx, {
+      type: "order.created",
+      orderId: created.id,
+      payload: {
+        unitId: created.unitId,
+        fulfillmentType: created.fulfillmentType,
+        paymentMode: created.paymentMode,
+        totalCents: created.totalCents,
+        itemCount: insertedItems.length,
+      },
+    });
+
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.create",
+      entityType: "order",
+      entityId: created.id,
+      unitId: created.unitId,
+      payload: {
+        fulfillmentType: created.fulfillmentType,
+        paymentMode: created.paymentMode,
+        totalCents: created.totalCents,
+        itemCount: insertedItems.length,
+      },
+    });
+
+    // F3a-02 AC-15: enqueue transactional emails inside the order transaction
+    for (const template of emailsForTransition(null, "PENDING_CONFIRMATION")) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: created.id, revision: 0 },
+        deps?.jobQueue,
+      );
+    }
+
+    return ok(mapOrder(created, insertedItems));
+  });
+}
+
+/**
+ * Confirms a `PENDING_CONFIRMATION` order, atomically reserving stock in `product_id` order (F3a-01 AC-4, AC-5).
+ */
+export async function confirmOrder(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.confirm_or_adjust",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    const targetStatus: OrderStatus =
+      current.paymentMode === "online"
+        ? "AWAITING_PAYMENT"
+        : "CONFIRMED_PAY_AT_STORE";
+
+    if (
+      !canTransition(current.status, targetStatus, {
+        fulfillmentType: current.fulfillmentType,
+        paymentMode: current.paymentMode,
+      })
+    ) {
+      return err({
+        code: "StaleTransition",
+        message: `Pedido em status ${current.status} não pode ser confirmado.`,
+      });
+    }
+
+    const items = await loadOrderItems(tx, current.id);
+    const activeLines = items
+      .filter((i) => i.quantity > 0)
+      .map((i) => ({ productId: i.productId, qty: i.quantity }));
+
+    const ttlMs =
+      targetStatus === "AWAITING_PAYMENT"
+        ? (await getSetting("orders.paymentLinkTtlMinutes", {
+            unitId: current.unitId,
+            fresh: true,
+            db: tx,
+          })) *
+          60 *
+          1_000
+        : (await getSetting("orders.pickupHoldHours", {
+            unitId: current.unitId,
+            fresh: true,
+            db: tx,
+          })) *
+          60 *
+          60 *
+          1_000;
+
+    const expiresAt = new Date(now.getTime() + ttlMs);
+
+    const reserved = await reserve(tx, {
+      unitId: current.unitId,
+      referenceType: "order",
+      referenceId: current.id,
+      lines: activeLines,
+      expiresAt,
+      now,
+    });
+
+    if (isErr(reserved)) {
+      return err({
+        code: "InsufficientStock",
+        message: reserved.error.message,
+        insufficientItems: reserved.error.insufficient,
+      });
+    }
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      targetStatus,
+      actor,
+      now,
+      {
+        patch: { confirmedAt: now, expiresAt },
+        auditAction: "order.confirm",
+        auditExtra: { totalCents: current.totalCents },
+      },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    await emitOrderEvent(tx, {
+      type: "order.confirmed",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        toStatus: targetStatus,
+        totalCents: current.totalCents,
+        expiresAt: expiresAt.toISOString(),
+      },
+    });
+
+    for (const template of emailsForTransition(current.status, targetStatus)) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: current.id, revision: current.revision },
+        deps?.jobQueue,
+      );
+    }
+
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+/**
+ * Rejects a `PENDING_CONFIRMATION` order with a mandatory reason code.
+ */
+export async function rejectOrder(
+  actor: OrderActor,
+  rawInput: RejectOrderInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const parsed = rejectOrderInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message: parsed.error.issues[0]?.message ?? "Motivo inválido.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.confirm_or_adjust",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    const historyNote = input.note
+      ? `${input.reasonCode}: ${input.note}`
+      : input.reasonCode;
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      "REJECTED",
+      actor,
+      now,
+      {
+        patch: { cancelReason: input.reasonCode },
+        historyNote,
+        auditAction: "order.reject",
+        auditExtra: { reasonCode: input.reasonCode },
+      },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    await revokeAccessTokens(tx, current.id, undefined, now);
+
+    await emitOrderEvent(tx, {
+      type: "order.rejected",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        reasonCode: input.reasonCode,
+      },
+    });
+
+    for (const template of emailsForTransition(current.status, "REJECTED")) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: current.id, revision: current.revision },
+        deps?.jobQueue,
+      );
+    }
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+
+
+/**
+ * Reduces quantities on an existing order (`PENDING_CONFIRMATION` or `PREPARING` ONLY).
+ * Never adds items, never increases quantity, and rejects zero-total results with `EmptyOrder` (AC-6, AC-18, AC-19).
+ */
+export async function reviseOrder(
+  actor: OrderActor,
+  rawInput: ReviseOrderInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const parsed = reviseOrderInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message: parsed.error.issues[0]?.message ?? "Dados de revisão inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.confirm_or_adjust",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    // AC-18: revision allowed ONLY in PENDING_CONFIRMATION or PREPARING
+    if (!isRevisableStatus(current.status)) {
+      return err({
+        code: "InvalidTransition",
+        message: `Revisão não permitida no status ${current.status}.`,
+      });
+    }
+
+    if (current.revision !== input.expectedRevision) {
+      return err({
+        code: "StaleTransition",
+        message: "O pedido foi revisado por outra operação.",
+      });
+    }
+
+    const items = await loadOrderItems(tx, current.id);
+    const itemsById = new Map(items.map((i) => [i.id, i]));
+    const nextQtyById = new Map(items.map((i) => [i.id, i.quantity]));
+
+    let changed = false;
+    for (const adj of input.adjustments) {
+      const target = itemsById.get(adj.itemId);
+      if (!target) {
+        return err({
+          code: "ValidationError",
+          message: "Não é permitido adicionar novos itens na revisão.",
+        });
+      }
+      if (adj.newQuantity > target.quantity) {
+        return err({
+          code: "ValidationError",
+          message: "A revisão só pode reduzir quantidades.",
+        });
+      }
+      if (adj.newQuantity < target.quantity) {
+        changed = true;
+        nextQtyById.set(adj.itemId, adj.newQuantity);
+      }
+    }
+
+    if (!changed) {
+      return err({
+        code: "ValidationError",
+        message: "Nenhuma quantidade foi reduzida.",
+      });
+    }
+
+    let newSubtotalCents = 0;
+    const beforeSnapshot: Record<string, { quantity: number; lineTotalCents: number }> = {};
+    const afterSnapshot: Record<string, { quantity: number; lineTotalCents: number }> = {};
+
+    for (const item of items) {
+      const newQty = nextQtyById.get(item.id)!;
+      const newLineTotal = item.unitPriceCents * newQty;
+      newSubtotalCents += newLineTotal;
+
+      beforeSnapshot[item.id] = {
+        quantity: item.quantity,
+        lineTotalCents: item.lineTotalCents,
+      };
+      afterSnapshot[item.id] = {
+        quantity: newQty,
+        lineTotalCents: newLineTotal,
+      };
+    }
+
+    const newTotalCents =
+      newSubtotalCents + current.shippingCents - current.discountCents;
+
+    // AC-19: zero-total revision must use reject/cancel instead
+    if (newSubtotalCents === 0 || newTotalCents <= 0) {
+      return err({
+        code: "EmptyOrder",
+        message:
+          "Não é possível zerar todos os itens. Recuse ou cancele o pedido.",
+      });
+    }
+
+    // If order is PREPARING, reduce active reservations via inventory ledger
+    if (current.status === "PREPARING") {
+      const newLines = items.map((i) => ({
+        productId: i.productId,
+        qty: nextQtyById.get(i.id)!,
+      }));
+      const adjRes = await adjustReservation(tx, {
+        referenceType: "order",
+        referenceId: current.id,
+        lines: newLines,
+        now,
+      });
+      if (isErr(adjRes)) {
+        return err({
+          code: "ValidationError",
+          message: adjRes.error.message,
+        });
+      }
+    }
+
+    // Update items
+    const updatedItems: OrderItemRow[] = [];
+    for (const item of items) {
+      const newQty = nextQtyById.get(item.id)!;
+      if (newQty !== item.quantity) {
+        const [uItem] = await tx
+          .update(orderItem)
+          .set({
+            quantity: newQty,
+            lineTotalCents: item.unitPriceCents * newQty,
+            unavailableReason: input.reasonCode,
+          })
+          .where(eq(orderItem.id, item.id))
+          .returning();
+        updatedItems.push(uItem!);
+      } else {
+        updatedItems.push(item);
+      }
+    }
+
+    const nextRevision = current.revision + 1;
+    const [updatedOrder] = await tx
+      .update(order)
+      .set({
+        subtotalCents: newSubtotalCents,
+        totalCents: newTotalCents,
+        revision: nextRevision,
+        updatedAt: now,
+      })
+      .where(
+        and(eq(order.id, current.id), eq(order.revision, current.revision)),
+      )
+      .returning();
+
+    if (!updatedOrder) {
+      return err({
+        code: "StaleTransition",
+        message: "O pedido foi modificado concorrentemente.",
+      });
+    }
+
+    const meta = getOrderActorMeta(actor);
+    const reasonText = input.note
+      ? `${input.reasonCode}: ${input.note}`
+      : input.reasonCode;
+
+    await tx.insert(orderRevision).values({
+      orderId: current.id,
+      revisionNo: nextRevision,
+      actorId: meta.actorId,
+      reason: reasonText,
+      before: beforeSnapshot,
+      after: afterSnapshot,
+      totalBeforeCents: current.totalCents,
+      totalAfterCents: newTotalCents,
+      createdAt: now,
+    });
+
+    const refundDeltaCents = current.paidAt
+      ? current.totalCents - newTotalCents
+      : 0;
+
+    await emitOrderEvent(tx, {
+      type: "order.revised",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        revision: nextRevision,
+        reasonCode: input.reasonCode,
+        totalBeforeCents: current.totalCents,
+        totalAfterCents: newTotalCents,
+        refundDeltaCents,
+      },
+    });
+
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.revise",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        revision: nextRevision,
+        reasonCode: input.reasonCode,
+        totalBeforeCents: current.totalCents,
+        totalAfterCents: newTotalCents,
+        refundDeltaCents,
+      },
+    });
+
+    await enqueueOrderEmail(
+      tx,
+      { template: "order.adjusted", orderId: current.id, revision: nextRevision },
+      deps?.jobQueue,
+    );
+
+    return ok(mapOrder(updatedOrder, updatedItems));
+  });
+}
+
+/**
+ * Transitions `CONFIRMED_PAY_AT_STORE` or `PAID` to `PREPARING` and extends active
+ * stock reservations so expiry jobs never release an order being picked (F3a-01 AC-16).
+ */
+export async function startPreparing(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.update_fulfillment",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      "PREPARING",
+      actor,
+      now,
+      { auditAction: "order.start_preparing" },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    // AC-16: extend active reservation so expireReservations will not release it
+    await extendReservation(tx, {
+      referenceType: "order",
+      referenceId: current.id,
+      expiresAt: new Date(now.getTime() + PREPARING_RESERVATION_HOLD_MS),
+    });
+
+    await emitOrderEvent(tx, {
+      type: "order.status_changed",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromStatus: current.status,
+        toStatus: "PREPARING",
+      },
+    });
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+
+
+async function markFulfillmentCommitted(
+  actor: OrderActor,
+  orderId: string,
+  targetStatus: "READY" | "OUT_FOR_DELIVERY",
+  deps?: OrderCommandDeps,
+): Promise<Result<MarkReadyResult, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.update_fulfillment",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    if (
+      !canTransition(current.status, targetStatus, {
+        fulfillmentType: current.fulfillmentType,
+        paymentMode: current.paymentMode,
+      })
+    ) {
+      return err({
+        code: "InvalidTransition",
+        message: `Não é possível mover pedido ${current.status} para ${targetStatus}.`,
+      });
+    }
+
+    const meta = getOrderActorMeta(actor);
+    const committed = await commitReservation(tx, {
+      referenceType: "order",
+      referenceId: current.id,
+      actorId: meta.actorId,
+      now,
+    });
+    if (isErr(committed)) {
+      return err({
+        code: "StaleTransition",
+        message: committed.error.message,
+      });
+    }
+
+    const hasShortfall = committed.value.shortfall.length > 0;
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      targetStatus,
+      actor,
+      now,
+      {
+        patch: { readyAt: now },
+        historyNote: hasShortfall ? "shortfall" : null,
+        auditAction:
+          targetStatus === "READY"
+            ? "order.mark_ready"
+            : "order.mark_out_for_delivery",
+        auditExtra: { hasShortfall },
+      },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    await emitOrderEvent(tx, {
+      type: "order.status_changed",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromStatus: current.status,
+        toStatus: targetStatus,
+        hasShortfall,
+      },
+    });
+
+    for (const template of emailsForTransition(current.status, targetStatus)) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: current.id, revision: current.revision },
+        deps?.jobQueue,
+      );
+    }
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok({
+      order: mapOrder(transitioned.value, items),
+      shortfall: committed.value.shortfall,
+    });
+  });
+}
+
+/**
+ * Transitions `PREPARING -> READY` (pickup) and commits stock reservations (`ORDER_PICKED`).
+ * Never fails due to insufficient on_hand; returns `shortfall` warning (F3a-01 AC-7, AC-17).
+ */
+export async function markReady(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<MarkReadyResult, OrderError>> {
+  return markFulfillmentCommitted(actor, orderId, "READY", deps);
+}
+
+/**
+ * Transitions `PREPARING -> OUT_FOR_DELIVERY` (delivery) and commits stock reservations.
+ */
+export async function markOutForDelivery(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<MarkReadyResult, OrderError>> {
+  return markFulfillmentCommitted(actor, orderId, "OUT_FOR_DELIVERY", deps);
+}
+
+/**
+ * Records in-store payment for a `pay_at_store` order (required before `completeOrder`, AC-9).
+ */
+export async function recordStorePayment(
+  actor: OrderActor,
+  rawInput: RecordStorePaymentInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const parsed = recordStorePaymentInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message: parsed.error.issues[0]?.message ?? "Dados de recebimento inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.record_store_payment",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    if (current.paymentMode !== "pay_at_store") {
+      return err({
+        code: "ValidationError",
+        message: "Recebimento em loja só se aplica a pedidos pay_at_store.",
+      });
+    }
+
+    if (input.amountCents < current.totalCents) {
+      return err({
+        code: "ValidationError",
+        message: "Valor recebido não pode ser menor que o total do pedido.",
+      });
+    }
+
+    const [updated] = await tx
+      .update(order)
+      .set({
+        storePaymentMethod: input.method,
+        storePaymentAmountCents: input.amountCents,
+        storePaymentRecordedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(order.id, current.id))
+      .returning();
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.record_store_payment",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        method: input.method,
+        amountCents: input.amountCents,
+      },
+    });
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(updated!, items));
+  });
+}
+
+/**
+ * Transitions `READY` or `OUT_FOR_DELIVERY` to `COMPLETED`.
+ * Fails with `PaymentRequired` if `paymentMode === 'pay_at_store'` without recorded store payment (AC-9).
+ */
+export async function completeOrder(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.update_fulfillment",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    if (
+      current.paymentMode === "pay_at_store" &&
+      !current.storePaymentRecordedAt
+    ) {
+      return err({
+        code: "PaymentRequired",
+        message:
+          "Registre o recebimento na loja antes de concluir o pedido.",
+      });
+    }
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      "COMPLETED",
+      actor,
+      now,
+      {
+        patch: { completedAt: now },
+        auditAction: "order.complete",
+      },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    await emitOrderEvent(tx, {
+      type: "order.status_changed",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromStatus: current.status,
+        toStatus: "COMPLETED",
+      },
+    });
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+
+
+/**
+ * Cancels an order.
+ * - Customer can only cancel their own order while in `PENDING_CONFIRMATION`.
+ * - Cancelling a paid order (`PAID` or `paidAt !== null`) requires `order.cancel_paid` (manager/admin, AC-10).
+ * - Before `READY`/`OUT_FOR_DELIVERY`: releases active stock reservations.
+ * - In `READY`/`OUT_FOR_DELIVERY` with `returnStock = true`: restores stock via `applyStockBatch` (`ORDER_RETURNED`, AC-8).
+ */
+export async function cancelOrder(
+  actor: OrderActor,
+  rawInput: CancelOrderInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const parsed = cancelOrderInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message: parsed.error.issues[0]?.message ?? "Dados de cancelamento inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    if (actor.realm === "customer") {
+      if (current.customerId !== actor.id) {
+        return err({ code: "NotFound", message: "Pedido não encontrado." });
+      }
+      if (current.status !== "PENDING_CONFIRMATION") {
+        return err({
+          code: "Forbidden",
+          message:
+            "O cliente só pode cancelar o pedido enquanto aguarda confirmação.",
+        });
+      }
+    } else if (actor.realm === "staff") {
+      const requiresCancelPaid =
+        current.status === "PAID" ||
+        current.paidAt !== null ||
+        current.status === "PREPARING";
+      const action = requiresCancelPaid
+        ? "order.cancel_paid"
+        : "order.confirm_or_adjust";
+      const authz = authorizeStaffOrderAction(actor, action, current.unitId);
+      if (isErr(authz)) return authz;
+    } else if (actor.realm !== "system") {
+      return err({ code: "Forbidden", message: "Ação não permitida." });
+    }
+
+    const wasCommitted =
+      current.status === "READY" || current.status === "OUT_FOR_DELIVERY";
+    const shouldReturnStock = wasCommitted && input.returnStock === true;
+
+    const historyNote = input.note
+      ? `${input.reasonCode}: ${input.note}`
+      : input.reasonCode;
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      "CANCELLED",
+      actor,
+      now,
+      {
+        patch: { cancelledAt: now, cancelReason: input.reasonCode },
+        historyNote,
+        auditAction: "order.cancel",
+        auditExtra: {
+          reasonCode: input.reasonCode,
+          returnStock: shouldReturnStock,
+        },
+      },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    const items = await loadOrderItems(tx, current.id);
+
+    if (!wasCommitted) {
+      await releaseReservation(tx, {
+        referenceType: "order",
+        referenceId: current.id,
+        now,
+      });
+    } else if (shouldReturnStock) {
+      const meta = getOrderActorMeta(actor);
+      const returnInputs = items
+        .filter((i) => i.quantity > 0)
+        .map((i) => ({
+          unitId: current.unitId,
+          productId: i.productId,
+          delta: i.quantity,
+          reason: "ORDER_RETURNED" as const,
+          referenceType: "order",
+          referenceId: current.id,
+          actorId: meta.actorId,
+          note: input.reasonCode,
+          now,
+        }));
+      if (returnInputs.length > 0) {
+        const applied = await applyStockBatch(tx, returnInputs);
+        if (isErr(applied)) {
+          return err({
+            code: "ValidationError",
+            message: applied.error.message,
+          });
+        }
+      }
+    }
+
+    await revokeAccessTokens(tx, current.id, undefined, now);
+
+    await emitOrderEvent(tx, {
+      type: "order.cancelled",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromStatus: current.status,
+        reasonCode: input.reasonCode,
+        returnStock: shouldReturnStock,
+      },
+    });
+
+    for (const template of emailsForTransition(current.status, "CANCELLED")) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: current.id, revision: current.revision },
+        deps?.jobQueue,
+      );
+    }
+
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+/**
+ * Idempotently expires an order (`PENDING_CONFIRMATION`, `AWAITING_PAYMENT`, `CONFIRMED_PAY_AT_STORE`)
+ * and releases any active stock reservation (F3a-01 AC-12).
+ */
+export async function expireOrder(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    if (actor.realm !== "system") {
+      const authz = authorizeStaffOrderAction(
+        actor,
+        "order.confirm_or_adjust",
+        current.unitId,
+      );
+      if (isErr(authz)) return authz;
+    }
+
+    const items = await loadOrderItems(tx, current.id);
+
+    // AC-12: idempotent when already EXPIRED
+    if (current.status === "EXPIRED") {
+      return ok(mapOrder(current, items));
+    }
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      "EXPIRED",
+      actor,
+      now,
+      { auditAction: "order.expire" },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    await releaseReservation(tx, {
+      referenceType: "order",
+      referenceId: current.id,
+      now,
+    });
+
+    await revokeAccessTokens(tx, current.id, undefined, now);
+
+    await emitOrderEvent(tx, {
+      type: "order.expired",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromStatus: current.status,
+      },
+    });
+
+    for (const template of emailsForTransition(current.status, "EXPIRED")) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: current.id, revision: current.revision },
+        deps?.jobQueue,
+      );
+    }
+
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+/**
+ * Reopens an `EXPIRED` order back to `PENDING_CONFIRMATION` (manager/admin only).
+ */
+export async function reopenOrder(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.reopen_expired",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      "PENDING_CONFIRMATION",
+      actor,
+      now,
+      {
+        patch: { expiresAt: null },
+        auditAction: "order.reopen",
+      },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    await emitOrderEvent(tx, {
+      type: "order.status_changed",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromStatus: current.status,
+        toStatus: "PENDING_CONFIRMATION",
+      },
+    });
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+
+
+/**
+ * Marks an `AWAITING_PAYMENT` order as `PAID` (called by payments module in 3b)
+ * and extends its stock reservation (F3a-01).
+ */
+export async function markPaid(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    if (actor.realm !== "system") {
+      const authz = authorizeStaffOrderAction(
+        actor,
+        "order.confirm_or_adjust",
+        current.unitId,
+      );
+      if (isErr(authz)) return authz;
+    }
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      "PAID",
+      actor,
+      now,
+      {
+        patch: { paidAt: now },
+        auditAction: "order.paid",
+        auditExtra: { totalCents: current.totalCents },
+      },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    await extendReservation(tx, {
+      referenceType: "order",
+      referenceId: current.id,
+      expiresAt: new Date(now.getTime() + PREPARING_RESERVATION_HOLD_MS),
+    });
+
+    await emitOrderEvent(tx, {
+      type: "order.paid",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        totalCents: current.totalCents,
+      },
+    });
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+/**
+ * Cancels an order initiated by a viewer (token cookie with `view` scope or authenticated customer owner).
+ * Strictly allowed ONLY in `PENDING_CONFIRMATION` (F3a-02 AC-8).
+ */
+export async function cancelOrderByViewer(
+  viewer: OrderViewer,
+  publicId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  if (
+    !PUBLIC_ORDER_ID_REGEX.test(publicId) ||
+    viewer.publicId !== publicId ||
+    !viewer.scopes.includes("view")
+  ) {
+    return err({ code: "NotFound", message: "Pedido não encontrado." });
+  }
+
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+
+  const rl = await consume(
+    `order:viewer_cancel:${viewer.orderId}`,
+    { limit: 5, windowSeconds: 600 },
+    { db, clock },
+  );
+  if (!rl.allowed) {
+    return err({
+      code: "RateLimited",
+      message: "Muitas tentativas. Tente novamente em instantes.",
+    });
+  }
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, viewer.orderId);
+    if (!current || current.publicId !== publicId) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    if (current.status !== "PENDING_CONFIRMATION") {
+      return err({
+        code: "InvalidTransition",
+        message:
+          "Este pedido não pode mais ser cancelado diretamente. Fale com a unidade.",
+      });
+    }
+
+    const actor: OrderActor =
+      viewer.via === "customer" && current.customerId
+        ? {
+            realm: "customer",
+            id: current.customerId,
+            name: current.contactName,
+            email: current.contactEmail,
+            emailVerified: true,
+          }
+        : { realm: "anon" };
+
+    const transitioned = await transitionOrderRow(
+      tx,
+      current,
+      "CANCELLED",
+      actor,
+      now,
+      {
+        patch: { cancelledAt: now, cancelReason: "customer_request" },
+        historyNote: "customer_request",
+        auditAction: "order.cancel_by_viewer",
+        auditExtra: { via: viewer.via, reasonCode: "customer_request" },
+      },
+    );
+    if (isErr(transitioned)) return transitioned;
+
+    await revokeAccessTokens(tx, current.id, undefined, now);
+
+    await emitOrderEvent(tx, {
+      type: "order.cancelled",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromStatus: current.status,
+        reasonCode: "customer_request",
+        returnStock: false,
+      },
+    });
+
+    for (const template of emailsForTransition(current.status, "CANCELLED")) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: current.id, revision: current.revision },
+        deps?.jobQueue,
+      );
+    }
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+/**
+ * Generates a `https://wa.me/<55...>?text=...` share link with a freshly minted
+ * access token (`label: "whatsapp"`), order number, and link — NO item names (F3a-02 AC-14).
+ * Rate limited to 1 link/min per order; audits `payment_link.minted` without token or phone.
+ */
+export async function buildWhatsAppShareLink(
+  actor: OrderActor,
+  orderId: string,
+  scope: OrderAccessScope = "view",
+  deps?: OrderCommandDeps,
+): Promise<Result<{ url: string; expiresAt: string }, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.resend_payment_link",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    const rl = await consume(
+      `order:whatsapp_link:${current.id}`,
+      { limit: 1, windowSeconds: 60 },
+      { db: tx, clock },
+    );
+    if (!rl.allowed) {
+      return err({
+        code: "RateLimited",
+        message: "Aguarde 1 minuto antes de gerar outro link para este pedido.",
+      });
+    }
+
+    const phoneRes = toWhatsAppNumber(current.contactPhone);
+    if (isErr(phoneRes)) {
+      return err({
+        code: "ValidationError",
+        message: phoneRes.error.message,
+      });
+    }
+
+    const scopes: OrderAccessScope[] =
+      scope === "pay" ? ["view", "pay"] : ["view"];
+    const ttlMs =
+      scope === "pay"
+        ? (await getSetting("orders.paymentLinkTtlMinutes", {
+            unitId: current.unitId,
+            fresh: true,
+            db: tx,
+          })) *
+          60 *
+          1_000
+        : VIEW_TOKEN_TTL_MS;
+
+    const minted = await mintAccessToken(tx, current.id, {
+      scopes,
+      ttlMs,
+      label: "whatsapp",
+      clock,
+    });
+
+    const accessUrl = buildAppUrl(`/acesso/${minted.rawToken}`, {
+      baseUrl: deps?.baseUrl,
+    });
+    const text = `Olá! Acompanhe seu pedido ${current.number} da Santa Luzia Farmácias: ${accessUrl}`;
+    const waUrl = `https://wa.me/${phoneRes.value}?text=${encodeURIComponent(text)}`;
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "payment_link.minted",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        channel: "whatsapp",
+        scope,
+        orderId: current.id,
+      },
+    });
+
+    return ok({
+      url: waUrl,
+      expiresAt: minted.expiresAt.toISOString(),
+    });
+  });
+}
+
+export {
+  mintAccessToken,
+  redeemAccessToken,
+  revokeAccessTokens,
+  VIEW_TOKEN_TTL_MS,
+  type MintAccessTokenInput,
+  type MintAccessTokenResult,
+  type RedeemedTokenResult,
+} from "./tokens";

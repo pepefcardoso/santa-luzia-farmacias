@@ -7,6 +7,7 @@ export const publicEnvSchema = z.object({
 
 export const serverEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  NEXT_RUNTIME: z.enum(["nodejs", "edge"]).optional(),
   APP_VERSION: z.string().min(1).default("0.2.0"),
   APP_COMMIT_SHA: z.string().min(1).default("local"),
   LOG_LEVEL: z
@@ -16,6 +17,14 @@ export const serverEnvSchema = z.object({
   DATABASE_MIGRATOR_URL: z.string().min(1).optional(),
   SENTRY_DSN: z.url().optional(),
   SENTRY_ENVIRONMENT: z.string().min(1).optional(),
+  CSP_MODE: z.enum(["report-only", "enforce"]).default("enforce"),
+  TRUSTED_PROXY_HOPS: z.coerce.number().int().min(1).max(5).default(1),
+  CLIENT_IP_HEADER: z.string().min(1).optional(),
+  UPLOADS_DIR: z.string().min(1).default("./uploads"),
+  WORKER_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
 });
 
 export const envSchema = publicEnvSchema.extend(serverEnvSchema.shape);

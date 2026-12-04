@@ -1,10 +1,11 @@
 import "server-only";
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { getEnv } from "@/lib/env";
 import * as schema from "./schema";
+import type { AppDatabase } from "./types";
 
-export type AppDatabase = NodePgDatabase<typeof schema>;
+export type { AppDatabase } from "./types";
 
 let poolInstance: Pool | undefined;
 let dbInstance: AppDatabase | undefined;

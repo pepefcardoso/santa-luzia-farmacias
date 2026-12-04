@@ -1,15 +1,28 @@
-FROM node:25-alpine AS base
+FROM node:22-alpine AS base
+ENV COREPACK_HOME=/usr/local/share/corepack
 FROM base AS dependencies
 WORKDIR /app
 COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./
-RUN corepack enable && pnpm i --frozen-lockfile
+RUN corepack enable && corepack prepare pnpm@10.28.2 --activate && chmod -R a+rX "$COREPACK_HOME" \
+  && pnpm i --frozen-lockfile
 
 FROM base AS builder
 WORKDIR /app
+COPY --from=dependencies /usr/local/share/corepack /usr/local/share/corepack
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN corepack enable && pnpm build
+RUN corepack enable && corepack prepare pnpm@10.28.2 --activate && chmod -R a+rX "$COREPACK_HOME" \
+  && pnpm build
+
+# F1-09: Non-root tools stage for forward-only migrations and admin scripts (offline pnpm, no server CMD, no EXPOSE)
+FROM builder AS tools
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN addgroup --system --gid 1001 nodejs \
+  && adduser --system --uid 1001 nextjs \
+  && chown -R nextjs:nodejs /app \
+  && chmod -R a+rX "$COREPACK_HOME"
+USER nextjs
 
 FROM base AS runner
 WORKDIR /app
@@ -20,6 +33,8 @@ RUN adduser --system --uid 1001 nextjs
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+# F2-03: Ensure mount point exists and is owned by nextjs:nodejs so newly created named volumes inherit write permissions
+RUN mkdir -p /app/uploads && chown nextjs:nodejs /app/uploads
 USER nextjs
 EXPOSE 3000
 ENV PORT=3000

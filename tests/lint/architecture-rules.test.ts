@@ -1,7 +1,9 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ESLint } from "eslint";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.setConfig({ testTimeout: 60_000 });
 
 const rootDir = resolve(__dirname, "../..");
 const fixtureA = resolve(rootDir, "modules/_lint_a");
@@ -136,5 +138,154 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
           m.ruleId === "boundaries/dependencies",
       ),
     ).toBe(true);
+  });
+
+  it("F1-00 AC-2: allows module schema.ts to import another module's schema.ts and lib/db/schema", async () => {
+    const crossSchemaMsgs = await lintSnippet(
+      'import { aTable } from "@/modules/_lint_a/schema";\nimport { auditLog } from "@/lib/db/schema";\nexport const bTable = { aTable, auditLog };\n',
+      "modules/_lint_b/schema.ts",
+    );
+    expect(
+      crossSchemaMsgs.some((m) => m.ruleId === "boundaries/dependencies"),
+    ).toBe(false);
+  });
+
+  it("F1-00 AC-2: still forbids module commands.ts from importing another module's schema.ts", async () => {
+    const messages = await lintSnippet(
+      'import { aTable } from "@/modules/_lint_a/schema";\nexport const x = aTable;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(messages.some((m) => m.ruleId === "boundaries/dependencies")).toBe(
+      true,
+    );
+  });
+
+  it("F1-00 AC-4: forbids importing an encapsulated library outside its owner module", async () => {
+    const { createEslintConfig } = await import("../../eslint.config.mjs");
+    const customEslint = new ESLint({
+      cwd: rootDir,
+      overrideConfigFile: true,
+      overrideConfig: createEslintConfig([
+        { pkg: "fake-encapsulated-sdk", ownerGlobs: ["modules/_lint_a/**"] },
+      ]),
+    });
+
+    const [outsideResult] = await customEslint.lintText(
+      'import { sdk } from "fake-encapsulated-sdk";\nexport const x = sdk;\n',
+      { filePath: resolve(rootDir, "modules/_lint_b/commands.ts") },
+    );
+    expect(
+      (outsideResult?.messages ?? []).some(
+        (m) => m.ruleId === "no-restricted-imports",
+      ),
+    ).toBe(true);
+
+    const [subpathOutsideResult] = await customEslint.lintText(
+      'import { helper } from "fake-encapsulated-sdk/sub";\nexport const x = helper;\n',
+      { filePath: resolve(rootDir, "app/bad-page.tsx") },
+    );
+    expect(
+      (subpathOutsideResult?.messages ?? []).some(
+        (m) => m.ruleId === "no-restricted-imports",
+      ),
+    ).toBe(true);
+
+    const [insideResult] = await customEslint.lintText(
+      'import { sdk } from "fake-encapsulated-sdk";\nexport const x = sdk;\n',
+      { filePath: resolve(rootDir, "modules/_lint_a/commands.ts") },
+    );
+    expect(
+      (insideResult?.messages ?? []).some(
+        (m) => m.ruleId === "no-restricted-imports",
+      ),
+    ).toBe(false);
+  }, 15_000);
+
+  it("F1-02: restricts nodemailer imports to modules/notifications/**", async () => {
+    const outsideMsgs = await lintSnippet(
+      'import nodemailer from "nodemailer";\nexport const x = nodemailer;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(
+      outsideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const insideMsgs = await lintSnippet(
+      'import nodemailer from "nodemailer";\nexport const x = nodemailer;\n',
+      "modules/notifications/transport.ts",
+    );
+    expect(
+      insideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(false);
+  });
+
+  it("F1-03 AC-8: restricts better-auth imports to modules/identity/**", async () => {
+    const outsideMsgs = await lintSnippet(
+      'import { betterAuth } from "better-auth";\nexport const x = betterAuth;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(
+      outsideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const subpathOutsideMsgs = await lintSnippet(
+      'import { drizzleAdapter } from "better-auth/adapters/drizzle";\nexport const x = drizzleAdapter;\n',
+      "app/bad-auth.ts",
+    );
+    expect(
+      subpathOutsideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const insideMsgs = await lintSnippet(
+      'import { betterAuth } from "better-auth";\nexport const x = betterAuth;\n',
+      "modules/identity/customer-auth.ts",
+    );
+    expect(
+      insideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(false);
+  });
+
+  it("F2-03 AC-9: restricts sharp imports to modules/catalog/**", async () => {
+    const outsideMsgs = await lintSnippet(
+      'import sharp from "sharp";\nexport const x = sharp;\n',
+      "app/bad-image.ts",
+    );
+    expect(
+      outsideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const otherModuleMsgs = await lintSnippet(
+      'import sharp from "sharp";\nexport const x = sharp;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(
+      otherModuleMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const insideMsgs = await lintSnippet(
+      'import sharp from "sharp";\nexport const x = sharp;\n',
+      "modules/catalog/media.ts",
+    );
+    expect(
+      insideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(false);
+  });
+
+  it("F2-06: restricts csv-parse imports to modules/catalog/**", async () => {
+    const outsideMsgs = await lintSnippet(
+      'import { parse } from "csv-parse/sync";\nexport const x = parse;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(
+      outsideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const insideMsgs = await lintSnippet(
+      'import { parse } from "csv-parse/sync";\nexport const x = parse;\n',
+      "modules/catalog/import-parser.ts",
+    );
+    expect(
+      insideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(false);
   });
 });

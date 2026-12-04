@@ -8,6 +8,104 @@
       "when": 1796131765143,
       "tag": "0000_foundation_audit_and_events",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796213595030,
+      "tag": "0001_f1_01_units_and_audit_unit_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796215840537,
+      "tag": "0002_f1_03_customer_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796234817691,
+      "tag": "0003_f1_04_staff_identity_and_rate_limit",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796307054681,
+      "tag": "0004_f1_07_audit_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796326992911,
+      "tag": "0005_f1_08_customer_address_and_privacy",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796327866737,
+      "tag": "0006_f2_01_settings_and_units",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796329291162,
+      "tag": "0007_f2_02_catalog",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796329895646,
+      "tag": "0008_f2_03_product_image",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796331024036,
+      "tag": "0009_f2_04_inventory_ledger",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796332516929,
+      "tag": "0010_f2_05_stock_counted_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796335209259,
+      "tag": "0011_f2_06_catalog_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796388128126,
+      "tag": "0012_f3_00_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796389614729,
+      "tag": "0013_f3a_01_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796405106920,
+      "tag": "0014_f3a_02_order_access_token",
+      "breakpoints": true
     }
   ]
 }
