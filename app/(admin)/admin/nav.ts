@@ -52,6 +52,13 @@ const ALL_ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     requiredAction: "audit.view",
     implemented: true,
   },
+  {
+    id: "jobs",
+    label: "Jobs",
+    href: "/admin/sistema/jobs",
+    requiredAction: "staff.manage",
+    implemented: true,
+  },
   { id: "account", label: "Conta", href: "/admin/conta", implemented: true },
 ];
 

@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { unstable_cache } from "next/cache";
 import { getDb } from "@/lib/db/client";
 import { unit } from "@/lib/db/schema";
 import type { DbExecutor } from "@/lib/db/types";
@@ -146,57 +147,75 @@ export async function getAvailabilityMap(
     return {};
   }
 
-  const db = deps?.db ?? getDb();
-  const now = (deps?.clock ?? systemClock).now();
-  const uniqueProductIds = Array.from(new Set(productIds));
+  const uniqueProductIds = Array.from(new Set(productIds)).sort();
 
-  const [margin, lowThreshold, levels, activeReservations] = await Promise.all([
-    getSetting("stock.safetyMargin", { db }),
-    getSetting("stock.lowThreshold", { db }),
-    db
-      .select({
-        productId: stockLevel.productId,
-        onHand: stockLevel.onHand,
-      })
-      .from(stockLevel)
-      .where(
-        and(
-          eq(stockLevel.unitId, unitId),
-          inArray(stockLevel.productId, uniqueProductIds),
+  const query = async (): Promise<Record<string, AvailabilityStatus>> => {
+    const db = deps?.db ?? getDb();
+    const now = (deps?.clock ?? systemClock).now();
+
+    const [margin, lowThreshold, levels, activeReservations] = await Promise.all([
+      getSetting("stock.safetyMargin", { db }),
+      getSetting("stock.lowThreshold", { db }),
+      db
+        .select({
+          productId: stockLevel.productId,
+          onHand: stockLevel.onHand,
+        })
+        .from(stockLevel)
+        .where(
+          and(
+            eq(stockLevel.unitId, unitId),
+            inArray(stockLevel.productId, uniqueProductIds),
+          ),
         ),
-      ),
-    db
-      .select({
-        productId: stockReservation.productId,
-        reserved: sql<number>`coalesce(sum(${stockReservation.qty}), 0)::int`,
-      })
-      .from(stockReservation)
-      .where(
-        and(
-          eq(stockReservation.unitId, unitId),
-          inArray(stockReservation.productId, uniqueProductIds),
-          eq(stockReservation.status, "active"),
-          gt(stockReservation.expiresAt, now),
-        ),
-      )
-      .groupBy(stockReservation.productId),
-  ]);
+      db
+        .select({
+          productId: stockReservation.productId,
+          reserved: sql<number>`coalesce(sum(${stockReservation.qty}), 0)::int`,
+        })
+        .from(stockReservation)
+        .where(
+          and(
+            eq(stockReservation.unitId, unitId),
+            inArray(stockReservation.productId, uniqueProductIds),
+            eq(stockReservation.status, "active"),
+            gt(stockReservation.expiresAt, now),
+          ),
+        )
+        .groupBy(stockReservation.productId),
+    ]);
 
-  const onHandByProduct = new Map(levels.map((l) => [l.productId, l.onHand]));
-  const reservedByProduct = new Map(
-    activeReservations.map((r) => [r.productId, r.reserved]),
-  );
+    const onHandByProduct = new Map(levels.map((l) => [l.productId, l.onHand]));
+    const reservedByProduct = new Map(
+      activeReservations.map((r) => [r.productId, r.reserved]),
+    );
 
-  const result: Record<string, AvailabilityStatus> = {};
-  for (const productId of uniqueProductIds) {
-    result[productId] = computeAvailability({
-      onHand: onHandByProduct.get(productId) ?? 0,
-      reserved: reservedByProduct.get(productId) ?? 0,
-      margin,
-      lowThreshold,
-    });
+    const result: Record<string, AvailabilityStatus> = {};
+    for (const productId of uniqueProductIds) {
+      result[productId] = computeAvailability({
+        onHand: onHandByProduct.get(productId) ?? 0,
+        reserved: reservedByProduct.get(productId) ?? 0,
+        margin,
+        lowThreshold,
+      });
+    }
+    return result;
+  };
+
+  if (deps?.db || deps?.clock) {
+    return query();
   }
-  return result;
+
+  try {
+    const cached = unstable_cache(
+      query,
+      ["availability_map", unitId, ...uniqueProductIds],
+      { tags: [`availability:${unitId}`, "settings"], revalidate: 60 },
+    );
+    return await cached();
+  } catch {
+    return query();
+  }
 }
 
 /**

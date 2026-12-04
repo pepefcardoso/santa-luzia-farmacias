@@ -1,10 +1,14 @@
 import "server-only";
 import { and, eq } from "drizzle-orm";
-import { revalidateTag, updateTag } from "next/cache";
 import { validateNoOverlappingHours } from "@/lib/business-hours";
+import { invalidateTags } from "@/lib/cache-tags";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import { unit } from "@/lib/db/schema";
+import type {
+  LegalDocumentKey,
+  LegalDocumentMeta,
+} from "@/lib/legal-documents";
 import { err, isErr, ok, type Result } from "@/lib/result";
 import { authorize, type Actor } from "@/modules/identity/queries";
 import {
@@ -17,13 +21,19 @@ import {
   type ReplaceUnitHoursInput,
   type SettingError,
   type SettingRecordDto,
+  type StoreReadinessProbes,
   type ToggleUnitTemporarilyClosedInput,
   type UnitClosureDto,
   type UnitHourIntervalDto,
   type UnitProfileDto,
   type UpdateUnitProfileInput,
 } from "./dto";
-import { getUnitHours, getUnitProfile, settingCacheTags } from "./queries";
+import {
+  evaluateStoreReadiness,
+  getUnitHours,
+  getUnitProfile,
+  settingCacheTags,
+} from "./queries";
 import {
   getSettingDefinition,
   isSettingKey,
@@ -39,24 +49,14 @@ import {
   unitProfile,
 } from "./schema";
 
-function invalidateTags(tags: readonly string[]): void {
-  for (const tag of tags) {
-    try {
-      updateTag(tag);
-    } catch {
-      try {
-        revalidateTag(tag, { expire: 0 });
-      } catch {
-        // Outside Next.js request context (e.g. integration tests / CLI scripts)
-      }
-    }
-  }
-}
-
 export interface SetSettingOptions {
   unitId?: string;
   expectedVersion?: number;
   db?: AppDatabase;
+  /** Cross-module probes injected by app composition when toggling `store.enabled` to true (F2-08). */
+  readinessProbes?: Partial<StoreReadinessProbes>;
+  /** Optional override for legal document metadata (used in tests). */
+  legalDocuments?: Record<LegalDocumentKey, LegalDocumentMeta>;
 }
 
 /**
@@ -138,6 +138,22 @@ export async function setSetting(
   }
 
   const db = options?.db ?? getDb();
+
+  // F2-08: Readiness guard prevents enabling `store.enabled` unless all required checks pass
+  if (key === "store.enabled" && parsed.data === true) {
+    const readiness = await evaluateStoreReadiness({
+      db,
+      probes: options?.readinessProbes,
+      legalDocuments: options?.legalDocuments,
+    });
+    if (!readiness.ready) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: `Não é possível ligar a loja online. Pendências: ${readiness.missingLabels.join(" | ")}`,
+      });
+    }
+  }
+
   const actorId = actor.realm === "staff" ? actor.id : null;
   const actorRole = actor.realm === "staff" ? actor.role : actor.realm;
 

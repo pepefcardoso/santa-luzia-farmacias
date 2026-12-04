@@ -1,5 +1,57 @@
 export const INTERNAL_CLIENT_IP_HEADER = "x-sl-client-ip";
 export const ADMIN_UNIT_COOKIE_NAME = "sl_admin_unit";
+export const STORE_UNIT_COOKIE_NAME = "sl_unit";
+export const ORDER_ACCESS_COOKIE_NAME = "sl_oa";
+
+export interface AppCookieDescriptor {
+  readonly id: string;
+  readonly name: string;
+  readonly category: "essencial";
+  readonly purpose: string;
+  readonly duration: string;
+}
+
+/**
+ * Single source of truth for all first-party cookies used by the application (F2-08 AC-9).
+ * Rendered directly in the Privacy Policy cookie table so documentation stays in sync with code.
+ */
+export const APP_COOKIES_CATALOG: readonly AppCookieDescriptor[] = [
+  {
+    id: "slc",
+    name: "slc.session_token (__Secure-slc.session_token)",
+    category: "essencial",
+    purpose: "Autenticação e manutenção da sessão da conta do cliente.",
+    duration: "Até 14 dias (renovação deslizante) ou até o logout.",
+  },
+  {
+    id: "sls",
+    name: "sls.session_token / sls.two_factor",
+    category: "essencial",
+    purpose: "Autenticação e verificação em dois fatores (2FA) da equipe administrativa.",
+    duration: "Máximo absoluto de 12 horas ou até o logout.",
+  },
+  {
+    id: "sl_unit",
+    name: STORE_UNIT_COOKIE_NAME,
+    category: "essencial",
+    purpose: "Lembra a unidade preferida selecionada pelo visitante na vitrine (sem dados pessoais).",
+    duration: "90 dias.",
+  },
+  {
+    id: "sl_oa",
+    name: ORDER_ACCESS_COOKIE_NAME,
+    category: "essencial",
+    purpose: "Acesso autenticado de convidado ao acompanhamento do próprio pedido.",
+    duration: "Limitada à validade do link de acompanhamento do pedido.",
+  },
+  {
+    id: "sl_admin_unit",
+    name: ADMIN_UNIT_COOKIE_NAME,
+    category: "essencial",
+    purpose: "Lembra o escopo de unidade selecionado no painel administrativo.",
+    duration: "Sessão / preferência operacional da equipe.",
+  },
+];
 
 export const CUSTOMER_AUTH_BASE_PATH = "/api/auth/customer";
 

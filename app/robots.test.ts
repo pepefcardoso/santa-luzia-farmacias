@@ -14,7 +14,17 @@ describe("F0-05 AC-3: robots.txt and route group noindex metadata", () => {
         ? [rules.disallow]
         : [];
 
-    for (const path of ["/admin", "/conta", "/checkout", "/pagar", "/api", "/go/"]) {
+    for (const path of [
+      "/admin",
+      "/conta",
+      "/checkout",
+      "/pagar",
+      "/pedido",
+      "/acesso",
+      "/api",
+      "/go/",
+      "/busca",
+    ]) {
       expect(disallow).toContain(path);
     }
   });

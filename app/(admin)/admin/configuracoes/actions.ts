@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { buildStoreReadinessProbes } from "@/app/_composition/readiness";
 import { err, isErr, isOk, ok } from "@/lib/result";
 import { withStaffAction } from "@/modules/identity/commands";
 import {
@@ -137,6 +138,7 @@ export const saveStoreEnabledAction = withStaffAction(
   async ({ actor, input }) => {
     const res = await setSetting(actor, "store.enabled", input.enabled, {
       expectedVersion: input.expectedVersion,
+      readinessProbes: buildStoreReadinessProbes(),
     });
     if (isOk(res)) {
       revalidatePath("/admin/configuracoes");

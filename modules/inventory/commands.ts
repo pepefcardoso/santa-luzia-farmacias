@@ -353,6 +353,7 @@ export {
   applyStockBatch,
   commitReservation,
   expireReservations,
+  extendReservation,
   markCounted,
   releaseReservation,
   reserve,

@@ -56,6 +56,7 @@ Importação de imagens; desfazer lote (correção manual via edição); sincron
 - **AC-17** Linhas da importação com campo de risco preenchido nunca criam produto `published`.
 - **AC-18** `import_row.raw` não contém colunas fora do mapeamento (teste com coluna extra "telefone").
 - **AC-19** Arquivo de 5,1 MB ou com 20.001 linhas é recusado antes de processar.
+- **AC-20** Reimportar a linha de um produto rejeitado não cria produto nem o altera e aparece como `skipped` no relatório.
 
 ## Checklist de segurança / LGPD
 - [ ] Sem dado pessoal no arquivo (aviso na tela)  - [ ] Zod por linha  - [ ] Limites de tamanho  - [ ] Auditoria

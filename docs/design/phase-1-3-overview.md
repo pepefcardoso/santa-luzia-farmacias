@@ -14,7 +14,7 @@ Estado de partida: Fase 0 concluída (CI, staging, backup, observabilidade, `aud
 | D-4 | **Carrinho no navegador** (localStorage). Não há tabela de carrinho. Toda cotação é refeita no servidor. | F3a-03 |
 | D-5 | Tela mínima de clientes (gerente/admin) e processamento de pedidos LGPD entram na 3a. **Relatórios ficam fora da V1.** | F3a-07 |
 | D-6 | **Dois realms de autenticação** (cliente e equipe), com tabelas, cookies e políticas separadas (ADR-009). | F1-03 |
-| D-7 | Jobs rodam **no processo do web** (`instrumentation.ts`), com flag `WORKER_ENABLED`. O container `worker` está na rede `internal`, sem saída para a internet (ADR-012). | F3-00 |
+| D-7 | Jobs usam **fila própria em Postgres** (`job` + `FOR UPDATE SKIP LOCKED`, sem pg-boss) e rodam **no processo do web** (`instrumentation.ts`), com flag `WORKER_ENABLED`. O container `worker` está na rede `internal`, sem saída para a internet (ADR-012). | F3-00 |
 | D-8 | Texto de arrependimento/troca vem da farmácia/jurídico. **Bloqueia o piloto**, não o desenvolvimento. | F2-08 |
 | D-9 | Provedor de pagamento do piloto = o primeiro homologado. Os dois adapters são construídos; o outro fica atrás de configuração. | F3b-03/04 |
 | D-10 | Imagens em volume local (`/app/uploads`) servidas por rota própria `/media` (ADR-013). | F2-03 |

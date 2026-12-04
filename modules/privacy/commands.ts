@@ -8,9 +8,9 @@ import { err, isErr, ok, type Result } from "@/lib/result";
 import { systemClock, type Clock } from "@/lib/time";
 import type { CustomerActor } from "@/modules/identity/dto";
 import { authorize } from "@/modules/identity/queries";
+import { getSetting } from "@/modules/settings/queries";
 import {
   deleteCustomerAccountSchema,
-  LEGAL_VERSIONS,
   submitPrivacyRequestSchema,
   updateMarketingConsentSchema,
   type CanEraseCustomerHook,
@@ -59,12 +59,16 @@ export async function updateMarketingConsent(
 
   const db = deps?.db ?? getDb();
   await db.transaction(async (tx) => {
+    const privacyVersion = await getSetting("legal.privacyVersion", {
+      fresh: true,
+      db: tx,
+    });
     await recordConsent(tx, {
       subjectType: "customer",
       subjectRef: actor.id,
       purpose: "marketing_email",
       granted: parsed.data.granted,
-      documentVersion: LEGAL_VERSIONS.marketing_email,
+      documentVersion: privacyVersion,
     });
     await recordAudit(tx, {
       actor: { id: actor.id, role: "customer" },
@@ -74,7 +78,7 @@ export async function updateMarketingConsent(
       payload: {
         purpose: "marketing_email",
         granted: parsed.data.granted,
-        version: LEGAL_VERSIONS.marketing_email,
+        version: privacyVersion,
       },
     });
   });

@@ -1,0 +1,363 @@
+import { z } from "zod";
+import type {
+  CommitShortfallItem,
+  InsufficientStockItem,
+} from "@/modules/inventory/dto";
+import type {
+  FiscalStatus,
+  FulfillmentType,
+  OrderActorType,
+  OrderStatus,
+  PaymentMode,
+} from "./schema";
+
+export type {
+  FiscalStatus,
+  FulfillmentType,
+  OrderActorType,
+  OrderStatus,
+  PaymentMode,
+};
+
+export const ORDER_REASON_CODES = [
+  "out_of_stock",
+  "damaged",
+  "customer_request",
+  "other",
+] as const;
+
+export type OrderReasonCode = (typeof ORDER_REASON_CODES)[number];
+
+export const STORE_PAYMENT_METHODS = [
+  "cash",
+  "pix",
+  "debit_card",
+  "credit_card",
+] as const;
+
+export type StorePaymentMethod = (typeof STORE_PAYMENT_METHODS)[number];
+
+export const ORDER_LIST_GROUPS = [
+  "pending",
+  "active",
+  "ready",
+  "completed",
+  "cancelled",
+  "all",
+] as const;
+
+export type OrderListGroup = (typeof ORDER_LIST_GROUPS)[number];
+
+/**
+ * Strict input schema for `createOrder` (F3a-01 AC-13):
+ * Price, name, and totals are NEVER accepted from the caller.
+ */
+export const createOrderInputSchema = z
+  .object({
+    unitId: z.uuid("Unidade inválida."),
+    fulfillmentType: z.enum(["pickup", "delivery"]),
+    paymentMode: z.enum(["online", "pay_at_store"]),
+    contact: z
+      .object({
+        name: z.string().trim().min(2, "Informe seu nome.").max(120),
+        email: z
+          .string()
+          .trim()
+          .toLowerCase()
+          .pipe(z.email("E-mail inválido.")),
+        phone: z.string().trim().min(8, "Informe um telefone válido.").max(30),
+      })
+      .strict(),
+    note: z.string().trim().max(300).optional(),
+    items: z
+      .array(
+        z
+          .object({
+            productId: z.uuid("Produto inválido."),
+            quantity: z
+              .number()
+              .int("Quantidade deve ser inteira.")
+              .min(1, "Quantidade mínima é 1.")
+              .max(999, "Quantidade inválida."),
+          })
+          .strict(),
+      )
+      .min(1, "Informe pelo menos um item.")
+      .max(200),
+    idempotencyKey: z
+      .string()
+      .trim()
+      .min(8, "Chave de idempotência inválida.")
+      .max(128),
+  })
+  .strict();
+
+export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
+
+export const reviseOrderInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    expectedRevision: z.number().int().min(0),
+    reasonCode: z.enum(ORDER_REASON_CODES),
+    note: z.string().trim().max(200).optional(),
+    adjustments: z
+      .array(
+        z
+          .object({
+            itemId: z.uuid("Item inválido."),
+            newQuantity: z.number().int().min(0),
+          })
+          .strict(),
+      )
+      .min(1, "Informe pelo menos um ajuste."),
+  })
+  .strict();
+
+export type ReviseOrderInput = z.infer<typeof reviseOrderInputSchema>;
+
+export const rejectOrderInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    reasonCode: z.enum(ORDER_REASON_CODES),
+    note: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+export type RejectOrderInput = z.infer<typeof rejectOrderInputSchema>;
+
+export const cancelOrderInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    reasonCode: z.enum(ORDER_REASON_CODES),
+    note: z.string().trim().max(200).optional(),
+    returnStock: z.boolean().optional(),
+  })
+  .strict();
+
+export type CancelOrderInput = z.infer<typeof cancelOrderInputSchema>;
+
+export const recordStorePaymentInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    method: z.enum(STORE_PAYMENT_METHODS),
+    amountCents: z.number().int().min(1),
+  })
+  .strict();
+
+export type RecordStorePaymentInput = z.infer<
+  typeof recordStorePaymentInputSchema
+>;
+
+export const listOrdersInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida.").optional(),
+  group: z.enum(ORDER_LIST_GROUPS).default("all"),
+  cursor: z.string().optional(),
+  query: z.string().trim().max(80).optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+});
+
+export type ListOrdersInput = z.input<typeof listOrdersInputSchema>;
+
+export interface OrderItemDto {
+  id: string;
+  productId: string;
+  nameSnapshot: string;
+  eanSnapshot: string | null;
+  trierCodeSnapshot: string | null;
+  unitPriceCents: number;
+  originalQuantity: number;
+  quantity: number;
+  lineTotalCents: number;
+  unavailableReason: string | null;
+}
+
+export interface OrderStatusHistoryDto {
+  id: string;
+  fromStatus: OrderStatus | null;
+  toStatus: OrderStatus;
+  actorType: OrderActorType;
+  actorId: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface OrderRevisionDto {
+  id: string;
+  revisionNo: number;
+  actorId: string | null;
+  reason: string;
+  totalBeforeCents: number;
+  totalAfterCents: number;
+  createdAt: string;
+}
+
+export interface OrderDto {
+  id: string;
+  number: string;
+  publicId: string;
+  unitId: string;
+  customerId: string | null;
+  contactName: string;
+  contactEmail: string;
+  contactPhone: string;
+  fulfillmentType: FulfillmentType;
+  paymentMode: PaymentMode;
+  status: OrderStatus;
+  fiscalStatus: FiscalStatus;
+  subtotalCents: number;
+  discountCents: number;
+  shippingCents: number;
+  totalCents: number;
+  refundedCents: number;
+  storePaymentMethod: string | null;
+  storePaymentAmountCents: number | null;
+  storePaymentRecordedAt: string | null;
+  customerNote: string | null;
+  expiresAt: string | null;
+  confirmedAt: string | null;
+  paidAt: string | null;
+  readyAt: string | null;
+  completedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+  items: OrderItemDto[];
+}
+
+export interface OrderDetailDto extends OrderDto {
+  history: OrderStatusHistoryDto[];
+  revisions: OrderRevisionDto[];
+}
+
+export interface OrderSummaryDto {
+  id: string;
+  number: string;
+  unitId: string;
+  status: OrderStatus;
+  fulfillmentType: FulfillmentType;
+  paymentMode: PaymentMode;
+  totalCents: number;
+  revision: number;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
+export interface MarkReadyResult {
+  order: OrderDto;
+  shortfall: CommitShortfallItem[];
+}
+
+export type OrderErrorCode =
+  | "NotFound"
+  | "Forbidden"
+  | "ValidationError"
+  | "IdempotencyConflict"
+  | "PaymentMethodUnavailable"
+  | "FulfillmentUnavailable"
+  | "EmptyOrder"
+  | "InvalidTransition"
+  | "StaleTransition"
+  | "InsufficientStock"
+  | "PaymentRequired"
+  | "CheckoutDisabled"
+  | "RateLimited";
+
+export interface OrderError {
+  code: OrderErrorCode;
+  message: string;
+  insufficientItems?: InsufficientStockItem[];
+}
+
+export const ORDER_ACCESS_SCOPES = ["view", "pay"] as const;
+export type OrderAccessScope = (typeof ORDER_ACCESS_SCOPES)[number];
+
+export const PUBLIC_ORDER_ID_REGEX = /^[A-Za-z0-9_-]{16,40}$/;
+export const ACCESS_TOKEN_REGEX = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * Order viewer resolved from signed `sl_oa` cookie or authenticated customer owner (F3a-02).
+ * Intentionally lives in `modules/orders` — never enters `modules/identity`.
+ */
+export interface OrderViewer {
+  orderId: string;
+  publicId: string;
+  scopes: OrderAccessScope[];
+  via: "token" | "customer";
+}
+
+export interface PublicOrderItemDto {
+  id: string;
+  nameSnapshot: string;
+  unitPriceCents: number;
+  originalQuantity: number;
+  quantity: number;
+  lineTotalCents: number;
+  unavailableReasonLabel: string | null;
+}
+
+export interface PublicOrderTimelineEntryDto {
+  status: OrderStatus;
+  label: string;
+  createdAt: string;
+}
+
+/**
+ * Strictly sanitized public order DTO for `/pedido/[publicId]` (F3a-02 AC-5).
+ * NEVER includes `trier_*`, `customerNote`, internal notes, `idempotencyKey`, or `requestHash`.
+ */
+export interface PublicOrderDto {
+  publicId: string;
+  number: string;
+  status: OrderStatus;
+  statusLabel: string;
+  isTerminal: boolean;
+  canCancel: boolean;
+  fulfillmentType: FulfillmentType;
+  paymentMode: PaymentMode;
+  subtotalCents: number;
+  discountCents: number;
+  shippingCents: number;
+  totalCents: number;
+  expiresAt: string | null;
+  pickupHoldHours: number;
+  createdAt: string;
+  unit: {
+    name: string;
+    addressLine: string;
+    neighborhood: string;
+    city: string;
+    state: string;
+    phone: string;
+    whatsapp: string;
+  };
+  items: PublicOrderItemDto[];
+  timeline: PublicOrderTimelineEntryDto[];
+}
+
+/**
+ * Context loaded at send time by the `notifications.send_email` job handler (F3a-02).
+ */
+export interface OrderEmailContextDto {
+  orderId: string;
+  number: string;
+  publicId: string;
+  unitId: string;
+  unitName: string;
+  unitPhone: string;
+  unitWhatsapp: string;
+  contactName: string;
+  contactEmail: string;
+  status: OrderStatus;
+  totalCents: number;
+  pickupHoldHours: number;
+  expiresAt: string | null;
+  reasonCode: OrderReasonCode | null;
+  revision: number;
+}
+
+export {
+  ORDER_REASON_LABELS_PT,
+  ORDER_STATUS_LABELS_PT,
+} from "./notifications";

@@ -342,6 +342,28 @@ export async function getStaffDisplayNames(
   return map;
 }
 
+/**
+ * Checks whether at least one active admin staff user has 2FA enabled (F2-08 readiness item 7).
+ */
+export async function hasActiveAdminWith2fa(deps?: {
+  db?: DbExecutor;
+}): Promise<boolean> {
+  const db = deps?.db ?? getDb();
+  const rows = await db
+    .select({ id: staffUser.id })
+    .from(staffUser)
+    .where(
+      and(
+        eq(staffUser.role, "admin"),
+        eq(staffUser.active, true),
+        eq(staffUser.twoFactorEnabled, true),
+      ),
+    )
+    .limit(1);
+
+  return rows.length > 0;
+}
+
 export {
   ANON_ACTOR,
   authorize,

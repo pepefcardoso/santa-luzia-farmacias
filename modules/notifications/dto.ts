@@ -1,13 +1,40 @@
 import { z } from "zod";
 
+export const ORDER_EMAIL_TEMPLATE_NAMES = [
+  "order.received",
+  "order.staff_new",
+  "order.confirmed_pay_at_store",
+  "order.adjusted",
+  "order.rejected",
+  "order.ready",
+  "order.expired",
+  "order.cancelled",
+] as const;
+
+export type OrderEmailTemplateName =
+  (typeof ORDER_EMAIL_TEMPLATE_NAMES)[number];
+
 export const EMAIL_TEMPLATES = [
   "auth.verify_email",
   "auth.reset_password",
   "staff.invite",
   "staff.reset_password",
+  ...ORDER_EMAIL_TEMPLATE_NAMES,
 ] as const;
 
 export type EmailTemplateName = (typeof EMAIL_TEMPLATES)[number];
+
+export const ORDER_EMAIL_JOB_NAME = "notifications.send_email";
+
+export const orderEmailJobPayloadSchema = z
+  .object({
+    template: z.enum(ORDER_EMAIL_TEMPLATE_NAMES),
+    orderId: z.uuid(),
+    revision: z.number().int().min(0).default(0),
+  })
+  .strict();
+
+export type OrderEmailJobPayload = z.infer<typeof orderEmailJobPayloadSchema>;
 
 const NO_CRLF_REGEX = /^[^\r\n]+$/;
 
@@ -65,11 +92,37 @@ export const staffResetPasswordDataSchema = z.object({
   expiresInMinutes: z.number().int().positive().optional(),
 });
 
+/**
+ * Shared payload schema for order e-mail templates (F3a-02 AC-7).
+ * Strictly contains NO product names and NO free-text notes (only standardized `reasonLabel`).
+ */
+export const orderEmailDataSchema = z.object({
+  contactName: safeSingleLineString(200),
+  orderNumber: safeSingleLineString(32),
+  totalBrl: safeSingleLineString(40),
+  unitName: safeSingleLineString(160),
+  unitPhone: z.string().max(40).default(""),
+  pickupHoldHours: z.number().int().positive(),
+  reasonLabel: safeSingleLineString(200).optional(),
+  actionPath: relativePathSchema,
+  legalFooter: safeSingleLineString(400).optional(),
+});
+
+export type OrderEmailData = z.infer<typeof orderEmailDataSchema>;
+
 export type EmailTemplateDataMap = {
   "auth.verify_email": z.infer<typeof authVerifyEmailDataSchema>;
   "auth.reset_password": z.infer<typeof authResetPasswordDataSchema>;
   "staff.invite": z.infer<typeof staffInviteDataSchema>;
   "staff.reset_password": z.infer<typeof staffResetPasswordDataSchema>;
+  "order.received": OrderEmailData;
+  "order.staff_new": OrderEmailData;
+  "order.confirmed_pay_at_store": OrderEmailData;
+  "order.adjusted": OrderEmailData;
+  "order.rejected": OrderEmailData;
+  "order.ready": OrderEmailData;
+  "order.expired": OrderEmailData;
+  "order.cancelled": OrderEmailData;
 };
 
 export const sendEmailInputSchema = z.discriminatedUnion("template", [
@@ -92,6 +145,46 @@ export const sendEmailInputSchema = z.discriminatedUnion("template", [
     to: safeEmailSchema,
     template: z.literal("staff.reset_password"),
     data: staffResetPasswordDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.received"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.staff_new"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.confirmed_pay_at_store"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.adjusted"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.rejected"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.ready"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.expired"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.cancelled"),
+    data: orderEmailDataSchema,
   }),
 ]);
 

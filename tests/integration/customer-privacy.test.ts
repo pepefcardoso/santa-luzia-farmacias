@@ -23,7 +23,7 @@ import {
 } from "@/modules/identity/schema";
 import { MemoryTransport } from "@/modules/notifications/transport";
 import { submitPrivacyRequest } from "@/modules/privacy/commands";
-import { LEGAL_VERSIONS } from "@/modules/privacy/dto";
+import { getSetting } from "@/modules/settings/queries";
 import {
   listCustomerConsents,
   listCustomerPrivacyRequests,
@@ -115,8 +115,12 @@ describe.skipIf(!hasDatabase)(
         .select()
         .from(customerUser)
         .where(eq(customerUser.email, "terms@example.test"));
-      expect(user?.termsVersion).toBe(LEGAL_VERSIONS.terms);
-      expect(user?.privacyVersion).toBe(LEGAL_VERSIONS.privacy);
+      const [expectedTerms, expectedPrivacy] = await Promise.all([
+        getSetting("legal.termsVersion", { fresh: true, db: ctx.appDb }),
+        getSetting("legal.privacyVersion", { fresh: true, db: ctx.appDb }),
+      ]);
+      expect(user?.termsVersion).toBe(expectedTerms);
+      expect(user?.privacyVersion).toBe(expectedPrivacy);
       expect(user?.acceptedAt).not.toBeNull();
 
       const consentRows = await ctx.appDb.select().from(consent);

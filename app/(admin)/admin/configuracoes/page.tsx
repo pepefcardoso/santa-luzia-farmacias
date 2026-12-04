@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { getStoreReadinessReport } from "@/app/_composition/readiness";
 import { isOk } from "@/lib/result";
 import {
   authorize,
@@ -86,6 +87,7 @@ export default async function AdminSettingsPage() {
     stockBigChangeConfirmPct,
     units,
     closures,
+    readiness,
   ] = await Promise.all([
     getSettingWithMeta("store.noticeBanner", { fresh: true }),
     getSettingWithMeta("store.legal.legalName", { fresh: true }),
@@ -105,6 +107,9 @@ export default async function AdminSettingsPage() {
     getSettingWithMeta("stock.bigChangeConfirmPct", { fresh: true }),
     listUnitProfiles({ unitIds: allowedUnitIds }),
     listUnitClosures(),
+    canManageStoreEnabled || canManageLegal
+      ? getStoreReadinessReport()
+      : Promise.resolve(null),
   ]);
 
   const hoursEntries = await Promise.all(
@@ -169,6 +174,7 @@ export default async function AdminSettingsPage() {
         units={units}
         hoursByUnit={hoursByUnit}
         closures={closures}
+        readiness={readiness}
       />
     </AdminShell>
   );

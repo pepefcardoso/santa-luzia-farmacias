@@ -85,6 +85,27 @@
       "when": 1796335209259,
       "tag": "0011_f2_06_catalog_import",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796388128126,
+      "tag": "0012_f3_00_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796389614729,
+      "tag": "0013_f3a_01_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796405106920,
+      "tag": "0014_f3a_02_order_access_token",
+      "breakpoints": true
     }
   ]
 }

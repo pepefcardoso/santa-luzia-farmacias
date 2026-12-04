@@ -128,6 +128,9 @@ export function proxy(request: NextRequest): NextResponse {
 export const config = {
   matcher: [
     "/api/auth/:path*",
+    "/acesso/:path*",
+    "/busca",
+    "/busca/:path*",
     "/((?!_next/static|_next/image|favicon.ico|api/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
   ],
 };

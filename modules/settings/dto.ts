@@ -160,3 +160,58 @@ export const toggleUnitTemporarilyClosedInputSchema = z.object({
 export type ToggleUnitTemporarilyClosedInput = z.infer<
   typeof toggleUnitTemporarilyClosedInputSchema
 >;
+
+export interface PublicLegalUnitDto {
+  id: string;
+  slug: string;
+  name: string;
+  shortName: string;
+  addressLine: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+  cep: string;
+  phone: string;
+  whatsapp: string;
+  email: string | null;
+}
+
+export interface PublicStoreLegalInfoDto {
+  legalName: string | null;
+  cnpj: string | null;
+  afe: string | null;
+  sanitaryLicense: string | null;
+  rtName: string | null;
+  rtCrf: string | null;
+  dpoEmail: string | null;
+  termsVersion: string;
+  privacyVersion: string;
+  returnsVersion: string;
+  units: PublicLegalUnitDto[];
+}
+
+export interface ReadinessCheckItem {
+  id: string;
+  label: string;
+  ok: boolean;
+  severity: "blocker" | "warning";
+  detail: string;
+  fixHref: string;
+  fixLabel: string;
+}
+
+export interface StoreReadinessReport {
+  ready: boolean;
+  blockers: ReadinessCheckItem[];
+  warnings: ReadinessCheckItem[];
+  missingLabels: string[];
+}
+
+export interface StoreReadinessProbes {
+  hasSellableCategory: () => Promise<boolean>;
+  hasPublishedProductWithImage: () => Promise<boolean>;
+  isMailConfigured: () => boolean;
+  hasActiveAdminWith2fa: () => Promise<boolean>;
+  cspMode: () => string;
+  hasRecentBackup?: () => Promise<boolean>;
+}

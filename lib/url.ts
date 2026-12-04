@@ -1,6 +1,10 @@
 import "server-only";
 import { getEnv } from "@/lib/env";
 
+export function getBaseUrl(): string {
+  return getEnv().NEXT_PUBLIC_APP_URL.replace(/\/+$/, "");
+}
+
 export interface BuildAppUrlOptions {
   baseUrl?: string;
   searchParams?: Record<string, string>;

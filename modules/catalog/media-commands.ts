@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, eq, sql } from "drizzle-orm";
+import { invalidateTags } from "@/lib/cache-tags";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import { consume } from "@/lib/rate-limit";
@@ -218,6 +219,7 @@ export async function uploadProductImages(
     inserted.push(txRes.value);
   }
 
+  invalidateTags(["catalog"]);
   deps?.onCacheInvalidate?.();
   return ok(inserted);
 }
@@ -306,6 +308,7 @@ export async function setPrimaryProductImage(
     return txRes;
   }
 
+  invalidateTags(["catalog"]);
   deps?.onCacheInvalidate?.();
   return txRes;
 }
@@ -404,6 +407,7 @@ export async function reorderProductImages(
     return txRes;
   }
 
+  invalidateTags(["catalog"]);
   deps?.onCacheInvalidate?.();
   return txRes;
 }
@@ -458,6 +462,7 @@ export async function updateProductImageAlt(
     });
   }
 
+  invalidateTags(["catalog"]);
   deps?.onCacheInvalidate?.();
   return ok(mapImageRow(updated));
 }
@@ -557,6 +562,7 @@ export async function deleteProductImage(
     return txRes;
   }
 
+  invalidateTags(["catalog"]);
   deps?.onCacheInvalidate?.();
   return txRes;
 }

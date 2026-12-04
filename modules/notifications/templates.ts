@@ -26,8 +26,17 @@ function renderLayout(params: {
   ctaLabel: string;
   ctaUrl: string;
   footnote?: string;
+  footerText?: string;
 }): { text: string; html: string } {
-  const { title, greeting, bodyParagraphs, ctaLabel, ctaUrl, footnote } = params;
+  const {
+    title,
+    greeting,
+    bodyParagraphs,
+    ctaLabel,
+    ctaUrl,
+    footnote,
+    footerText = FOOTER_TEXT,
+  } = params;
 
   const textLines = [
     greeting,
@@ -38,7 +47,7 @@ function renderLayout(params: {
     ...(footnote ? ["", footnote] : []),
     "",
     "--",
-    FOOTER_TEXT,
+    footerText,
   ];
 
   const htmlParagraphs = bodyParagraphs
@@ -67,7 +76,7 @@ function renderLayout(params: {
     `<p style="margin:0;font-size:12px;color:#6b7280;word-break:break-all;">Se o botão não funcionar, copie e cole este link no navegador: ${escapedUrl}</p>`,
     htmlFootnote,
     `<hr style="margin:24px 0 12px 0;border:none;border-top:1px solid #e5e7eb;" />`,
-    `<footer style="font-size:12px;color:#6b7280;">${escapeHtml(FOOTER_TEXT)}</footer>`,
+    `<footer style="font-size:12px;color:#6b7280;">${escapeHtml(footerText)}</footer>`,
     "</div>",
     "</body>",
     "</html>",
@@ -166,6 +175,171 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
         footnote: `${expiryNote} Se você não solicitou esta alteração, avise a administração imediatamente.`,
       });
       return { subject, ...rendered };
+    }
+
+    case "order.received": {
+      const d = data as EmailTemplateDataMap["order.received"];
+      const contactLine = d.unitPhone
+        ? `Unidade escolhida: ${d.unitName} (${d.unitPhone}).`
+        : `Unidade escolhida: ${d.unitName}.`;
+      return {
+        subject: `Pedido ${d.orderNumber} recebido — Santa Luzia Farmácias`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} recebido`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Recebemos o seu pedido ${d.orderNumber} no valor total de ${d.totalBrl}.`,
+            contactLine,
+            "Nossa equipe vai conferir os itens em estoque e enviar uma confirmação em breve.",
+          ],
+          ctaLabel: "Acompanhar pedido",
+          ctaUrl: actionUrl,
+          footnote:
+            "Por segurança, este link é pessoal e não deve ser compartilhado.",
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.staff_new": {
+      const d = data as EmailTemplateDataMap["order.staff_new"];
+      return {
+        subject: `Novo pedido ${d.orderNumber} (${d.unitName}) — Santa Luzia`,
+        ...renderLayout({
+          title: `Novo pedido ${d.orderNumber}`,
+          greeting: `Equipe ${d.unitName},`,
+          bodyParagraphs: [
+            `Um novo pedido (${d.orderNumber}) no valor de ${d.totalBrl} aguarda confirmação no painel.`,
+            "Acesse o painel administrativo para conferir a disponibilidade e confirmar o pedido.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.confirmed_pay_at_store": {
+      const d = data as EmailTemplateDataMap["order.confirmed_pay_at_store"];
+      return {
+        subject: `Pedido ${d.orderNumber} confirmado — pagamento na retirada`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} confirmado`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Seu pedido ${d.orderNumber} (${d.totalBrl}) foi confirmado pela unidade ${d.unitName}.`,
+            `O pagamento será feito na retirada. O prazo de reserva é de até ${d.pickupHoldHours} horas.`,
+            "Avisaremos por e-mail assim que o pedido estiver separado e pronto para retirada.",
+          ],
+          ctaLabel: "Acompanhar pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.adjusted": {
+      const d = data as EmailTemplateDataMap["order.adjusted"];
+      const reasonText = d.reasonLabel
+        ? `Motivo informado: ${d.reasonLabel}.`
+        : "Houve ajuste de disponibilidade em um ou mais itens.";
+      return {
+        subject: `Pedido ${d.orderNumber} atualizado — novo total ${d.totalBrl}`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} atualizado`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `A unidade ${d.unitName} ajustou as quantidades do seu pedido ${d.orderNumber}.`,
+            reasonText,
+            `Novo valor total: ${d.totalBrl}.`,
+          ],
+          ctaLabel: "Ver detalhes do pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.rejected": {
+      const d = data as EmailTemplateDataMap["order.rejected"];
+      const reasonText = d.reasonLabel
+        ? `Motivo: ${d.reasonLabel}.`
+        : "Não foi possível atender ao pedido no momento.";
+      return {
+        subject: `Pedido ${d.orderNumber} não confirmado — Santa Luzia Farmácias`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} recusado`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Infelizmente a unidade ${d.unitName} não pôde confirmar o pedido ${d.orderNumber}.`,
+            reasonText,
+            d.unitPhone
+              ? `Em caso de dúvida, fale com a unidade pelo telefone ${d.unitPhone}.`
+              : "Em caso de dúvida, entre em contato com a unidade.",
+          ],
+          ctaLabel: "Ver pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.ready": {
+      const d = data as EmailTemplateDataMap["order.ready"];
+      return {
+        subject: `Pedido ${d.orderNumber} pronto para retirada — ${d.unitName}`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} pronto para retirada`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Seu pedido ${d.orderNumber} (${d.totalBrl}) já está separado e pronto para retirada na unidade ${d.unitName}.`,
+            `Prazo de guarda na loja: até ${d.pickupHoldHours} horas.`,
+            d.unitPhone ? `Contato da unidade: ${d.unitPhone}.` : "",
+          ].filter(Boolean),
+          ctaLabel: "Ver instruções de retirada",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.expired": {
+      const d = data as EmailTemplateDataMap["order.expired"];
+      return {
+        subject: `Pedido ${d.orderNumber} expirado — Santa Luzia Farmácias`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} expirado`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `O prazo do seu pedido ${d.orderNumber} na unidade ${d.unitName} encerrou e ele foi marcado como expirado.`,
+            "Caso ainda tenha interesse, você pode fazer um novo pedido na loja online ou falar com a unidade.",
+          ],
+          ctaLabel: "Ver pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.cancelled": {
+      const d = data as EmailTemplateDataMap["order.cancelled"];
+      const reasonText = d.reasonLabel
+        ? `Motivo: ${d.reasonLabel}.`
+        : "O pedido foi cancelado.";
+      return {
+        subject: `Pedido ${d.orderNumber} cancelado — Santa Luzia Farmácias`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} cancelado`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Confirmamos o cancelamento do pedido ${d.orderNumber} (${d.totalBrl}) na unidade ${d.unitName}.`,
+            reasonText,
+          ],
+          ctaLabel: "Ver resumo do pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
     }
   }
 }

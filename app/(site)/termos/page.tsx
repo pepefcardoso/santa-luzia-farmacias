@@ -1,25 +1,41 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { isLegalDocumentIndexable } from "@/lib/legal-documents";
+import { getPublicStoreLegalInfo } from "@/modules/settings/queries";
+import { LegalPageShell } from "../legal/_content/LegalPageShell";
+import {
+  CONTENT_VERSION,
+  HAS_PLACEHOLDERS,
+  STATUS,
+  TermsContent,
+} from "../legal/_content/terms";
+
+export const dynamic = "force-dynamic";
+
+const indexable = isLegalDocumentIndexable({
+  status: STATUS,
+  hasPlaceholders: HAS_PLACEHOLDERS,
+});
 
 export const metadata: Metadata = {
-  title: "Termos de Uso — Farmácias Santa Luzia",
-  robots: { index: false, follow: false },
+  title: "Termos de Uso — Santa Luzia Farmácias",
+  description:
+    "Termos e condições de uso do site e da loja online da Santa Luzia Farmácias em Tubarão-SC.",
+  robots: indexable
+    ? { index: true, follow: true }
+    : { index: false, follow: true },
 };
 
-export default function TermosPage() {
+export default async function TermosPage() {
+  const legal = await getPublicStoreLegalInfo();
+
   return (
-    <main className="mx-auto max-w-2xl px-4 py-12 text-ink">
-      <h1 className="font-display text-2xl font-bold">Termos de Uso</h1>
-      <p className="mt-3 text-sm text-ink-muted">
-        Versão preliminar (<code>draft-0</code>) — documento em elaboração. Os
-        termos definitivos e a política de trocas serão publicados antes da
-        abertura da loja online (F2-08).
-      </p>
-      <p className="mt-4 text-sm">
-        <Link href="/" className="text-brand-700 underline">
-          Voltar para a página inicial
-        </Link>
-      </p>
-    </main>
+    <LegalPageShell
+      title="Termos de Uso"
+      version={CONTENT_VERSION}
+      status={STATUS}
+      hasPlaceholders={HAS_PLACEHOLDERS}
+    >
+      <TermsContent legal={legal} />
+    </LegalPageShell>
   );
 }

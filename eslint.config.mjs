@@ -299,6 +299,14 @@ export function createEslintConfig(
         ],
       },
     },
+    // Allow process.env.NEXT_RUNTIME in Next.js instrumentation.ts so Turbopack can
+    // statically tree-shake Node-only imports from the Edge instrumentation bundle (F3-00)
+    {
+      files: ["instrumentation.ts"],
+      rules: {
+        "no-restricted-properties": "off",
+      },
+    },
     // Allow process.env in lib/env.ts, config files, scripts, and tests
     {
       files: [

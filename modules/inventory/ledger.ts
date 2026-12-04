@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
 import { z } from "zod";
+import { invalidateTags } from "@/lib/cache-tags";
 import type { DbExecutor } from "@/lib/db/types";
 import { err, isErr, ok, type Result } from "@/lib/result";
 import { systemClock, type Clock } from "@/lib/time";
@@ -233,6 +234,8 @@ export async function applyStock(
       ? [{ code: "reserved_exceeds_on_hand", reservedQty }]
       : [];
 
+  invalidateTags([`availability:${input.unitId}`]);
+
   return ok({
     unitId: input.unitId,
     productId: input.productId,
@@ -435,7 +438,11 @@ export async function releaseReservation(
         eq(stockReservation.status, "active"),
       ),
     )
-    .returning({ id: stockReservation.id });
+    .returning({ id: stockReservation.id, unitId: stockReservation.unitId });
+
+  if (updated.length > 0) {
+    invalidateTags(updated.map((u) => `availability:${u.unitId}`));
+  }
 
   return ok({ releasedCount: updated.length });
 }
@@ -686,6 +693,33 @@ export async function expireReservations(
     .returning({ id: stockReservation.id });
 
   return { expiredCount: expired.length };
+}
+
+/**
+ * Extends `expires_at` on all active reservations for a reference (e.g., when an order
+ * moves to `PREPARING` or `PAID`, F3a-01 AC-16) so `expireReservations` will not release it.
+ */
+export async function extendReservation(
+  exec: DbExecutor,
+  input: {
+    referenceType: string;
+    referenceId: string;
+    expiresAt: Date;
+  },
+): Promise<{ updatedCount: number }> {
+  const updated = await exec
+    .update(stockReservation)
+    .set({ expiresAt: input.expiresAt })
+    .where(
+      and(
+        eq(stockReservation.referenceType, input.referenceType),
+        eq(stockReservation.referenceId, input.referenceId),
+        eq(stockReservation.status, "active"),
+      ),
+    )
+    .returning({ id: stockReservation.id });
+
+  return { updatedCount: updated.length };
 }
 
 /**

@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db/client";
 import { unit } from "@/lib/db/schema";
 import type { DbExecutor } from "@/lib/db/types";
 import type {
+  PublicStoreLegalInfoDto,
   SettingRecordDto,
   UnitClosureDto,
   UnitHourIntervalDto,
@@ -311,3 +312,199 @@ export async function listUnitClosures(options?: {
     reason: row.reason,
   }));
 }
+
+export interface PublicStoreUnitDto {
+  id: string;
+  slug: string;
+  name: string;
+  shortName: string;
+  temporarilyClosed: boolean;
+}
+
+/**
+ * Returns active units for public storefront display (cached 60s with `settings` tag, F2-07 AC-18).
+ */
+export async function listPublicStoreUnits(options?: {
+  db?: DbExecutor;
+}): Promise<PublicStoreUnitDto[]> {
+  const query = async (): Promise<PublicStoreUnitDto[]> => {
+    const db = options?.db ?? getDb();
+    const rows = await db
+      .select({
+        id: unit.id,
+        slug: unit.slug,
+        name: unit.name,
+        shortName: unit.shortName,
+        temporarilyClosed: unitProfile.temporarilyClosed,
+      })
+      .from(unit)
+      .leftJoin(unitProfile, eq(unitProfile.unitId, unit.id))
+      .where(eq(unit.active, true))
+      .orderBy(asc(unit.name));
+
+    return rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      name: r.name,
+      shortName: r.shortName,
+      temporarilyClosed: r.temporarilyClosed ?? false,
+    }));
+  };
+
+  if (options?.db) {
+    return query();
+  }
+
+  try {
+    const cached = unstable_cache(query, ["public_store_units"], {
+      tags: ["settings"],
+      revalidate: 60,
+    });
+    return await cached();
+  } catch {
+    return query();
+  }
+}
+
+export const EMPTY_PUBLIC_STORE_LEGAL_INFO: PublicStoreLegalInfoDto = {
+  legalName: null,
+  cnpj: null,
+  afe: null,
+  sanitaryLicense: null,
+  rtName: null,
+  rtCrf: null,
+  dpoEmail: null,
+  termsVersion: "1.0",
+  privacyVersion: "1.0",
+  returnsVersion: "1.0",
+  units: [],
+};
+
+/**
+ * Returns public legal settings and active unit profiles for legal pages and storefront footer.
+ * Uses ISR cache tags (`settings`) with no `cookies()`/`headers()` (F2-08 AC-3).
+ * Gracefully falls back to empty defaults when DB is unavailable (e.g. build without DATABASE_URL).
+ */
+export async function getPublicStoreLegalInfo(options?: {
+  db?: DbExecutor;
+  fresh?: boolean;
+}): Promise<PublicStoreLegalInfoDto> {
+  const query = async (): Promise<PublicStoreLegalInfoDto> => {
+    const db = options?.db ?? getDb();
+    const [
+      legalName,
+      cnpj,
+      afe,
+      sanitaryLicense,
+      rtName,
+      rtCrf,
+      dpoEmail,
+      termsVersion,
+      privacyVersion,
+      returnsVersion,
+      profiles,
+    ] = await Promise.all([
+      getSetting("store.legal.legalName", { db, fresh: true }),
+      getSetting("store.legal.cnpj", { db, fresh: true }),
+      getSetting("store.legal.afe", { db, fresh: true }),
+      getSetting("store.legal.sanitaryLicense", { db, fresh: true }),
+      getSetting("store.legal.rtName", { db, fresh: true }),
+      getSetting("store.legal.rtCrf", { db, fresh: true }),
+      getSetting("store.legal.dpoEmail", { db, fresh: true }),
+      getSetting("legal.termsVersion", { db, fresh: true }),
+      getSetting("legal.privacyVersion", { db, fresh: true }),
+      getSetting("legal.returnsVersion", { db, fresh: true }),
+      listUnitProfiles({ db }),
+    ]);
+
+    return {
+      legalName,
+      cnpj,
+      afe,
+      sanitaryLicense,
+      rtName,
+      rtCrf,
+      dpoEmail,
+      termsVersion,
+      privacyVersion,
+      returnsVersion,
+      units: profiles
+        .filter((p) => p.active)
+        .map((p) => ({
+          id: p.unitId,
+          slug: p.slug,
+          name: p.name,
+          shortName: p.shortName,
+          addressLine: p.addressLine,
+          neighborhood: p.neighborhood,
+          city: p.city,
+          state: p.state,
+          cep: p.cep,
+          phone: p.phone,
+          whatsapp: p.whatsapp,
+          email: p.email,
+        })),
+    };
+  };
+
+  if (options?.db || options?.fresh) {
+    try {
+      return await query();
+    } catch {
+      return EMPTY_PUBLIC_STORE_LEGAL_INFO;
+    }
+  }
+
+  try {
+    const cached = unstable_cache(query, ["public_store_legal_info"], {
+      tags: ["settings"],
+      revalidate: 60,
+    });
+    return await cached();
+  } catch {
+    try {
+      return await query();
+    } catch {
+      return EMPTY_PUBLIC_STORE_LEGAL_INFO;
+    }
+  }
+}
+
+/**
+ * Checks whether at least one active unit has a complete profile (address, phone/WhatsApp)
+ * and at least one configured business hour interval (F2-08 readiness item 3).
+ */
+export async function hasCompleteUnitProfileAndHours(options?: {
+  db?: DbExecutor;
+}): Promise<boolean> {
+  const db = options?.db ?? getDb();
+  const profiles = await listUnitProfiles({ db });
+  const completeUnits = profiles.filter(
+    (p) =>
+      p.active &&
+      p.addressLine.trim().length > 0 &&
+      p.neighborhood.trim().length > 0 &&
+      p.city.trim().length > 0 &&
+      p.state.trim().length > 0 &&
+      p.cep.trim().length > 0 &&
+      (p.phone.trim().length > 0 || p.whatsapp.trim().length > 0),
+  );
+
+  if (completeUnits.length === 0) {
+    return false;
+  }
+
+  const unitIds = completeUnits.map((u) => u.unitId);
+  const hourRows = await db
+    .select({ unitId: unitHours.unitId })
+    .from(unitHours)
+    .where(inArray(unitHours.unitId, unitIds))
+    .limit(1);
+
+  return hourRows.length > 0;
+}
+
+export {
+  evaluateStoreReadiness,
+  type EvaluateReadinessOptions,
+} from "./readiness";

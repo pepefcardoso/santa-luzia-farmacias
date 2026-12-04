@@ -1,16 +1,16 @@
 <!-- docs/adr/012-jobs-e-execucao.md -->
-# ADR-012 — Jobs: fila em Postgres, execução no processo do web
-Status: Aceito · 2026-12-01 · Estende ADR-001
+# ADR-012 — Jobs: fila própria em Postgres, execução no processo do web
+Status: Aceito · 2026-12-02 · Estende ADR-001 (substitui a versão anterior, que previa pg-boss)
 
 ## Contexto
-O compose coloca `worker` na rede `internal` (`internal: true`), **sem saída para a internet** (SMTP, gateways, geocoding). O banco só aceita DML para a role `app`.
+O compose coloca `worker` na rede `internal` (sem saída para a internet) e a role `app` não tem DDL. O pg-boss exige `CREATE` para o schema e usa DDL (tabelas de partição) ao criar filas. Um job enfileirado por outra conexão também não participa da transação do pedido.
 
 ## Decisão
-- Interface própria `JobQueue` (`enqueue`, `schedule`, `handle`) em `modules/jobs`. Backend padrão: **pg-boss** em Postgres.
-- Handlers rodam no processo do web, iniciados em `instrumentation.ts` quando `WORKER_ENABLED=true` (padrão ligado). O container `worker` continua `profiles: ["worker"]`, desligado.
-- **Privilégio mínimo:** o schema do pg-boss é criado pelo `migrator` (migration/etapa de deploy) e a aplicação roda com `migrate: false` e sem DDL. Se a versão instalada não permitir isso, o agente **para e registra**; o plano B aprovado é uma fila própria (`job` com `FOR UPDATE SKIP LOCKED`) atrás da mesma interface, sem mudar os chamadores.
-- Jobs idempotentes, com `dedupe_key`; retries com backoff; falha final gera alerta (GlitchTip) e linha visível no admin.
+- Tabela `job` + interface `JobQueue` em `modules/jobs`, com `FOR UPDATE SKIP LOCKED`, retry com backoff, expiração de bloqueio e agendamento por "slot" determinístico (`dedupe_key = nome@inicio-do-slot`). **Sem dependência externa, sem DDL em runtime.**
+- `enqueue(exec, ...)` aceita o `tx` do chamador: pedido e job comitam juntos ou nenhum dos dois.
+- Handlers rodam no processo do web, iniciados em `instrumentation.ts` (`WORKER_ENABLED`, padrão ligado). O container `worker` segue em `profiles`, desligado.
+- Payload validado por Zod por nome de job e barrado por `assertNoSensitiveKeys` (sem PII nem token).
 
 ## Consequências
-+ Sem Redis, sem container extra; infraestrutura simples para 1 instância. − Reiniciar o web reinicia o consumo; não escalar horizontalmente sem revisar (1 réplica).
-Separar em container próprio no futuro exige rede com saída e bundle do worker.
++ Atomicidade com os dados do domínio; nada novo para operar; testável com relógio injetado.
+− Manutenção própria do código da fila; 1 réplica (sem escala horizontal sem revisar o scheduler). Se a necessidade crescer, a interface permite trocar por pg-boss (via CLI no deploy) sem mudar os chamadores.

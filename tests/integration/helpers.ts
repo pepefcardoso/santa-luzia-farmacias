@@ -154,3 +154,93 @@ export async function makeUnitWithProfile(
 
   return created;
 }
+
+export interface MakeOrderOverrides {
+  unitId: string;
+  productId: string;
+  quantity?: number;
+  unitPriceCents?: number;
+  status?:
+    | "PENDING_CONFIRMATION"
+    | "AWAITING_PAYMENT"
+    | "CONFIRMED_PAY_AT_STORE"
+    | "PAID"
+    | "PREPARING"
+    | "READY"
+    | "OUT_FOR_DELIVERY"
+    | "COMPLETED"
+    | "REJECTED"
+    | "EXPIRED"
+    | "CANCELLED"
+    | "REFUNDED";
+  fulfillmentType?: "pickup" | "delivery";
+  paymentMode?: "online" | "pay_at_store";
+  customerId?: string | null;
+  paidAt?: Date | null;
+}
+
+/**
+ * Inserts a synthetic order + order_item directly for integration tests (F3a-01+).
+ */
+export async function makeOrder(
+  ctx: IntegrationDbContext,
+  overrides: MakeOrderOverrides,
+): Promise<{ id: string; number: string; publicId: string; itemId: string }> {
+  const qty = overrides.quantity ?? 2;
+  const price = overrides.unitPriceCents ?? 2500;
+  const total = qty * price;
+  const status = overrides.status ?? "PENDING_CONFIRMATION";
+  const fulfillmentType = overrides.fulfillmentType ?? "pickup";
+  const paymentMode = overrides.paymentMode ?? "pay_at_store";
+
+  const seqRes = await ctx.migratorPool.query<{ seq: string }>(
+    `SELECT nextval('public.order_number_seq')::text AS seq`,
+  );
+  const num = `SL-${String(seqRes.rows[0]?.seq ?? "1").padStart(6, "0")}`;
+  const publicId = randomUUID().replace(/-/g, "").slice(0, 22);
+  const idemKey = `make-order-${randomUUID()}`;
+
+  const orderRes = await ctx.migratorPool.query<{ id: string }>(
+    `INSERT INTO "order" (
+       "number", "public_id", "unit_id", "customer_id",
+       "contact_name", "contact_email", "contact_phone",
+       "fulfillment_type", "payment_mode", "status",
+       "subtotal_cents", "discount_cents", "shipping_cents", "total_cents",
+       "paid_at", "idempotency_key", "request_hash"
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,0,$11,$12,$13,$14)
+     RETURNING id`,
+    [
+      num,
+      publicId,
+      overrides.unitId,
+      overrides.customerId ?? null,
+      "Cliente Sintético",
+      "sintetico@example.test",
+      "48999990000",
+      fulfillmentType,
+      paymentMode,
+      status,
+      total,
+      overrides.paidAt ?? null,
+      idemKey,
+      `hash-${randomUUID()}`,
+    ],
+  );
+  const orderId = orderRes.rows[0]!.id;
+
+  const itemRes = await ctx.migratorPool.query<{ id: string }>(
+    `INSERT INTO "order_item" (
+       "order_id", "product_id", "name_snapshot",
+       "unit_price_cents", "original_quantity", "quantity", "line_total_cents"
+     ) VALUES ($1, $2, 'Produto Teste', $3, $4, $4, $5)
+     RETURNING id`,
+    [orderId, overrides.productId, price, qty, total],
+  );
+
+  return {
+    id: orderId,
+    number: num,
+    publicId,
+    itemId: itemRes.rows[0]!.id,
+  };
+}

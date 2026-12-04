@@ -109,23 +109,23 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
   it("F2-01 AC-2: setSetting enforces optimistic locking and records before/after in audit_log", async () => {
     const admin = makeStaffActor("admin", []);
 
-    const initial = await getSettingWithMeta("store.enabled", {
+    const initial = await getSettingWithMeta("payment.pixEnabled", {
       db: ctx.appDb,
     });
-    expect(initial.value).toBe(false);
+    expect(initial.value).toBe(true);
     expect(initial.version).toBe(0);
 
-    const first = await setSetting(admin, "store.enabled", true, {
+    const first = await setSetting(admin, "payment.pixEnabled", false, {
       expectedVersion: 0,
       db: ctx.appDb,
     });
     expect(isOk(first)).toBe(true);
     if (!isOk(first)) return;
     expect(first.value.version).toBe(1);
-    expect(first.value.value).toBe(true);
+    expect(first.value.value).toBe(false);
 
     // Stale expectedVersion (0 instead of 1) must fail with VERSION_CONFLICT
-    const stale = await setSetting(admin, "store.enabled", false, {
+    const stale = await setSetting(admin, "payment.pixEnabled", true, {
       expectedVersion: 0,
       db: ctx.appDb,
     });
@@ -134,10 +134,12 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
       expect(stale.error.code).toBe("VERSION_CONFLICT");
     }
 
-    // Current value remains true
-    expect(await getSetting("store.enabled", { db: ctx.appDb })).toBe(true);
+    // Current value remains false
+    expect(await getSetting("payment.pixEnabled", { db: ctx.appDb })).toBe(
+      false,
+    );
 
-    // Audit log recorded before: false, after: true
+    // Audit log recorded before: true, after: false
     const [audit] = await ctx.appDb
       .select()
       .from(auditLog)
@@ -151,12 +153,12 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
       .limit(1);
 
     expect(audit?.payload).toMatchObject({
-      key: "store.enabled",
+      key: "payment.pixEnabled",
       scope: "global",
       versionBefore: 0,
       versionAfter: 1,
-      before: false,
-      after: true,
+      before: true,
+      after: false,
     });
   });
 

@@ -5,7 +5,9 @@ import { createLogger } from "@/lib/logger";
 import { isErr, isOk } from "@/lib/result";
 import { buildAppUrl } from "@/lib/url";
 import { sendEmail } from "./commands";
+import { ORDER_EMAIL_TEMPLATE_NAMES } from "./dto";
 import { parseMailEnv } from "./env";
+import { isMailConfigured } from "./queries";
 import { renderEmailTemplate } from "./templates";
 import {
   buildSmtpTransportOptions,
@@ -329,5 +331,66 @@ describe("F1-02: transactional email (transport, templates, env)", () => {
         searchParams: { token: "abc" },
       }),
     ).toBe("https://loja.example.test/conta/verificar?token=abc");
+  });
+
+  it("F2-08: isMailConfigured checks SMTP env vars without sending", () => {
+    expect(
+      isMailConfigured({
+        NODE_ENV: "production",
+        MAIL_TRANSPORT: "smtp",
+        SMTP_HOST: "smtp.example.test",
+        SMTP_PORT: "587",
+        SMTP_SECURE: "true",
+        MAIL_FROM: "Santa Luzia <nao-responda@santaluzia.test>",
+      }),
+    ).toBe(true);
+
+    expect(
+      isMailConfigured({
+        NODE_ENV: "development",
+        MAIL_TRANSPORT: "memory",
+      }),
+    ).toBe(false);
+
+    expect(
+      isMailConfigured({
+        NODE_ENV: "development",
+        MAIL_TRANSPORT: "smtp",
+      }),
+    ).toBe(false);
+  });
+
+  it("F3a-02 AC-7: every order email template escapes HTML, includes order number & link, uses legal footer, and has no product names", () => {
+    const maliciousName = '<script>alert("xss")</script> Maria';
+    const fakeToken = "A".repeat(43);
+
+    for (const template of ORDER_EMAIL_TEMPLATE_NAMES) {
+      const actionPath =
+        template === "order.staff_new"
+          ? "/admin/pedidos/SL-000042"
+          : `/acesso/${fakeToken}`;
+
+      const rendered = renderEmailTemplate(
+        template,
+        {
+          contactName: maliciousName,
+          orderNumber: "SL-000042",
+          totalBrl: "R$\u00a050,00",
+          unitName: "Unidade KM 60",
+          unitPhone: "(48) 3622-0000",
+          pickupHoldHours: 120,
+          reasonLabel: "Indisponibilidade de estoque na unidade",
+          actionPath,
+          legalFooter: "Santa Luzia Ltda · CNPJ 11.222.333/0001-81 · Tubarão/SC",
+        },
+        { baseUrl: "https://loja.example.test" },
+      );
+
+      expect(rendered.html).not.toContain("<script>");
+      expect(rendered.html).toContain("SL-000042");
+      expect(rendered.text).toContain("SL-000042");
+      expect(rendered.html).toContain(actionPath);
+      expect(rendered.html).toContain("11.222.333/0001-81");
+    }
   });
 });

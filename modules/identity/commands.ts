@@ -10,7 +10,7 @@ import { logger as defaultLogger } from "@/lib/logger";
 import { err, ok, type Result } from "@/lib/result";
 import { systemClock, type Clock } from "@/lib/time";
 import { recordConsent } from "@/modules/privacy/commands";
-import { LEGAL_VERSIONS } from "@/modules/privacy/dto";
+import { getSetting } from "@/modules/settings/queries";
 import {
   getCustomerAuth,
   type CustomerAuthInstance,
@@ -156,11 +156,16 @@ export async function signUpCustomer(
       const userId = response.user.id;
       const writeConsentFn = deps?.recordConsent ?? recordConsent;
       const writeConsents = async (exec: DbExecutor) => {
+        const [termsVersion, privacyVersion] = await Promise.all([
+          getSetting("legal.termsVersion", { fresh: true, db: exec }),
+          getSetting("legal.privacyVersion", { fresh: true, db: exec }),
+        ]);
+
         await exec
           .update(customerUser)
           .set({
-            termsVersion: LEGAL_VERSIONS.terms,
-            privacyVersion: LEGAL_VERSIONS.privacy,
+            termsVersion,
+            privacyVersion,
             acceptedAt: now,
           })
           .where(eq(customerUser.id, userId));
@@ -170,21 +175,21 @@ export async function signUpCustomer(
           subjectRef: userId,
           purpose: "terms",
           granted: true,
-          documentVersion: LEGAL_VERSIONS.terms,
+          documentVersion: termsVersion,
         });
         await writeConsentFn(exec, {
           subjectType: "customer",
           subjectRef: userId,
           purpose: "privacy",
           granted: true,
-          documentVersion: LEGAL_VERSIONS.privacy,
+          documentVersion: privacyVersion,
         });
         await writeConsentFn(exec, {
           subjectType: "customer",
           subjectRef: userId,
           purpose: "marketing_email",
           granted: parsed.data.marketingEmail,
-          documentVersion: LEGAL_VERSIONS.marketing_email,
+          documentVersion: privacyVersion,
         });
 
         await safeRecordAudit(exec, log, {
@@ -194,8 +199,8 @@ export async function signUpCustomer(
           entityId: userId,
           payload: {
             realm: "customer",
-            termsVersion: LEGAL_VERSIONS.terms,
-            privacyVersion: LEGAL_VERSIONS.privacy,
+            termsVersion,
+            privacyVersion,
           },
         });
       };

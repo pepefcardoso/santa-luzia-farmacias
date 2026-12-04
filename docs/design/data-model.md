@@ -51,7 +51,7 @@ Better Auth gera o esquema base; prefixos de tabela distintos por realm.
 - `order_item(id, order_id, product_id, name_snapshot, ean_snapshot, trier_code_snapshot, unit_price_cents, original_quantity, quantity, line_total_cents, unavailable_reason null)`.
 - `order_revision(id, order_id, revision_no, actor_id, reason, before jsonb, after jsonb, total_before_cents, total_after_cents, created_at)` append-only.
 - `order_status_history(id, order_id, from_status, to_status, actor_type 'staff'|'customer'|'system', actor_id, note, created_at)` append-only.
-- `order_access_token(id, order_id, token_hash bytea unique, scopes text[], expires_at, revoked_at, last_used_at, created_at)`.
+- `order_access_token(id, order_id, token_hash bytea unique, scopes text[], label text, expires_at, revoked_at, last_used_at, created_at)`.
 - Enum `order_status`: `PENDING_CONFIRMATION, AWAITING_PAYMENT, CONFIRMED_PAY_AT_STORE, PAID, PREPARING, READY, OUT_FOR_DELIVERY, COMPLETED, REJECTED, EXPIRED, CANCELLED, REFUNDED`.
 
 ## payments (3b/3c)
@@ -66,8 +66,11 @@ Better Auth gera o esquema base; prefixos de tabela distintos por realm.
 - `geocode_cache(key_hash text PK, lat, lng, provider, precision 'address'|'cep', expires_at)`; `route_cache(key_hash PK, distance_m, duration_s, provider, expires_at)`.
 
 ## notifications
-- `email_outbox(id, dedupe_key unique, template, aggregate_type, aggregate_id, revision int null, status 'pending'|'sent'|'failed', attempts, next_attempt_at, sent_at, last_error_code, created_at)`. **Sem PII e sem token**: destinatário e dados são carregados do agregado no momento do envio; o link de acesso é gerado nesse momento (ADR-010).
+- E-mails transacionais usam a fila `job` (`notifications.send_email` com `dedupe_key`, ADR-012) — sem tabela `email_outbox` separada. **Sem PII e sem token no payload**: destinatário, dados e link de acesso são carregados/gerados no momento do envio (ADR-010).
 - `push_subscription(id, staff_id → staff_user, endpoint unique, p256dh, auth, created_at)` (F3a-08).
+
+## jobs
+- `job(id uuid, name text, data jsonb, status 'pending'|'running'|'done'|'failed', priority int default 0, run_at timestamptz, attempts int default 0, max_attempts int default 3, locked_at timestamptz null, locked_by text null, last_error_code text null, dedupe_key text unique null, created_at timestamptz, finished_at timestamptz null)` + índice parcial `(run_at) WHERE status = 'pending'`. Fila própria em Postgres (ADR-012), sem pg-boss, sem DDL em runtime; `enqueue(tx, ...)` participa da transação do chamador. Payload validado por Zod e sem PII/token.
 
 ## FKs entre módulos
 Declaradas no `schema.ts` com `.references()` (permitido schema→schema, F1-00). Teste `tests/integration/schema-graph.test.ts` valida: (a) todas as FKs esperadas existem; (b) o grafo de imports de schema é acíclico.

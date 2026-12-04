@@ -1,15 +1,6 @@
 import { z } from "zod";
 import type { DbExecutor } from "@/lib/db/types";
 
-/**
- * Temporary legal document versions until F2-08 replaces them with DB settings.
- */
-export const LEGAL_VERSIONS = {
-  terms: "draft-0",
-  privacy: "draft-0",
-  marketing_email: "draft-0",
-} as const;
-
 export const CONSENT_PURPOSES = [
   "terms",
   "privacy",

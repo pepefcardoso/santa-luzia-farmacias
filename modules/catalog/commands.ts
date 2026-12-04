@@ -1,5 +1,6 @@
 import "server-only";
 import { eq, sql } from "drizzle-orm";
+import { invalidateTags } from "@/lib/cache-tags";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import { err, isErr, ok, type Result } from "@/lib/result";
@@ -39,10 +40,16 @@ import { brand, category, product, productImage } from "./schema";
 const MAX_SLUG_RETRIES = 25;
 
 /**
- * Cache invalidation hook for public catalog pages (no-op in F2-02; wired to cache tags in F2-07).
+ * Cache invalidation hook for public catalog pages and queries (F2-07 AC-9, AC-14).
  */
-export function invalidateCatalogCache(): void {
-  // No-op until F2-07 introduces public catalog cache tags
+export function invalidateCatalogCache(slugs?: readonly string[]): void {
+  const tags = ["catalog"];
+  if (slugs) {
+    for (const slug of slugs) {
+      if (slug) tags.push(`product:${slug}`);
+    }
+  }
+  invalidateTags(tags);
 }
 
 interface PgErrorLike {
@@ -894,7 +901,7 @@ export async function updateProduct(
         });
       });
 
-      invalidateCatalogCache();
+      invalidateCatalogCache([candidateSlug, existing.slug]);
       const loaded = await getProductById(actor, existing.id, { db });
       if (isErr(loaded) || !loaded.value) {
         return err({
@@ -1015,7 +1022,7 @@ export async function updateProductPrice(
     });
   });
 
-  invalidateCatalogCache();
+  invalidateCatalogCache([existing.slug]);
   const loaded = await getProductById(actor, existing.id, { db });
   if (isErr(loaded) || !loaded.value) {
     return err({
@@ -1128,7 +1135,7 @@ export async function publishProduct(
     });
   });
 
-  invalidateCatalogCache();
+  invalidateCatalogCache([row.product.slug]);
   const loaded = await getProductById(actor, row.product.id, { db });
   if (isErr(loaded) || !loaded.value) {
     return err({
@@ -1184,7 +1191,7 @@ export async function unpublishProduct(
     });
   });
 
-  invalidateCatalogCache();
+  invalidateCatalogCache([existing.slug]);
   const loaded = await getProductById(actor, existing.id, { db });
   if (isErr(loaded) || !loaded.value) {
     return err({
@@ -1240,7 +1247,7 @@ export async function archiveProduct(
     });
   });
 
-  invalidateCatalogCache();
+  invalidateCatalogCache([existing.slug]);
   const loaded = await getProductById(actor, existing.id, { db });
   if (isErr(loaded) || !loaded.value) {
     return err({
@@ -1306,7 +1313,7 @@ export async function unarchiveProduct(
     });
   });
 
-  invalidateCatalogCache();
+  invalidateCatalogCache([existing.slug]);
   const loaded = await getProductById(actor, existing.id, { db });
   if (isErr(loaded) || !loaded.value) {
     return err({

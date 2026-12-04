@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { invalidateTags } from "@/lib/cache-tags";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import { err, isErr, ok, type Result } from "@/lib/result";
@@ -544,6 +545,26 @@ export async function mapAndValidateImportBatch(
     }
 
     const existing = byTrier ?? byEan ?? bySku ?? null;
+
+    // AC-20: Rejected/archived products are NEVER resurrected or recreated on future imports
+    if (existing && existing.status === "archived") {
+      stats.skippedCount += 1;
+      rowsToInsert.push({
+        batchId: batchRow.id,
+        rowNo: src.rowNo,
+        raw: minimizedRaw,
+        normalized: null,
+        status: "skipped",
+        errors: [
+          {
+            field: "status",
+            message: "Produto rejeitado/arquivado; linha ignorada.",
+          },
+        ],
+      });
+      continue;
+    }
+
     const priceCents = parsedPrice.cents;
     const brandName = cols.brand
       ? (src.record[cols.brand] ?? "").trim() || null
@@ -1096,6 +1117,7 @@ export async function applyImportBatch(
     return txResult;
   }
 
+  invalidateTags(["catalog"]);
   deps?.onCacheInvalidate?.();
   return txResult;
 }
@@ -1166,6 +1188,7 @@ export async function approveQuarantinedProduct(
     });
   });
 
+  invalidateTags(["catalog"]);
   deps?.onCacheInvalidate?.();
   const loaded = await getProductById(actor, existing.id, { db });
   if (isErr(loaded) || !loaded.value) {
@@ -1242,6 +1265,7 @@ export async function rejectQuarantinedProduct(
     });
   });
 
+  invalidateTags(["catalog"]);
   deps?.onCacheInvalidate?.();
   const loaded = await getProductById(actor, existing.id, { db });
   if (isErr(loaded) || !loaded.value) {

@@ -460,11 +460,126 @@ describe.skipIf(!hasDatabase)(
       );
       expect(isOk(rej) && rej.value.status === "archived").toBe(true);
 
+      // AC-20: Re-importing the rejected/archived product marks it `skipped` and does not resurrect or duplicate
+      const csvReimport = Buffer.from(
+        "trier,nome,preco,categoria\n2002,Loção Suave 200 ml,21.00,Cosméticos\n",
+        "utf8",
+      );
+      const upRe = await uploadImportCsv(
+        admin,
+        { filename: "reimport.csv", buffer: csvReimport },
+        { db: ctx.appDb, uploadsDir },
+      );
+      expect(isOk(upRe)).toBe(true);
+      if (isOk(upRe)) {
+        const valRe = await mapAndValidateImportBatch(
+          admin,
+          {
+            batchId: upRe.value.batch.id,
+            mapping: {
+              columns: {
+                name: "nome",
+                price: "preco",
+                category: "categoria",
+                trierCode: "trier",
+              },
+              categoryMap: { Cosméticos: cat.id },
+              options: {
+                updateNameDescription: false,
+                importStock: false,
+                confirmBigPriceChanges: false,
+              },
+            },
+          },
+          { db: ctx.appDb, uploadsDir },
+        );
+        expect(isOk(valRe)).toBe(true);
+        if (isOk(valRe)) {
+          expect(valRe.value.stats.skippedCount).toBe(1);
+          expect(valRe.value.stats.newCount).toBe(0);
+          expect(valRe.value.stats.errorCount).toBe(0);
+        }
+        const appRe = await applyImportBatch(
+          admin,
+          { batchId: upRe.value.batch.id },
+          { db: ctx.appDb },
+        );
+        expect(isOk(appRe) && appRe.value.stats.appliedCount === 0).toBe(true);
+      }
+
+      const [stillArchived] = await ctx.appDb
+        .select({ status: product.status })
+        .from(product)
+        .where(eq(product.id, pMed.value.id))
+        .limit(1);
+      expect(stillArchived?.status).toBe("archived");
+
       const activeList = await listProducts(admin, {}, { db: ctx.appDb });
       expect(
         isOk(activeList) &&
           !activeList.value.items.some((i) => i.id === pMed.value.id),
       ).toBe(true);
     });
+
+    it("F2-06 AC-9: 5,000-row synthetic CSV validates in <= 10s and applies in <= 30s", async () => {
+      const cat = await makeSellableCategory("Benchmark");
+      const lines = [
+        "trier,sku,nome,preco,categoria",
+        ...Array.from(
+          { length: 5000 },
+          (_, i) =>
+            `${50_000 + i},BENCH-${i},Shampoo Benchmark ${i} 400 ml,19.90,Benchmark`,
+        ),
+      ];
+      const csvBuf = Buffer.from(lines.join("\n"), "utf8");
+
+      const up = await uploadImportCsv(
+        admin,
+        { filename: "bench-5000.csv", buffer: csvBuf },
+        { db: ctx.appDb, uploadsDir },
+      );
+      expect(isOk(up)).toBe(true);
+      if (!isOk(up)) return;
+
+      const tValStart = Date.now();
+      const val = await mapAndValidateImportBatch(
+        admin,
+        {
+          batchId: up.value.batch.id,
+          mapping: {
+            columns: {
+              name: "nome",
+              price: "preco",
+              category: "categoria",
+              trierCode: "trier",
+              sku: "sku",
+            },
+            categoryMap: { Benchmark: cat.id },
+            options: {
+              updateNameDescription: false,
+              importStock: false,
+              confirmBigPriceChanges: false,
+            },
+          },
+        },
+        { db: ctx.appDb, uploadsDir },
+      );
+      const valMs = Date.now() - tValStart;
+      expect(isOk(val)).toBe(true);
+      expect(valMs).toBeLessThanOrEqual(10_000);
+
+      const tApplyStart = Date.now();
+      const applied = await applyImportBatch(
+        admin,
+        { batchId: up.value.batch.id },
+        { db: ctx.appDb },
+      );
+      const applyMs = Date.now() - tApplyStart;
+      expect(isOk(applied)).toBe(true);
+      if (isOk(applied)) {
+        expect(applied.value.stats.appliedCount).toBe(5000);
+      }
+      expect(applyMs).toBeLessThanOrEqual(30_000);
+    }, 60_000);
   },
 );

@@ -1,30 +1,41 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { isLegalDocumentIndexable } from "@/lib/legal-documents";
+import { getPublicStoreLegalInfo } from "@/modules/settings/queries";
+import { LegalPageShell } from "../legal/_content/LegalPageShell";
+import {
+  CONTENT_VERSION,
+  HAS_PLACEHOLDERS,
+  PrivacyContent,
+  STATUS,
+} from "../legal/_content/privacy";
+
+export const dynamic = "force-dynamic";
+
+const indexable = isLegalDocumentIndexable({
+  status: STATUS,
+  hasPlaceholders: HAS_PLACEHOLDERS,
+});
 
 export const metadata: Metadata = {
-  title: "Política de Privacidade — Farmácias Santa Luzia",
-  robots: { index: false, follow: false },
+  title: "Política de Privacidade — Santa Luzia Farmácias",
+  description:
+    "Como a Santa Luzia Farmácias trata seus dados pessoais, cookies utilizados e canal do encarregado (DPO).",
+  robots: indexable
+    ? { index: true, follow: true }
+    : { index: false, follow: true },
 };
 
-export default function PrivacidadePage() {
+export default async function PrivacidadePage() {
+  const legal = await getPublicStoreLegalInfo();
+
   return (
-    <main className="mx-auto max-w-2xl px-4 py-12 text-ink">
-      <h1 className="font-display text-2xl font-bold">
-        Política de Privacidade
-      </h1>
-      <p className="mt-3 text-sm text-ink-muted">
-        Versão preliminar (<code>draft-0</code>) — documento em elaboração. O
-        texto definitivo aprovado pelo jurídico será publicado antes da abertura
-        da loja online (F2-08).
-      </p>
-      <p className="mt-4 text-sm">
-        Se você já possui conta, gerencie seus consentimentos ou solicite
-        exportação/exclusão em{" "}
-        <Link href="/conta/privacidade" className="text-brand-700 underline">
-          Minha conta → Privacidade
-        </Link>
-        .
-      </p>
-    </main>
+    <LegalPageShell
+      title="Política de Privacidade"
+      version={CONTENT_VERSION}
+      status={STATUS}
+      hasPlaceholders={HAS_PLACEHOLDERS}
+    >
+      <PrivacyContent legal={legal} />
+    </LegalPageShell>
   );
 }

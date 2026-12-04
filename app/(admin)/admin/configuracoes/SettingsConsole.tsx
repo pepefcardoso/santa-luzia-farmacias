@@ -1,10 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { Badge, Button, FormField, Input, Textarea, Toast } from "@/app/_ui";
 import type { Result } from "@/lib/result";
 import type {
   SettingRecordDto,
+  StoreReadinessReport,
   UnitClosureDto,
   UnitHourIntervalDto,
   UnitProfileDto,
@@ -67,9 +69,16 @@ export interface SettingsConsoleProps {
   units: UnitProfileDto[];
   hoursByUnit: Record<string, UnitHourIntervalDto[]>;
   closures: UnitClosureDto[];
+  readiness: StoreReadinessReport | null;
 }
 
-type TabId = "loja" | "unidades" | "horarios" | "estoque" | "flags";
+type TabId =
+  | "prontidao"
+  | "loja"
+  | "unidades"
+  | "horarios"
+  | "estoque"
+  | "flags";
 
 export function SettingsConsole({
   canManageLegal,
@@ -85,8 +94,10 @@ export function SettingsConsole({
   units,
   hoursByUnit,
   closures,
+  readiness,
 }: SettingsConsoleProps) {
   const availableTabs: Array<{ id: TabId; label: string }> = [];
+  if (readiness) availableTabs.push({ id: "prontidao", label: "Prontidão" });
   if (canManageLegal) availableTabs.push({ id: "loja", label: "Loja e dados legais" });
   if (canManageUnits) availableTabs.push({ id: "unidades", label: "Unidades" });
   if (canManageUnits) availableTabs.push({ id: "horarios", label: "Horários e feriados" });
@@ -139,6 +150,13 @@ export function SettingsConsole({
           );
         })}
       </nav>
+
+      {activeTab === "prontidao" && readiness && (
+        <ReadinessTab
+          readiness={readiness}
+          storeEnabled={storeEnabled.value}
+        />
+      )}
 
       {activeTab === "loja" && canManageLegal && (
         <StoreLegalTab storeLegal={storeLegal} />
@@ -1050,5 +1068,111 @@ function StockSettingsTab({
         </Button>
       </div>
     </form>
+  );
+}
+
+function ReadinessTab({
+  readiness,
+  storeEnabled,
+}: {
+  readiness: StoreReadinessReport;
+  storeEnabled: boolean;
+}) {
+  return (
+    <div className="space-y-6">
+      {storeEnabled && !readiness.ready && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-900"
+        >
+          <p className="font-semibold">
+            Alerta de prontidão com a loja ativa
+          </p>
+          <p className="mt-1">
+            A loja online continua ligada para não interromper o atendimento em
+            andamento, mas há pendências obrigatórias em vermelho abaixo.
+            Regularize os itens assim que possível.
+          </p>
+        </div>
+      )}
+
+      <section className="rounded-xl border border-brand-200 bg-white p-6 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-ink">
+              Requisitos obrigatórios para ligar a loja
+            </h2>
+            <p className="text-sm text-ink-muted">
+              Todos os itens abaixo precisam estar verdes para habilitar{" "}
+              <code>store.enabled</code>.
+            </p>
+          </div>
+          <Badge tone={readiness.ready ? "brand" : "danger"}>
+            {readiness.ready ? "Pronta para ligar" : "Pendências bloqueantes"}
+          </Badge>
+        </div>
+
+        <ul className="divide-y divide-brand-100">
+          {readiness.blockers.map((item) => (
+            <li
+              key={item.id}
+              className="flex flex-wrap items-start justify-between gap-3 py-3"
+            >
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <Badge tone={item.ok ? "brand" : "danger"}>
+                    {item.ok ? "OK" : "Pendente"}
+                  </Badge>
+                  <span className="text-sm font-semibold text-ink">
+                    {item.label}
+                  </span>
+                </div>
+                <p className="text-xs text-ink-muted">{item.detail}</p>
+              </div>
+              {!item.ok && (
+                <Link
+                  href={item.fixHref}
+                  className="text-xs font-semibold text-brand-700 hover:underline"
+                >
+                  {item.fixLabel} →
+                </Link>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="rounded-xl border border-brand-200 bg-white p-6 shadow-sm space-y-4">
+        <div>
+          <h2 className="font-display text-base font-bold text-ink">
+            Avisos operacionais (não bloqueantes)
+          </h2>
+          <p className="text-sm text-ink-muted">
+            Recomendações de segurança e operação que não impedem ligar a loja.
+          </p>
+        </div>
+
+        <ul className="divide-y divide-brand-100">
+          {readiness.warnings.map((item) => (
+            <li
+              key={item.id}
+              className="flex flex-wrap items-start justify-between gap-3 py-3"
+            >
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <Badge tone={item.ok ? "brand" : "warning"}>
+                    {item.ok ? "OK" : "Aviso"}
+                  </Badge>
+                  <span className="text-sm font-semibold text-ink">
+                    {item.label}
+                  </span>
+                </div>
+                <p className="text-xs text-ink-muted">{item.detail}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
   );
 }

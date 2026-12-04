@@ -576,3 +576,112 @@ export async function listQuarantinedProducts(
   }
   return ok(res.value.items);
 }
+
+/**
+ * Checks whether at least one active, sellable category exists (F2-08 readiness item 4).
+ */
+export async function hasSellableCategory(deps?: {
+  db?: DbExecutor;
+}): Promise<boolean> {
+  const db = deps?.db ?? getDb();
+  const rows = await db
+    .select({ id: category.id })
+    .from(category)
+    .where(eq(category.sellable, true))
+    .limit(1);
+
+  return rows.length > 0;
+}
+
+/**
+ * Checks whether at least one published product with at least one image exists (F2-08 readiness item 5).
+ */
+export async function hasPublishedProductWithImage(deps?: {
+  db?: DbExecutor;
+}): Promise<boolean> {
+  const db = deps?.db ?? getDb();
+  const rows = await db
+    .select({ id: product.id })
+    .from(product)
+    .innerJoin(productImage, eq(productImage.productId, product.id))
+    .where(eq(product.status, "published"))
+    .limit(1);
+
+  return rows.length > 0;
+}
+
+export interface ProductForOrderDto {
+  id: string;
+  name: string;
+  ean: string | null;
+  trierCode: string | null;
+  status: ProductDto["status"];
+  categorySellable: boolean;
+  effectivePriceCents: number;
+  maxPerCart: number;
+}
+
+/**
+ * Loads authoritative product metadata and effective price (applying active promo window)
+ * for `createOrder` inside the order transaction (F3a-01, AGENTS.md Invariant 8).
+ */
+export async function getProductsForOrder(
+  productIds: readonly string[],
+  now: Date,
+  deps?: { db?: DbExecutor },
+): Promise<Map<string, ProductForOrderDto>> {
+  const uniqueIds = Array.from(new Set(productIds));
+  if (uniqueIds.length === 0) {
+    return new Map();
+  }
+
+  const db = deps?.db ?? getDb();
+  const rows = await db
+    .select({
+      id: product.id,
+      name: product.name,
+      ean: product.ean,
+      trierCode: product.trierCode,
+      status: product.status,
+      priceCents: product.priceCents,
+      promoPriceCents: product.promoPriceCents,
+      promoStartsAt: product.promoStartsAt,
+      promoEndsAt: product.promoEndsAt,
+      maxPerCart: product.maxPerCart,
+      categorySellable: category.sellable,
+    })
+    .from(product)
+    .innerJoin(category, eq(category.id, product.categoryId))
+    .where(inArray(product.id, uniqueIds));
+
+  const result = new Map<string, ProductForOrderDto>();
+  for (const r of rows) {
+    const promoActive =
+      r.promoPriceCents !== null &&
+      (!r.promoStartsAt || r.promoStartsAt <= now) &&
+      (!r.promoEndsAt || r.promoEndsAt >= now);
+    result.set(r.id, {
+      id: r.id,
+      name: r.name,
+      ean: r.ean,
+      trierCode: r.trierCode !== null ? String(r.trierCode) : null,
+      status: r.status,
+      categorySellable: r.categorySellable,
+      effectivePriceCents: promoActive ? r.promoPriceCents! : r.priceCents,
+      maxPerCart: r.maxPerCart,
+    });
+  }
+  return result;
+}
+
+export {
+  getPublicCategoryBySlug,
+  getPublicProductBySlug,
+  listPublicBrands,
+  listPublicCategories,
+  listPublicProducts,
+  listPublicSitemapData,
+  searchPublicProducts,
+  type ListPublicProductsInput,
+  type PublicQueryDeps,
+} from "./public-queries";

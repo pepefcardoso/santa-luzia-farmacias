@@ -58,6 +58,7 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
       "settings",
       "team",
       "audit",
+      "jobs",
       "account",
     ]);
   });
