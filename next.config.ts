@@ -48,6 +48,15 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        source: "/admin/pedidos/:path*",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "no-store",
+          },
+        ],
+      },
     ];
   },
   async redirects() {

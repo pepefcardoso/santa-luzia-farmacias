@@ -16,6 +16,7 @@ import { isOk } from "@/lib/result";
 import {
   ADMIN_ORDER_TABS,
   ADMIN_TAB_LABELS_PT,
+  FISCAL_PENDING_ELIGIBLE_STATUSES,
   FISCAL_STATUS_LABELS_PT,
   FULFILLMENT_TYPE_LABELS_PT,
   ORDER_SOUND_STORAGE_KEY,
@@ -23,7 +24,9 @@ import {
   PAYMENT_MODE_LABELS_PT,
   serializeOrderSoundPreference,
   type AdminOrderTab,
+  type FiscalStatus,
   type OrderSlaLevel,
+  type OrderStatus,
   type StaffOrderListPageDto,
 } from "@/modules/orders/dto";
 import { searchStaffOrdersAction } from "./actions";
@@ -67,6 +70,15 @@ function slaTone(level: OrderSlaLevel): BadgeTone {
   return "neutral";
 }
 
+function fiscalTone(
+  fiscalStatus: FiscalStatus,
+  orderStatus: OrderStatus,
+): BadgeTone {
+  if (fiscalStatus === "invoiced" || fiscalStatus === "entered") return "brand";
+  if (FISCAL_PENDING_ELIGIBLE_STATUSES.includes(orderStatus)) return "warning";
+  return "neutral";
+}
+
 function playNotificationTone() {
   try {
     const AudioCtx =
@@ -94,12 +106,14 @@ function buildQueueUrl(params: {
   tab: AdminOrderTab;
   dateFrom?: string;
   dateTo?: string;
+  fiscalPendingOnly?: boolean;
   cursor?: string | null;
 }): string {
   const qs = new URLSearchParams();
   qs.set("aba", params.tab);
   if (params.dateFrom) qs.set("de", params.dateFrom);
   if (params.dateTo) qs.set("ate", params.dateTo);
+  if (params.fiscalPendingOnly) qs.set("fiscal", "pendente");
   if (params.cursor) qs.set("cursor", params.cursor);
   return `/admin/pedidos?${qs.toString()}`;
 }
@@ -112,6 +126,7 @@ export interface OrdersQueueClientProps {
   showUnitBadge: boolean;
   initialDateFrom: string;
   initialDateTo: string;
+  fiscalPendingOnly: boolean;
 }
 
 export function OrdersQueueClient({
@@ -122,6 +137,7 @@ export function OrdersQueueClient({
   showUnitBadge,
   initialDateFrom,
   initialDateTo,
+  fiscalPendingOnly,
 }: OrdersQueueClientProps) {
   const router = useRouter();
   const [searchResult, setSearchResult] =
@@ -175,6 +191,7 @@ export function OrdersQueueClient({
           query: trimmed || undefined,
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
+          fiscalPendingOnly,
           cursor: nextCursor,
         });
         if (isOk(res)) {
@@ -185,7 +202,7 @@ export function OrdersQueueClient({
         }
       });
     },
-    [activeUnitId, activeTab, dateFrom, dateTo],
+    [activeUnitId, activeTab, dateFrom, dateTo, fiscalPendingOnly],
   );
 
   // 15s polling with router.refresh(), paused when tab is hidden
@@ -240,6 +257,7 @@ export function OrdersQueueClient({
         tab: activeTab,
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
+        fiscalPendingOnly,
       }),
     );
   };
@@ -298,7 +316,7 @@ export function OrdersQueueClient({
         className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1"
       >
         {ADMIN_ORDER_TABS.map((tab) => {
-          const isActive = tab === activeTab;
+          const isActive = !fiscalPendingOnly && tab === activeTab;
           const count = data.counts[tab];
           return (
             <Link
@@ -307,6 +325,7 @@ export function OrdersQueueClient({
                 tab,
                 dateFrom: dateFrom || undefined,
                 dateTo: dateTo || undefined,
+                fiscalPendingOnly: false,
               })}
               onClick={() => {
                 setActiveSearchQuery("");
@@ -334,6 +353,38 @@ export function OrdersQueueClient({
             </Link>
           );
         })}
+
+        <Link
+          href={buildQueueUrl({
+            tab: activeTab,
+            dateFrom: dateFrom || undefined,
+            dateTo: dateTo || undefined,
+            fiscalPendingOnly: !fiscalPendingOnly,
+          })}
+          onClick={() => {
+            setActiveSearchQuery("");
+            setSearchInput("");
+          }}
+          aria-current={fiscalPendingOnly ? "page" : undefined}
+          className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700 ${
+            fiscalPendingOnly
+              ? "border-accent-700 bg-accent-700 text-white"
+              : "border-brand-200 bg-white text-ink hover:bg-brand-50"
+          }`}
+        >
+          <span>Pendente de lançamento</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+              fiscalPendingOnly
+                ? "bg-white/20 text-white"
+                : data.fiscalPendingCount > 0
+                  ? "bg-accent-100 text-accent-900"
+                  : "bg-brand-100 text-brand-900"
+            }`}
+          >
+            {data.fiscalPendingCount}
+          </span>
+        </Link>
       </nav>
 
       {/* Filters: PII-safe POST search + non-PII date range */}
@@ -499,7 +550,7 @@ export function OrdersQueueClient({
                   <Badge tone="neutral">
                     {PAYMENT_MODE_LABELS_PT[item.paymentMode]}
                   </Badge>
-                  <Badge tone="neutral">
+                  <Badge tone={fiscalTone(item.fiscalStatus, item.status)}>
                     {FISCAL_STATUS_LABELS_PT[item.fiscalStatus]}
                   </Badge>
                 </div>
@@ -527,6 +578,7 @@ export function OrdersQueueClient({
                 tab: activeTab,
                 dateFrom: dateFrom || undefined,
                 dateTo: dateTo || undefined,
+                fiscalPendingOnly,
                 cursor: data.nextCursor,
               })}
               className="inline-flex min-h-[44px] items-center rounded-lg border border-brand-200 bg-white px-4 py-2 text-sm font-semibold text-ink hover:bg-brand-50"

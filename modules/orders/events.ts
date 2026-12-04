@@ -1,7 +1,13 @@
 import "server-only";
 import { emitDomainEvent } from "@/lib/db/audit";
 import type { DbExecutor } from "@/lib/db/types";
-import type { FulfillmentType, OrderReasonCode, OrderStatus, PaymentMode } from "./dto";
+import type {
+  FiscalStatus,
+  FulfillmentType,
+  OrderReasonCode,
+  OrderStatus,
+  PaymentMode,
+} from "./dto";
 
 /**
  * Typed, PII-free domain events for orders (docs/design/order-lifecycle.md, F3a-01 AC-24).
@@ -83,6 +89,19 @@ export type OrderDomainEvent =
       payload: {
         unitId: string;
         fromStatus: OrderStatus;
+      };
+    }
+  | {
+      type: "order.fiscal_updated";
+      orderId: string;
+      payload: {
+        unitId: string;
+        fromFiscalStatus: FiscalStatus;
+        toFiscalStatus: FiscalStatus;
+        hasSaleNumber: boolean;
+        hasInvoiceNumber: boolean;
+        hasInvoiceKey: boolean;
+        reverted: boolean;
       };
     };
 

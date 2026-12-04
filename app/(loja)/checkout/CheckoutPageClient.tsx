@@ -79,6 +79,8 @@ export function CheckoutPageClient({
   const [name, setName] = useState(initialData.prefill?.name ?? "");
   const [email, setEmail] = useState(initialData.prefill?.email ?? "");
   const [phone, setPhone] = useState(initialData.prefill?.phone ?? "");
+  const [invoiceCpf, setInvoiceCpf] = useState("");
+  const [acceptInvoiceCpfConsent, setAcceptInvoiceCpfConsent] = useState(false);
   const [note, setNote] = useState("");
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [website, setWebsite] = useState(""); // Honeypot
@@ -181,6 +183,16 @@ export function CheckoutPageClient({
       return;
     }
 
+    const trimmedCpf = invoiceCpf.trim();
+    if (trimmedCpf.length > 0 && !acceptInvoiceCpfConsent) {
+      setFieldErrors({
+        acceptInvoiceCpfConsent: [
+          "Confirme o consentimento específico para incluir o CPF na nota fiscal.",
+        ],
+      });
+      return;
+    }
+
     setSubmitting(true);
     const idempotencyKey = getOrCreateIdempotencyKey();
 
@@ -194,6 +206,9 @@ export function CheckoutPageClient({
         phone: phone.trim(),
       },
       note: note.trim() || undefined,
+      invoiceCpf: trimmedCpf || undefined,
+      acceptInvoiceCpfConsent:
+        trimmedCpf.length > 0 ? acceptInvoiceCpfConsent : false,
       acceptTerms,
       items: cart.items.map((item) => ({
         productId: item.productId,
@@ -437,6 +452,74 @@ export function CheckoutPageClient({
                   placeholder="(48) 99999-1234"
                 />
               </FormField>
+
+              <div className="sm:col-span-2 space-y-2 border-t border-brand-100 pt-3">
+                <FormField
+                  id="checkout-invoice-cpf"
+                  label="CPF na nota fiscal (opcional)"
+                  hint="Opcional. Informe apenas se desejar o CPF impresso na nota fiscal."
+                  error={fieldErrors.invoiceCpf?.[0]}
+                >
+                  <Input
+                    id="checkout-invoice-cpf"
+                    name="invoiceCpf"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={18}
+                    value={invoiceCpf}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setInvoiceCpf(next);
+                      if (!next.trim()) {
+                        setAcceptInvoiceCpfConsent(false);
+                      }
+                    }}
+                    placeholder="000.000.000-00"
+                  />
+                </FormField>
+
+                {invoiceCpf.trim().length > 0 && (
+                  <div className="space-y-1 rounded-lg border border-brand-200 bg-brand-50/50 p-3">
+                    <label
+                      htmlFor="checkout-cpf-consent"
+                      className="flex cursor-pointer items-start gap-2.5 text-xs text-ink"
+                    >
+                      <input
+                        id="checkout-cpf-consent"
+                        type="checkbox"
+                        checked={acceptInvoiceCpfConsent}
+                        onChange={(e) =>
+                          setAcceptInvoiceCpfConsent(e.target.checked)
+                        }
+                        aria-invalid={Boolean(
+                          fieldErrors.acceptInvoiceCpfConsent?.[0],
+                        )}
+                        className="mt-0.5 h-4 w-4 rounded border-brand-200 accent-brand-700"
+                      />
+                      <span>
+                        Autorizo o uso do meu CPF{" "}
+                        <strong>
+                          exclusivamente para emissão da nota fiscal
+                        </strong>{" "}
+                        deste pedido. O dado será armazenado de forma
+                        criptografada e apagado automaticamente após{" "}
+                        {initialData.cpfRetentionDays} dias da conclusão do
+                        pedido (conforme a Política de Privacidade v
+                        {initialData.legalVersions.privacyVersion}).
+                      </span>
+                    </label>
+                    {fieldErrors.acceptInvoiceCpfConsent?.[0] && (
+                      <p
+                        role="alert"
+                        className="text-xs font-medium text-accent-700"
+                      >
+                        {fieldErrors.acceptInvoiceCpfConsent[0]}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
 
