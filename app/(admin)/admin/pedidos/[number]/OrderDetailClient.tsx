@@ -43,6 +43,7 @@ import {
   reviseOrderAction,
   startPreparingAction,
 } from "../actions";
+import { TrierFiscalPanel } from "./TrierFiscalPanel";
 
 type ActiveModal =
   | null
@@ -855,6 +856,9 @@ export function OrderDetailClient({ order }: { order: StaffOrderDetailDto }) {
             )}
           </section>
 
+          {/* Trier Launch & Fiscal Track Panel (F3a-05) */}
+          <TrierFiscalPanel order={order} />
+
           {/* Timeline (History + Revisions) */}
           <section className="rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
             <h2 className="font-display text-lg font-bold text-ink">
@@ -991,15 +995,22 @@ export function OrderDetailClient({ order }: { order: StaffOrderDetailDto }) {
           <section className="rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-base font-bold text-ink">
-                Painel fiscal
+                Status fiscal
               </h2>
-              <Badge tone="neutral">
+              <Badge
+                tone={
+                  order.fiscalStatus === "not_entered" ? "warning" : "brand"
+                }
+              >
                 {FISCAL_STATUS_LABELS_PT[order.fiscalStatus]}
               </Badge>
             </div>
             <p className="mt-2 text-xs text-ink-muted">
-              O lançamento de número de venda e NF-e do Trier será habilitado na
-              F3a-05.
+              {order.fiscalStatus === "invoiced"
+                ? `NF ${order.trierInvoiceNumber ?? "—"} registrada (venda Trier ${order.trierSaleNumber ?? "—"}).`
+                : order.fiscalStatus === "entered"
+                  ? `Venda Trier ${order.trierSaleNumber ?? "—"} lançada. Aguardando emissão da NF.`
+                  : "Use o painel Lançar no Trier para registrar venda e NF."}
             </p>
           </section>
         </div>

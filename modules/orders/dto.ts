@@ -11,6 +11,7 @@ import {
   type OrderSlaStatusDto,
 } from "./admin-helpers";
 import { VALID_UNIT_SLUGS, type CartUnitSlug } from "./cart";
+import { isValidCpf, isValidNfeAccessKey } from "./fiscal";
 import type {
   FiscalStatus,
   FulfillmentType,
@@ -77,6 +78,15 @@ export const createOrderInputSchema = z
       })
       .strict(),
     note: z.string().trim().max(300).optional(),
+    invoiceCpf: z
+      .string()
+      .trim()
+      .transform((v) => (v === "" ? undefined : v))
+      .optional()
+      .refine(
+        (v) => v === undefined || isValidCpf(v),
+        "CPF inválido. Confira os 11 dígitos ou deixe em branco.",
+      ),
     items: z
       .array(
         z
@@ -323,6 +333,7 @@ export const listStaffOrdersInputSchema = z.object({
     .trim()
     .regex(DATE_YMD_REGEX, "Data final inválida.")
     .optional(),
+  fiscalPendingOnly: z.boolean().optional().default(false),
   cursor: z.string().optional(),
   limit: z.number().int().min(1).max(100).default(25),
 });
@@ -358,6 +369,7 @@ export interface StaffOrderListPageDto {
   items: StaffOrderListItemDto[];
   nextCursor: string | null;
   counts: StaffOrderTabCountsDto;
+  fiscalPendingCount: number;
 }
 
 export interface StaffOrderAllowedActionsDto {
@@ -372,6 +384,7 @@ export interface StaffOrderAllowedActionsDto {
   canCancel: boolean;
   canCancelRequiresManager: boolean;
   canReopen: boolean;
+  canRecordTrier: boolean;
 }
 
 export interface StaffOrderHistoryEntryDto extends OrderStatusHistoryDto {
@@ -414,6 +427,11 @@ export interface StaffOrderDetailDto {
   status: OrderStatus;
   statusLabel: string;
   fiscalStatus: FiscalStatus;
+  trierSaleNumber: string | null;
+  trierInvoiceNumber: string | null;
+  trierInvoiceKey: string | null;
+  hasInvoiceCpf: boolean;
+  deliveryAddress: Record<string, unknown> | null;
   subtotalCents: number;
   discountCents: number;
   shippingCents: number;
@@ -660,59 +678,81 @@ export interface CartQuoteDto {
  * Checkout submission schema (F3a-03):
  * Intentionally strips any unknown/client-tampered fields (such as `priceCents`, AC-1).
  */
-export const placeOrderInputSchema = z.object({
-  unitSlug: z.enum(VALID_UNIT_SLUGS, "Unidade inválida."),
-  fulfillmentType: z.enum(["pickup", "delivery"]),
-  paymentMode: z.enum(["pay_at_store", "online"]),
-  contact: z.object({
-    name: z
+export const placeOrderInputSchema = z
+  .object({
+    unitSlug: z.enum(VALID_UNIT_SLUGS, "Unidade inválida."),
+    fulfillmentType: z.enum(["pickup", "delivery"]),
+    paymentMode: z.enum(["pay_at_store", "online"]),
+    contact: z.object({
+      name: z
+        .string()
+        .trim()
+        .min(2, "Informe seu nome completo.")
+        .max(120, "Nome muito longo."),
+      email: z
+        .string()
+        .trim()
+        .toLowerCase()
+        .pipe(z.email("Informe um e-mail válido.")),
+      phone: z
+        .string()
+        .trim()
+        .min(10, "Informe um telefone com DDD (ex.: (48) 99999-1234).")
+        .max(30, "Telefone muito longo.")
+        .refine(
+          isValidBrazilPhone,
+          "Informe um telefone brasileiro válido com DDD (10 ou 11 dígitos).",
+        ),
+    }),
+    note: z
       .string()
       .trim()
-      .min(2, "Informe seu nome completo.")
-      .max(120, "Nome muito longo."),
-    email: z
+      .max(200, "A observação pode ter no máximo 200 caracteres.")
+      .optional(),
+    invoiceCpf: z
       .string()
       .trim()
-      .toLowerCase()
-      .pipe(z.email("Informe um e-mail válido.")),
-    phone: z
-      .string()
-      .trim()
-      .min(10, "Informe um telefone com DDD (ex.: (48) 99999-1234).")
-      .max(30, "Telefone muito longo.")
+      .max(20, "CPF inválido.")
+      .transform((v) => (v === "" ? undefined : v))
+      .optional()
       .refine(
-        isValidBrazilPhone,
-        "Informe um telefone brasileiro válido com DDD (10 ou 11 dígitos).",
+        (v) => v === undefined || isValidCpf(v),
+        "CPF inválido. Confira os 11 dígitos ou deixe em branco.",
       ),
-  }),
-  note: z
-    .string()
-    .trim()
-    .max(200, "A observação pode ter no máximo 200 caracteres.")
-    .optional(),
-  acceptTerms: z
-    .boolean()
-    .refine(
-      (v) => v === true,
-      "Você precisa aceitar os Termos de Uso e a Política de Privacidade para continuar.",
-    ),
-  items: z
-    .array(
-      z.object({
-        productId: z.uuid("Produto inválido."),
-        qty: z
-          .number()
-          .int("Quantidade deve ser inteira.")
-          .min(1, "Quantidade mínima é 1.")
-          .max(999, "Quantidade inválida."),
-      }),
-    )
-    .min(1, "Seu carrinho está vazio.")
-    .max(200),
-  idempotencyKey: z.uuid("Chave de idempotência inválida."),
-  /** Honeypot field — must stay empty for real users (AC-7). */
-  website: z.string().max(200).optional(),
-});
+    acceptInvoiceCpfConsent: z.boolean().optional().default(false),
+    acceptTerms: z
+      .boolean()
+      .refine(
+        (v) => v === true,
+        "Você precisa aceitar os Termos de Uso e a Política de Privacidade para continuar.",
+      ),
+    items: z
+      .array(
+        z.object({
+          productId: z.uuid("Produto inválido."),
+          qty: z
+            .number()
+            .int("Quantidade deve ser inteira.")
+            .min(1, "Quantidade mínima é 1.")
+            .max(999, "Quantidade inválida."),
+        }),
+      )
+      .min(1, "Seu carrinho está vazio.")
+      .max(200),
+    idempotencyKey: z.uuid("Chave de idempotência inválida."),
+    /** Honeypot field — must stay empty for real users (AC-7). */
+    website: z.string().max(200).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.invoiceCpf && !data.acceptInvoiceCpfConsent) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["acceptInvoiceCpfConsent"],
+        message:
+          "Confirme o consentimento específico para incluir o CPF na nota fiscal.",
+      });
+    }
+  });
 
 export type PlaceOrderInput = z.infer<typeof placeOrderInputSchema>;
 
@@ -753,7 +793,105 @@ export interface CheckoutPageDataDto {
     termsVersion: string;
     privacyVersion: string;
   };
+  cpfRetentionDays: number;
 }
+
+// ---------------------------------------------------------------------------
+// Trier Fiscal Track & CPF Reveal DTOs (F3a-05)
+// ---------------------------------------------------------------------------
+
+export const markOrderEnteredInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    trierSaleNumber: z
+      .string()
+      .trim()
+      .min(1, "Informe o número da venda no Trier.")
+      .max(60, "Número da venda muito longo."),
+  })
+  .strict();
+
+export type MarkOrderEnteredInput = z.infer<typeof markOrderEnteredInputSchema>;
+
+export const markOrderInvoicedInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    trierInvoiceNumber: z
+      .string()
+      .trim()
+      .min(1, "Informe o número da nota fiscal.")
+      .max(60, "Número da nota fiscal muito longo."),
+    trierInvoiceKey: z
+      .string()
+      .trim()
+      .max(64, "Chave de acesso inválida.")
+      .transform((v) => (v === "" ? undefined : v))
+      .optional()
+      .refine(
+        (v) => v === undefined || isValidNfeAccessKey(v),
+        "Chave de acesso da NF inválida (deve ter 44 dígitos com dígito verificador válido).",
+      ),
+  })
+  .strict();
+
+export type MarkOrderInvoicedInput = z.infer<
+  typeof markOrderInvoicedInputSchema
+>;
+
+export const revertOrderFiscalInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    reason: z
+      .string()
+      .trim()
+      .min(3, "Informe o motivo para voltar o status fiscal (mínimo 3 caracteres).")
+      .max(200, "Motivo muito longo."),
+  })
+  .strict();
+
+export type RevertOrderFiscalInput = z.infer<
+  typeof revertOrderFiscalInputSchema
+>;
+
+export const revealOrderCpfInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+  })
+  .strict();
+
+export type RevealOrderCpfInput = z.infer<typeof revealOrderCpfInputSchema>;
+
+export interface OrderFiscalDto {
+  orderId: string;
+  fiscalStatus: FiscalStatus;
+  trierSaleNumber: string | null;
+  trierInvoiceNumber: string | null;
+  trierInvoiceKey: string | null;
+}
+
+export interface RevealedOrderCpfDto {
+  orderId: string;
+  cpfFormatted: string;
+  cpfDigits: string;
+}
+
+export {
+  canTransitionFiscalStatus,
+  computeNfeCheckDigit,
+  FISCAL_PENDING_ELIGIBLE_STATUSES,
+  formatCpf,
+  formatDeliveryAddressLine,
+  formatNfeAccessKey,
+  formatTrierLaunchText,
+  getPreviousFiscalStatus,
+  isValidCpf,
+  isValidNfeAccessKey,
+  MASKED_CPF,
+  normalizeCpf,
+  normalizeNfeAccessKey,
+  type TrierLaunchItemInput,
+  type TrierLaunchOrderInput,
+} from "./fiscal";
 
 export {
   addCartItem,

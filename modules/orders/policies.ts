@@ -157,6 +157,8 @@ export function computeAllowedStaffOrderActions(
     next.includes("PENDING_CONFIRMATION") &&
     can("order.reopen_expired");
 
+  const canRecordTrier = can("order.record_trier");
+
   return {
     canConfirm,
     canRevise,
@@ -169,5 +171,6 @@ export function computeAllowedStaffOrderActions(
     canCancel,
     canCancelRequiresManager,
     canReopen,
+    canRecordTrier,
   };
 }

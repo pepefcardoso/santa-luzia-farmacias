@@ -53,6 +53,7 @@ import {
   ADMIN_TAB_STATUSES,
   computeOrderSlaStatus,
   extractCustomerFirstName,
+  FISCAL_PENDING_ELIGIBLE_STATUSES,
   listOrdersInputSchema,
   listStaffOrdersInputSchema,
   ORDER_REASON_CODES,
@@ -997,6 +998,7 @@ export async function getCheckoutPageData(deps?: {
       termsVersion,
       privacyVersion,
     },
+    cpfRetentionDays: 30,
   };
 }
 
@@ -1110,6 +1112,7 @@ export async function listStaffOrders(
           completed: 0,
           cancelled: 0,
         },
+        fiscalPendingCount: 0,
       });
     }
     const authz = authorize(actor, "order.view_unit", {
@@ -1129,16 +1132,34 @@ export async function listStaffOrders(
 
   const sevenDaysAgo = new Date(now.getTime() - COMPLETED_LOOKBACK_MS);
 
-  // Tab counters scoped to unit (completed counts last 7 days)
-  const countRows = await db
-    .select({
-      status: order.status,
-      cnt: sql<number>`count(*)::int`,
-      recentCompletedCnt: sql<number>`count(*) FILTER (WHERE ${order.status} = 'COMPLETED' AND coalesce(${order.completedAt}, ${order.createdAt}) >= ${sevenDaysAgo})::int`,
-    })
-    .from(order)
-    .where(unitScopeConditions.length > 0 ? and(...unitScopeConditions) : undefined)
-    .groupBy(order.status);
+  // Tab counters scoped to unit (completed counts last 7 days) + fiscal pending count (F3a-05)
+  const [countRows, [fiscalPendingRow]] = await Promise.all([
+    db
+      .select({
+        status: order.status,
+        cnt: sql<number>`count(*)::int`,
+        recentCompletedCnt: sql<number>`count(*) FILTER (WHERE ${order.status} = 'COMPLETED' AND coalesce(${order.completedAt}, ${order.createdAt}) >= ${sevenDaysAgo})::int`,
+      })
+      .from(order)
+      .where(
+        unitScopeConditions.length > 0 ? and(...unitScopeConditions) : undefined,
+      )
+      .groupBy(order.status),
+    db
+      .select({
+        cnt: sql<number>`count(*)::int`,
+      })
+      .from(order)
+      .where(
+        and(
+          ...unitScopeConditions,
+          inArray(order.status, [...FISCAL_PENDING_ELIGIBLE_STATUSES]),
+          eq(order.fiscalStatus, "not_entered"),
+        ),
+      ),
+  ]);
+
+  const fiscalPendingCount = Number(fiscalPendingRow?.cnt ?? 0);
 
   const counts: StaffOrderTabCountsDto = {
     pending: 0,
@@ -1164,13 +1185,20 @@ export async function listStaffOrders(
 
   // List query conditions
   const conditions: SQL[] = [...unitScopeConditions];
-  const tabStatuses = ADMIN_TAB_STATUSES[input.tab];
-  conditions.push(inArray(order.status, [...tabStatuses]));
-
-  if (input.tab === "completed" && !input.dateFrom && !input.dateTo) {
+  if (input.fiscalPendingOnly) {
     conditions.push(
-      sql`coalesce(${order.completedAt}, ${order.createdAt}) >= ${sevenDaysAgo}`,
+      inArray(order.status, [...FISCAL_PENDING_ELIGIBLE_STATUSES]),
     );
+    conditions.push(eq(order.fiscalStatus, "not_entered"));
+  } else {
+    const tabStatuses = ADMIN_TAB_STATUSES[input.tab];
+    conditions.push(inArray(order.status, [...tabStatuses]));
+
+    if (input.tab === "completed" && !input.dateFrom && !input.dateTo) {
+      conditions.push(
+        sql`coalesce(${order.completedAt}, ${order.createdAt}) >= ${sevenDaysAgo}`,
+      );
+    }
   }
 
   if (input.dateFrom) {
@@ -1294,6 +1322,7 @@ export async function listStaffOrders(
     items,
     nextCursor,
     counts,
+    fiscalPendingCount,
   });
 }
 
@@ -1396,6 +1425,11 @@ export async function getStaffOrderDetail(
     status: row.status,
     statusLabel: ORDER_STATUS_LABELS_PT[row.status],
     fiscalStatus: row.fiscalStatus,
+    trierSaleNumber: row.trierSaleNumber,
+    trierInvoiceNumber: row.trierInvoiceNumber,
+    trierInvoiceKey: row.trierInvoiceKey,
+    hasInvoiceCpf: Boolean(row.invoiceCpfEnc),
+    deliveryAddress: row.deliveryAddress ?? null,
     subtotalCents: row.subtotalCents,
     discountCents: row.discountCents,
     shippingCents: row.shippingCents,

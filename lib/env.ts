@@ -21,6 +21,20 @@ export const serverEnvSchema = z.object({
   TRUSTED_PROXY_HOPS: z.coerce.number().int().min(1).max(5).default(1),
   CLIENT_IP_HEADER: z.string().min(1).optional(),
   UPLOADS_DIR: z.string().min(1).default("./uploads"),
+  FIELD_ENCRYPTION_KEY: z
+    .string()
+    .min(1)
+    .refine(
+      (val) => {
+        try {
+          return Buffer.from(val, "base64").length === 32;
+        } catch {
+          return false;
+        }
+      },
+      "FIELD_ENCRYPTION_KEY must be a base64-encoded 32-byte key",
+    )
+    .optional(),
   WORKER_ENABLED: z
     .enum(["true", "false"])
     .default("true")

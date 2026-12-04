@@ -8,15 +8,20 @@ import {
   cancelOrder,
   completeOrder,
   confirmOrder,
+  markOrderEnteredInTrier,
+  markOrderInvoicedInTrier,
   markReady,
   recordStorePayment,
   rejectOrder,
   reopenOrder,
+  revealOrderCpf,
+  revertOrderFiscalStatus,
   reviseOrder,
   startPreparing,
 } from "@/modules/orders/commands";
 import {
   ADMIN_ORDER_TABS,
+  isValidNfeAccessKey,
   ORDER_REASON_CODES,
   STORE_PAYMENT_METHODS,
   type OrderStatus,
@@ -64,6 +69,7 @@ const searchStaffOrdersFormSchema = z.object({
     .trim()
     .regex(/^\d{4}-\d{2}-\d{2}$/, "Data final inválida.")
     .optional(),
+  fiscalPendingOnly: z.boolean().optional().default(false),
   cursor: z.string().optional(),
 });
 
@@ -81,6 +87,7 @@ export const searchStaffOrdersAction = withStaffAction(
       query: input.query || undefined,
       dateFrom: input.dateFrom || undefined,
       dateTo: input.dateTo || undefined,
+      fiscalPendingOnly: input.fiscalPendingOnly,
       cursor: input.cursor || undefined,
     });
   },
@@ -367,6 +374,136 @@ export const reopenOrderAction = withStaffAction(
       return ok(res.value);
     }
     return res;
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Trier Fiscal Track & Audited CPF Reveal Actions (F3a-05)
+// ---------------------------------------------------------------------------
+
+const markOrderEnteredFormSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  orderNumber: ORDER_NUMBER_SCHEMA,
+  unitId: z.uuid("Unidade inválida."),
+  trierSaleNumber: z
+    .string()
+    .trim()
+    .min(1, "Informe o número da venda no Trier.")
+    .max(60, "Número da venda muito longo."),
+});
+
+export const markOrderEnteredAction = withStaffAction(
+  "order.record_trier",
+  markOrderEnteredFormSchema,
+  async ({ actor, input }) => {
+    const res = await markOrderEnteredInTrier(actor, {
+      orderId: input.orderId,
+      trierSaleNumber: input.trierSaleNumber,
+    });
+    if (isOk(res)) {
+      revalidateOrderPaths(input.orderNumber);
+    }
+    return res;
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+const markOrderInvoicedFormSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  orderNumber: ORDER_NUMBER_SCHEMA,
+  unitId: z.uuid("Unidade inválida."),
+  trierInvoiceNumber: z
+    .string()
+    .trim()
+    .min(1, "Informe o número da nota fiscal.")
+    .max(60, "Número da nota fiscal muito longo."),
+  trierInvoiceKey: z
+    .string()
+    .trim()
+    .max(64, "Chave de acesso inválida.")
+    .transform((v) => (v === "" ? undefined : v))
+    .optional()
+    .refine(
+      (v) => v === undefined || isValidNfeAccessKey(v),
+      "Chave de acesso da NF inválida (44 dígitos com dígito verificador válido).",
+    ),
+});
+
+export const markOrderInvoicedAction = withStaffAction(
+  "order.record_trier",
+  markOrderInvoicedFormSchema,
+  async ({ actor, input }) => {
+    const res = await markOrderInvoicedInTrier(actor, {
+      orderId: input.orderId,
+      trierInvoiceNumber: input.trierInvoiceNumber,
+      trierInvoiceKey: input.trierInvoiceKey,
+    });
+    if (isOk(res)) {
+      revalidateOrderPaths(input.orderNumber);
+    }
+    return res;
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+const revertOrderFiscalFormSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  orderNumber: ORDER_NUMBER_SCHEMA,
+  unitId: z.uuid("Unidade inválida."),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Informe o motivo para voltar o status fiscal (mínimo 3 caracteres).")
+    .max(200, "Motivo muito longo."),
+});
+
+export const revertOrderFiscalAction = withStaffAction(
+  "order.record_trier",
+  revertOrderFiscalFormSchema,
+  async ({ actor, input }) => {
+    const res = await revertOrderFiscalStatus(actor, {
+      orderId: input.orderId,
+      reason: input.reason,
+    });
+    if (isOk(res)) {
+      revalidateOrderPaths(input.orderNumber);
+    }
+    return res;
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+const revealOrderCpfFormSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  unitId: z.uuid("Unidade inválida."),
+});
+
+export const revealOrderCpfAction = withStaffAction(
+  "order.record_trier",
+  revealOrderCpfFormSchema,
+  async ({ actor, input }) => {
+    return revealOrderCpf(actor, { orderId: input.orderId });
   },
   {
     entityType: "order",

@@ -18,6 +18,7 @@ export const consentPurposeEnum = pgEnum("consent_purpose", [
   "terms",
   "privacy",
   "marketing_email",
+  "invoice_cpf",
 ]);
 
 export const privacyRequestTypeEnum = pgEnum("privacy_request_type", [

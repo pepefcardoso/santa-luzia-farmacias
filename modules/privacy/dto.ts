@@ -5,6 +5,7 @@ export const CONSENT_PURPOSES = [
   "terms",
   "privacy",
   "marketing_email",
+  "invoice_cpf",
 ] as const;
 
 export type ConsentPurpose = (typeof CONSENT_PURPOSES)[number];

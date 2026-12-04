@@ -23,6 +23,7 @@ const searchParamsSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
+  fiscal: z.enum(["pendente"]).optional(),
   cursor: z.string().optional(),
 });
 
@@ -59,6 +60,7 @@ export default async function AdminOrdersPage({
     aba: pickFirst(rawParams.aba),
     de: pickFirst(rawParams.de),
     ate: pickFirst(rawParams.ate),
+    fiscal: pickFirst(rawParams.fiscal),
     cursor: pickFirst(rawParams.cursor),
   });
 
@@ -67,6 +69,7 @@ export default async function AdminOrdersPage({
     : "pending";
   const dateFrom = parsed.success ? (parsed.data.de ?? "") : "";
   const dateTo = parsed.success ? (parsed.data.ate ?? "") : "";
+  const fiscalPendingOnly = parsed.success && parsed.data.fiscal === "pendente";
   const cursor = parsed.success ? parsed.data.cursor : undefined;
 
   const listRes = await listStaffOrders(actor, {
@@ -74,6 +77,7 @@ export default async function AdminOrdersPage({
     tab: activeTab,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
+    fiscalPendingOnly,
     cursor,
   });
 
@@ -89,6 +93,7 @@ export default async function AdminOrdersPage({
           completed: 0,
           cancelled: 0,
         },
+        fiscalPendingCount: 0,
       }
     : listRes.value;
 
@@ -106,6 +111,7 @@ export default async function AdminOrdersPage({
         showUnitBadge={!unitState.activeUnitId}
         initialDateFrom={dateFrom}
         initialDateTo={dateTo}
+        fiscalPendingOnly={fiscalPendingOnly}
       />
     </AdminShell>
   );
