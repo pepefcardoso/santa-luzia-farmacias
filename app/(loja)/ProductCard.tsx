@@ -3,12 +3,14 @@ import { Badge, ProductImage } from "@/app/_ui";
 import { cents, formatBrl } from "@/lib/money";
 import type { PublicProductCardDto } from "@/modules/catalog/dto";
 import type { AvailabilityStatus } from "@/modules/inventory/dto";
+import { ProductCardActionClient } from "./ProductCardActionClient";
 
 export interface PublicUnitAvailability {
   unitSlug: string;
   unitShortName: string;
   status: AvailabilityStatus;
   temporarilyClosed: boolean;
+  checkoutEnabled?: boolean;
 }
 
 const AVAILABILITY_LABEL: Record<
@@ -96,6 +98,12 @@ export function ProductCard({
               );
             })}
           </ul>
+
+          <ProductCardActionClient
+            productId={product.id}
+            productName={product.name}
+            units={units}
+          />
         </div>
       </div>
     </article>

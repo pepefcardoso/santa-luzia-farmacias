@@ -319,6 +319,7 @@ export interface PublicStoreUnitDto {
   name: string;
   shortName: string;
   temporarilyClosed: boolean;
+  checkoutEnabled: boolean;
 }
 
 /**
@@ -342,13 +343,23 @@ export async function listPublicStoreUnits(options?: {
       .where(eq(unit.active, true))
       .orderBy(asc(unit.name));
 
-    return rows.map((r) => ({
-      id: r.id,
-      slug: r.slug,
-      name: r.name,
-      shortName: r.shortName,
-      temporarilyClosed: r.temporarilyClosed ?? false,
-    }));
+    return Promise.all(
+      rows.map(async (r) => {
+        const checkoutEnabled = await getSetting("checkout.enabled", {
+          unitId: r.id,
+          db,
+          fresh: true,
+        });
+        return {
+          id: r.id,
+          slug: r.slug,
+          name: r.name,
+          shortName: r.shortName,
+          temporarilyClosed: r.temporarilyClosed ?? false,
+          checkoutEnabled,
+        };
+      }),
+    );
   };
 
   if (options?.db) {

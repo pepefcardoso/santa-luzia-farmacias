@@ -86,6 +86,11 @@ async function seedUnitAndProduct(
   options?: { priceCents?: number; onHand?: number; slug?: string },
 ) {
   const unitRow = await makeUnitWithProfile(ctx, { slug: options?.slug });
+  await ctx.migratorPool.query(
+    `INSERT INTO "app_setting" ("key", "scope", "scope_id", "value", "version")
+     VALUES ('store.enabled', 'global', '00000000-0000-0000-0000-000000000000', 'true'::jsonb, 1)
+     ON CONFLICT ("key", "scope", "scope_id") DO UPDATE SET "value" = 'true'::jsonb`,
+  );
   await setSetting(admin, "checkout.enabled", true, {
     unitId: unitRow.id,
     db: ctx.appDb,

@@ -218,6 +218,87 @@ export async function getAvailabilityMap(
   }
 }
 
+export interface CartProductAvailability {
+  status: AvailabilityStatus;
+  /** Safe upper bound `min(effectiveAvailable, maxPerCart)` — never exposes raw `onHand`. */
+  maxQty: number;
+}
+
+/**
+ * Uncached availability + safe max quantity (`min(available, max_per_cart)`) for cart quoting (F3a-03).
+ * Applies `stock.safetyMargin` and `stock.lowThreshold`. Never returns raw `onHand` or `reserved`.
+ */
+export async function getCartAvailabilityMap(
+  unitId: string,
+  items: ReadonlyArray<{ productId: string; maxPerCart: number }>,
+  deps?: { db?: DbExecutor; clock?: Clock },
+): Promise<Record<string, CartProductAvailability>> {
+  if (items.length === 0) {
+    return {};
+  }
+
+  const maxPerCartByProduct = new Map<string, number>();
+  for (const item of items) {
+    maxPerCartByProduct.set(item.productId, Math.max(0, item.maxPerCart));
+  }
+  const uniqueProductIds = Array.from(maxPerCartByProduct.keys()).sort();
+
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  const [margin, lowThreshold, levels, activeReservations] = await Promise.all([
+    getSetting("stock.safetyMargin", { db, fresh: true }),
+    getSetting("stock.lowThreshold", { db, fresh: true }),
+    db
+      .select({
+        productId: stockLevel.productId,
+        onHand: stockLevel.onHand,
+      })
+      .from(stockLevel)
+      .where(
+        and(
+          eq(stockLevel.unitId, unitId),
+          inArray(stockLevel.productId, uniqueProductIds),
+        ),
+      ),
+    db
+      .select({
+        productId: stockReservation.productId,
+        reserved: sql<number>`coalesce(sum(${stockReservation.qty}), 0)::int`,
+      })
+      .from(stockReservation)
+      .where(
+        and(
+          eq(stockReservation.unitId, unitId),
+          inArray(stockReservation.productId, uniqueProductIds),
+          eq(stockReservation.status, "active"),
+          gt(stockReservation.expiresAt, now),
+        ),
+      )
+      .groupBy(stockReservation.productId),
+  ]);
+
+  const onHandByProduct = new Map(levels.map((l) => [l.productId, l.onHand]));
+  const reservedByProduct = new Map(
+    activeReservations.map((r) => [r.productId, r.reserved]),
+  );
+
+  const result: Record<string, CartProductAvailability> = {};
+  for (const productId of uniqueProductIds) {
+    const onHand = onHandByProduct.get(productId) ?? 0;
+    const reserved = reservedByProduct.get(productId) ?? 0;
+    const effective = Math.max(0, onHand - reserved - margin);
+    const maxPerCart = maxPerCartByProduct.get(productId) ?? 0;
+
+    result[productId] = {
+      status: computeAvailability({ onHand, reserved, margin, lowThreshold }),
+      maxQty: Math.min(effective, maxPerCart),
+    };
+  }
+
+  return result;
+}
+
 /**
  * Lists recent immutable stock movements for a product + authorized unit.
  */
