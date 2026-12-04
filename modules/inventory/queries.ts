@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { unstable_cache } from "next/cache";
 import { getDb } from "@/lib/db/client";
 import { unit } from "@/lib/db/schema";
@@ -593,4 +593,24 @@ export async function exportStockReviewCsv(
     csv,
     rowCount: allRows.length,
   });
+}
+
+/**
+ * Checks whether a unit has at least one recorded stock review (`counted_at IS NOT NULL`)
+ * for the `checkout.enabled` readiness guard (F3a-04).
+ */
+export async function hasUnitStockReview(
+  unitId: string,
+  deps?: { db?: DbExecutor },
+): Promise<boolean> {
+  const db = deps?.db ?? getDb();
+  const rows = await db
+    .select({ productId: stockLevel.productId })
+    .from(stockLevel)
+    .where(
+      and(eq(stockLevel.unitId, unitId), isNotNull(stockLevel.countedAt)),
+    )
+    .limit(1);
+
+  return rows.length > 0;
 }

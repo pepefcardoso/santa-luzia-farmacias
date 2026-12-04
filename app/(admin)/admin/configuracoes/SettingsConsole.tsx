@@ -2,11 +2,20 @@
 
 import Link from "next/link";
 import { useActionState, useState } from "react";
-import { Badge, Button, FormField, Input, Textarea, Toast } from "@/app/_ui";
+import {
+  Badge,
+  Button,
+  FormField,
+  Input,
+  Select,
+  Textarea,
+  Toast,
+} from "@/app/_ui";
 import type { Result } from "@/lib/result";
 import type {
   SettingRecordDto,
   StoreReadinessReport,
+  UnitCheckoutReadinessReport,
   UnitClosureDto,
   UnitHourIntervalDto,
   UnitProfileDto,
@@ -15,10 +24,13 @@ import {
   addUnitClosureAction,
   removeUnitClosureAction,
   saveCheckoutEnabledAction,
+  saveGlobalOrderPolicyAction,
   saveStockSettingsAction,
   saveStoreEnabledAction,
   saveStoreLegalAction,
   saveUnitHoursAction,
+  saveUnitOrderNotifyEmailsAction,
+  saveUnitOrderPolicyAction,
   saveUnitProfileAction,
 } from "./actions";
 
@@ -55,15 +67,36 @@ export interface StockSettingsBundle {
   bigChangeConfirmPct: SettingRecordDto<number>;
 }
 
+export interface UnitOrderSettingsBundle {
+  minAmountCents: SettingRecordDto<number>;
+  confirmSlaMinutes: SettingRecordDto<number>;
+  pendingExpiryHours: SettingRecordDto<number>;
+  pickupHoldHours: SettingRecordDto<number>;
+  paymentLinkTtlMinutes: SettingRecordDto<number>;
+  notifyEmails: SettingRecordDto<string[]>;
+}
+
+export interface GlobalOrderSettingsBundle {
+  maxItemsPerOrder: SettingRecordDto<number>;
+  maxOpenPerCustomer: SettingRecordDto<number>;
+  confirmationMode: SettingRecordDto<"manual" | "auto">;
+}
+
 export interface SettingsConsoleProps {
   canManageLegal: boolean;
   canManageUnits: boolean;
   canManageStoreEnabled: boolean;
   canManageCheckoutEnabled: boolean;
   canManageStockSettings: boolean;
+  canManageOrderPolicy: boolean;
+  canManageConfirmationMode: boolean;
+  canManageOrderNotifications: boolean;
   isAdmin: boolean;
   storeLegal: StoreLegalSettingsBundle;
   stockSettings: StockSettingsBundle;
+  globalOrderSettings: GlobalOrderSettingsBundle;
+  orderSettingsByUnit: Record<string, UnitOrderSettingsBundle>;
+  checkoutReadinessByUnit: Record<string, UnitCheckoutReadinessReport>;
   storeEnabled: SettingRecordDto<boolean>;
   checkoutByUnit: Record<string, SettingRecordDto<boolean>>;
   units: UnitProfileDto[];
@@ -78,6 +111,7 @@ type TabId =
   | "unidades"
   | "horarios"
   | "estoque"
+  | "pedidos"
   | "flags";
 
 export function SettingsConsole({
@@ -86,9 +120,15 @@ export function SettingsConsole({
   canManageStoreEnabled,
   canManageCheckoutEnabled,
   canManageStockSettings,
+  canManageOrderPolicy,
+  canManageConfirmationMode,
+  canManageOrderNotifications,
   isAdmin,
   storeLegal,
   stockSettings,
+  globalOrderSettings,
+  orderSettingsByUnit,
+  checkoutReadinessByUnit,
   storeEnabled,
   checkoutByUnit,
   units,
@@ -102,6 +142,9 @@ export function SettingsConsole({
   if (canManageUnits) availableTabs.push({ id: "unidades", label: "Unidades" });
   if (canManageUnits) availableTabs.push({ id: "horarios", label: "Horários e feriados" });
   if (canManageStockSettings) availableTabs.push({ id: "estoque", label: "Estoque" });
+  if (canManageOrderPolicy || canManageCheckoutEnabled) {
+    availableTabs.push({ id: "pedidos", label: "Pedidos" });
+  }
   if (canManageStoreEnabled || canManageCheckoutEnabled) {
     availableTabs.push({ id: "flags", label: "Flags" });
   }
@@ -185,6 +228,25 @@ export function SettingsConsole({
       {activeTab === "estoque" && canManageStockSettings && (
         <StockSettingsTab stockSettings={stockSettings} />
       )}
+
+      {activeTab === "pedidos" &&
+        (canManageOrderPolicy || canManageCheckoutEnabled) &&
+        selectedUnit && (
+          <OrdersSettingsTab
+            key={selectedUnit.unitId}
+            units={units}
+            selectedUnit={selectedUnit}
+            onSelectUnit={setSelectedUnitId}
+            canManageOrderPolicy={canManageOrderPolicy}
+            canManageCheckoutEnabled={canManageCheckoutEnabled}
+            canManageConfirmationMode={canManageConfirmationMode}
+            canManageOrderNotifications={canManageOrderNotifications}
+            unitSettings={orderSettingsByUnit[selectedUnit.unitId]!}
+            globalSettings={globalOrderSettings}
+            checkoutByUnit={checkoutByUnit}
+            checkoutReadinessByUnit={checkoutReadinessByUnit}
+          />
+        )}
 
       {activeTab === "flags" &&
         (canManageStoreEnabled || canManageCheckoutEnabled) && (
@@ -1173,6 +1235,466 @@ function ReadinessTab({
           ))}
         </ul>
       </section>
+    </div>
+  );
+}
+
+function OrdersSettingsTab({
+  units,
+  selectedUnit,
+  onSelectUnit,
+  canManageOrderPolicy,
+  canManageCheckoutEnabled,
+  canManageConfirmationMode,
+  canManageOrderNotifications,
+  unitSettings,
+  globalSettings,
+  checkoutByUnit,
+  checkoutReadinessByUnit,
+}: {
+  units: UnitProfileDto[];
+  selectedUnit: UnitProfileDto;
+  onSelectUnit: (unitId: string) => void;
+  canManageOrderPolicy: boolean;
+  canManageCheckoutEnabled: boolean;
+  canManageConfirmationMode: boolean;
+  canManageOrderNotifications: boolean;
+  unitSettings: UnitOrderSettingsBundle;
+  globalSettings: GlobalOrderSettingsBundle;
+  checkoutByUnit: Record<string, SettingRecordDto<boolean>>;
+  checkoutReadinessByUnit: Record<string, UnitCheckoutReadinessReport>;
+}) {
+  const [unitPolicyState, unitPolicyAction, unitPolicyPending] = useActionState<
+    ActionUiState<{ saved: boolean }>,
+    FormData
+  >(saveUnitOrderPolicyAction, null);
+  const [notifyState, notifyAction, notifyPending] = useActionState<
+    ActionUiState<SettingRecordDto<unknown>>,
+    FormData
+  >(saveUnitOrderNotifyEmailsAction, null);
+  const [globalState, globalAction, globalPending] = useActionState<
+    ActionUiState<{ saved: boolean }>,
+    FormData
+  >(saveGlobalOrderPolicyAction, null);
+  const [checkoutState, checkoutAction, checkoutPending] = useActionState<
+    ActionUiState<SettingRecordDto<unknown>>,
+    FormData
+  >(saveCheckoutEnabledAction, null);
+
+  return (
+    <div className="space-y-6">
+      {canManageCheckoutEnabled && (
+        <section className="space-y-4 rounded-xl border border-brand-200 bg-white p-6 shadow-sm">
+          <div>
+            <h2 className="font-display text-lg font-bold text-ink">
+              Checkout por unidade (<code>checkout.enabled</code>)
+            </h2>
+            <p className="mt-1 text-sm text-ink-muted">
+              Para ativar pedidos online em uma unidade, ela precisa ter perfil
+              e horários completos e ao menos uma revisão de estoque registrada.
+            </p>
+          </div>
+
+          {checkoutState?.ok === false && (
+            <Toast tone="danger" message={checkoutState.error.message} />
+          )}
+          {checkoutState?.ok === true && (
+            <Toast
+              tone="brand"
+              message="Status de checkout da unidade atualizado."
+            />
+          )}
+
+          <div className="divide-y divide-brand-100">
+            {units.map((u) => {
+              const rec = checkoutByUnit[u.unitId];
+              const enabled = rec?.value ?? false;
+              const version = rec?.scope === "unit" ? rec.version : 0;
+              const readiness = checkoutReadinessByUnit[u.unitId];
+
+              return (
+                <div key={u.unitId} className="space-y-2 py-4 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-ink">
+                        {u.name}
+                      </span>
+                      <Badge tone={enabled ? "brand" : "warning"}>
+                        {enabled ? "Checkout ativo" : "Checkout pausado"}
+                      </Badge>
+                      {readiness && (
+                        <Badge tone={readiness.ready ? "brand" : "danger"}>
+                          {readiness.ready
+                            ? "Pronta para checkout"
+                            : "Pendências de prontidão"}
+                        </Badge>
+                      )}
+                    </div>
+                    <form action={checkoutAction}>
+                      <input type="hidden" name="unitId" value={u.unitId} />
+                      <input
+                        type="hidden"
+                        name="enabled"
+                        value={String(!enabled)}
+                      />
+                      <input
+                        type="hidden"
+                        name="expectedVersion"
+                        value={version}
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant={enabled ? "secondary" : "primary"}
+                        disabled={checkoutPending}
+                      >
+                        {enabled ? "Pausar checkout" : "Ativar checkout"}
+                      </Button>
+                    </form>
+                  </div>
+
+                  {readiness && (
+                    <ul className="space-y-1 text-xs text-ink-muted">
+                      {readiness.blockers.map((b) => (
+                        <li key={b.id} className="flex items-center gap-2">
+                          <Badge tone={b.ok ? "brand" : "danger"}>
+                            {b.ok ? "OK" : "Pendente"}
+                          </Badge>
+                          <span>{b.label}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {canManageOrderPolicy && (
+        <form
+          action={unitPolicyAction}
+          className="space-y-5 rounded-xl border border-brand-200 bg-white p-6 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-bold text-ink">
+                Política de pedidos da unidade
+              </h2>
+              <p className="mt-1 text-sm text-ink-muted">
+                SLA de confirmação (em minutos úteis), prazos de expiração e
+                valor mínimo.
+              </p>
+            </div>
+            {units.length > 1 && (
+              <div className="flex gap-2">
+                {units.map((u) => (
+                  <Button
+                    key={u.unitId}
+                    type="button"
+                    size="sm"
+                    variant={
+                      u.unitId === selectedUnit.unitId ? "primary" : "secondary"
+                    }
+                    onClick={() => onSelectUnit(u.unitId)}
+                  >
+                    {u.shortName}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {unitPolicyState?.ok === false && (
+            <Toast tone="danger" message={unitPolicyState.error.message} />
+          )}
+          {unitPolicyState?.ok === true && (
+            <Toast
+              tone="brand"
+              message="Política de pedidos da unidade salva com sucesso."
+            />
+          )}
+
+          <input type="hidden" name="unitId" value={selectedUnit.unitId} />
+          <input
+            type="hidden"
+            name="minAmountCentsVersion"
+            value={
+              unitSettings.minAmountCents.scope === "unit"
+                ? unitSettings.minAmountCents.version
+                : 0
+            }
+          />
+          <input
+            type="hidden"
+            name="confirmSlaMinutesVersion"
+            value={
+              unitSettings.confirmSlaMinutes.scope === "unit"
+                ? unitSettings.confirmSlaMinutes.version
+                : 0
+            }
+          />
+          <input
+            type="hidden"
+            name="pendingExpiryHoursVersion"
+            value={
+              unitSettings.pendingExpiryHours.scope === "unit"
+                ? unitSettings.pendingExpiryHours.version
+                : 0
+            }
+          />
+          <input
+            type="hidden"
+            name="pickupHoldHoursVersion"
+            value={
+              unitSettings.pickupHoldHours.scope === "unit"
+                ? unitSettings.pickupHoldHours.version
+                : 0
+            }
+          />
+          <input
+            type="hidden"
+            name="paymentLinkTtlMinutesVersion"
+            value={
+              unitSettings.paymentLinkTtlMinutes.scope === "unit"
+                ? unitSettings.paymentLinkTtlMinutes.version
+                : 0
+            }
+          />
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField
+              id="orders-min-amount"
+              label="Valor mínimo em centavos (orders.minAmountCents)"
+            >
+              <Input
+                id="orders-min-amount"
+                name="minAmountCents"
+                type="number"
+                min={0}
+                defaultValue={unitSettings.minAmountCents.value}
+                required
+              />
+            </FormField>
+
+            <FormField
+              id="orders-sla-minutes"
+              label="SLA de confirmação em minutos úteis (orders.confirmSlaMinutes)"
+            >
+              <Input
+                id="orders-sla-minutes"
+                name="confirmSlaMinutes"
+                type="number"
+                min={1}
+                max={1440}
+                defaultValue={unitSettings.confirmSlaMinutes.value}
+                required
+              />
+            </FormField>
+
+            <FormField
+              id="orders-pending-expiry"
+              label="Expiração de pendentes em horas (orders.pendingExpiryHours)"
+            >
+              <Input
+                id="orders-pending-expiry"
+                name="pendingExpiryHours"
+                type="number"
+                min={1}
+                max={168}
+                defaultValue={unitSettings.pendingExpiryHours.value}
+                required
+              />
+            </FormField>
+
+            <FormField
+              id="orders-pickup-hold"
+              label="Prazo de reserva para retirada em horas (orders.pickupHoldHours)"
+            >
+              <Input
+                id="orders-pickup-hold"
+                name="pickupHoldHours"
+                type="number"
+                min={1}
+                max={720}
+                defaultValue={unitSettings.pickupHoldHours.value}
+                required
+              />
+            </FormField>
+
+            <FormField
+              id="orders-payment-link-ttl"
+              label="Validade do link de pagamento em minutos (orders.paymentLinkTtlMinutes)"
+            >
+              <Input
+                id="orders-payment-link-ttl"
+                name="paymentLinkTtlMinutes"
+                type="number"
+                min={5}
+                max={10080}
+                defaultValue={unitSettings.paymentLinkTtlMinutes.value}
+                required
+              />
+            </FormField>
+          </div>
+
+          <div className="flex justify-end">
+            <Button type="submit" disabled={unitPolicyPending}>
+              {unitPolicyPending
+                ? "Salvando..."
+                : `Salvar política de ${selectedUnit.shortName}`}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {canManageOrderNotifications && (
+        <form
+          action={notifyAction}
+          className="space-y-4 rounded-xl border border-brand-200 bg-white p-6 shadow-sm"
+        >
+          <div>
+            <h2 className="font-display text-lg font-bold text-ink">
+              E-mails de alerta de novos pedidos ({selectedUnit.shortName})
+            </h2>
+            <p className="mt-1 text-sm text-ink-muted">
+              Um e-mail por linha (<code>orders.notifyEmails</code>).
+            </p>
+          </div>
+
+          {notifyState?.ok === false && (
+            <Toast tone="danger" message={notifyState.error.message} />
+          )}
+          {notifyState?.ok === true && (
+            <Toast
+              tone="brand"
+              message="Lista de e-mails de alerta atualizada."
+            />
+          )}
+
+          <input type="hidden" name="unitId" value={selectedUnit.unitId} />
+          <input
+            type="hidden"
+            name="notifyEmailsVersion"
+            value={
+              unitSettings.notifyEmails.scope === "unit"
+                ? unitSettings.notifyEmails.version
+                : 0
+            }
+          />
+
+          <FormField id="orders-notify-emails" label="E-mails internos">
+            <Textarea
+              id="orders-notify-emails"
+              name="notifyEmailsText"
+              rows={3}
+              defaultValue={unitSettings.notifyEmails.value.join("\n")}
+              placeholder="atendimento@farmacia.com.br"
+            />
+          </FormField>
+
+          <div className="flex justify-end">
+            <Button type="submit" disabled={notifyPending}>
+              {notifyPending ? "Salvando..." : "Salvar e-mails de alerta"}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {canManageConfirmationMode && (
+        <form
+          action={globalAction}
+          className="space-y-5 rounded-xl border border-brand-200 bg-white p-6 shadow-sm"
+        >
+          <div>
+            <h2 className="font-display text-lg font-bold text-ink">
+              Parâmetros globais de pedidos
+            </h2>
+            <p className="mt-1 text-sm text-ink-muted">
+              Limites globais de carrinho e modo de confirmação (administrador).
+            </p>
+          </div>
+
+          {globalState?.ok === false && (
+            <Toast tone="danger" message={globalState.error.message} />
+          )}
+          {globalState?.ok === true && (
+            <Toast
+              tone="brand"
+              message="Parâmetros globais de pedidos atualizados."
+            />
+          )}
+
+          <input
+            type="hidden"
+            name="maxItemsPerOrderVersion"
+            value={globalSettings.maxItemsPerOrder.version}
+          />
+          <input
+            type="hidden"
+            name="maxOpenPerCustomerVersion"
+            value={globalSettings.maxOpenPerCustomer.version}
+          />
+          <input
+            type="hidden"
+            name="confirmationModeVersion"
+            value={globalSettings.confirmationMode.version}
+          />
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <FormField
+              id="orders-max-items"
+              label="Máx. itens por pedido (orders.maxItemsPerOrder)"
+            >
+              <Input
+                id="orders-max-items"
+                name="maxItemsPerOrder"
+                type="number"
+                min={1}
+                max={200}
+                defaultValue={globalSettings.maxItemsPerOrder.value}
+                required
+              />
+            </FormField>
+
+            <FormField
+              id="orders-max-open"
+              label="Máx. pedidos em aberto (orders.maxOpenPerCustomer)"
+            >
+              <Input
+                id="orders-max-open"
+                name="maxOpenPerCustomer"
+                type="number"
+                min={1}
+                max={50}
+                defaultValue={globalSettings.maxOpenPerCustomer.value}
+                required
+              />
+            </FormField>
+
+            <FormField
+              id="orders-confirmation-mode"
+              label="Modo de confirmação (orders.confirmationMode)"
+            >
+              <Select
+                id="orders-confirmation-mode"
+                name="confirmationMode"
+                defaultValue={globalSettings.confirmationMode.value}
+              >
+                <option value="manual">Manual pela equipe</option>
+                <option value="auto">Automático</option>
+              </Select>
+            </FormField>
+          </div>
+
+          <div className="flex justify-end">
+            <Button type="submit" disabled={globalPending}>
+              {globalPending ? "Salvando..." : "Salvar parâmetros globais"}
+            </Button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }

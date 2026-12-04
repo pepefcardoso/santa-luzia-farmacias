@@ -17,6 +17,7 @@ import {
   replaceUnitHoursInputSchema,
   toggleUnitTemporarilyClosedInputSchema,
   updateUnitProfileInputSchema,
+  type CheckoutReadinessProbes,
   type CreateUnitClosureInput,
   type ReplaceUnitHoursInput,
   type SettingError,
@@ -30,6 +31,7 @@ import {
 } from "./dto";
 import {
   evaluateStoreReadiness,
+  evaluateUnitCheckoutReadiness,
   getUnitHours,
   getUnitProfile,
   settingCacheTags,
@@ -55,6 +57,8 @@ export interface SetSettingOptions {
   db?: AppDatabase;
   /** Cross-module probes injected by app composition when toggling `store.enabled` to true (F2-08). */
   readinessProbes?: Partial<StoreReadinessProbes>;
+  /** Cross-module probes injected by app composition when toggling `checkout.enabled` to true (F3a-04). */
+  checkoutReadinessProbes?: Partial<CheckoutReadinessProbes>;
   /** Optional override for legal document metadata (used in tests). */
   legalDocuments?: Record<LegalDocumentKey, LegalDocumentMeta>;
 }
@@ -150,6 +154,28 @@ export async function setSetting(
       return err({
         code: "VALIDATION_ERROR",
         message: `Não é possível ligar a loja online. Pendências: ${readiness.missingLabels.join(" | ")}`,
+      });
+    }
+  }
+
+  // F3a-04: Unit checkout readiness guard (complete profile/hours + >= 1 stock review)
+  if (
+    key === "checkout.enabled" &&
+    parsed.data === true &&
+    targetScope === "unit" &&
+    options?.checkoutReadinessProbes
+  ) {
+    const checkoutReadiness = await evaluateUnitCheckoutReadiness(
+      targetScopeId,
+      {
+        db,
+        probes: options.checkoutReadinessProbes,
+      },
+    );
+    if (!checkoutReadiness.ready) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: `Não é possível ativar o checkout nesta unidade. Pendências: ${checkoutReadiness.missingLabels.join(" | ")}`,
       });
     }
   }

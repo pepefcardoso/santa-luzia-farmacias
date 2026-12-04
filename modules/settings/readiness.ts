@@ -10,13 +10,16 @@ import {
   type LegalDocumentMeta,
 } from "@/lib/legal-documents";
 import type {
+  CheckoutReadinessProbes,
   ReadinessCheckItem,
   StoreReadinessProbes,
   StoreReadinessReport,
+  UnitCheckoutReadinessReport,
 } from "./dto";
 import {
   getPublicStoreLegalInfo,
   hasCompleteUnitProfileAndHours,
+  isUnitProfileAndHoursComplete,
 } from "./queries";
 
 export interface EvaluateReadinessOptions {
@@ -217,6 +220,62 @@ export async function evaluateStoreReadiness(
     ready: failedBlockers.length === 0,
     blockers,
     warnings,
+    missingLabels: failedBlockers.map((b) => `${b.label} (${b.detail})`),
+  };
+}
+
+export interface EvaluateCheckoutReadinessOptions {
+  db?: DbExecutor;
+  probes?: Partial<CheckoutReadinessProbes>;
+}
+
+/**
+ * Evaluates unit-level readiness before enabling `checkout.enabled` (F3a-04):
+ * 1. Unit has complete profile & business hours.
+ * 2. Unit has at least one recorded stock review (`counted_at IS NOT NULL`).
+ */
+export async function evaluateUnitCheckoutReadiness(
+  unitId: string,
+  options?: EvaluateCheckoutReadinessOptions,
+): Promise<UnitCheckoutReadinessReport> {
+  const [profileAndHoursOk, stockReviewOk] = await Promise.all([
+    isUnitProfileAndHoursComplete(unitId, { db: options?.db }),
+    options?.probes?.hasUnitStockReview
+      ? options.probes.hasUnitStockReview(unitId)
+      : Promise.resolve(false),
+  ]);
+
+  const blockers: ReadinessCheckItem[] = [
+    {
+      id: "unit_profile_and_hours",
+      label: "Perfil e horários da unidade completos",
+      ok: profileAndHoursOk,
+      severity: "blocker",
+      detail: profileAndHoursOk
+        ? "Endereço, contato e horários semanais preenchidos."
+        : "Complete endereço, telefone/WhatsApp e horários desta unidade antes de ativar o checkout.",
+      fixHref: "/admin/configuracoes",
+      fixLabel: "Configurar unidade",
+    },
+    {
+      id: "unit_stock_review",
+      label: "Ao menos 1 revisão de estoque registrada na unidade",
+      ok: stockReviewOk,
+      severity: "blocker",
+      detail: stockReviewOk
+        ? "Contagem de estoque registrada na unidade."
+        : "Faça e salve ao menos uma conferência na Revisão de estoque desta unidade.",
+      fixHref: "/admin/estoque/revisao",
+      fixLabel: "Abrir revisão de estoque",
+    },
+  ];
+
+  const failedBlockers = blockers.filter((b) => !b.ok);
+
+  return {
+    unitId,
+    ready: failedBlockers.length === 0,
+    blockers,
     missingLabels: failedBlockers.map((b) => `${b.label} (${b.detail})`),
   };
 }

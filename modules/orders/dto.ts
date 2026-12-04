@@ -5,6 +5,11 @@ import type {
   CommitShortfallItem,
   InsufficientStockItem,
 } from "@/modules/inventory/dto";
+import {
+  ADMIN_ORDER_TABS,
+  type AdminOrderTab,
+  type OrderSlaStatusDto,
+} from "./admin-helpers";
 import { VALID_UNIT_SLUGS, type CartUnitSlug } from "./cart";
 import type {
   FiscalStatus,
@@ -97,10 +102,26 @@ export const createOrderInputSchema = z
 
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 
+const ORDER_STATUS_ENUM = z.enum([
+  "PENDING_CONFIRMATION",
+  "AWAITING_PAYMENT",
+  "CONFIRMED_PAY_AT_STORE",
+  "PAID",
+  "PREPARING",
+  "READY",
+  "OUT_FOR_DELIVERY",
+  "COMPLETED",
+  "REJECTED",
+  "EXPIRED",
+  "CANCELLED",
+  "REFUNDED",
+]);
+
 export const reviseOrderInputSchema = z
   .object({
     orderId: z.uuid("Pedido inválido."),
     expectedRevision: z.number().int().min(0),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
     reasonCode: z.enum(ORDER_REASON_CODES),
     note: z.string().trim().max(200).optional(),
     adjustments: z
@@ -123,6 +144,8 @@ export const rejectOrderInputSchema = z
     orderId: z.uuid("Pedido inválido."),
     reasonCode: z.enum(ORDER_REASON_CODES),
     note: z.string().trim().max(200).optional(),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
+    expectedRevision: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -134,6 +157,8 @@ export const cancelOrderInputSchema = z
     reasonCode: z.enum(ORDER_REASON_CODES),
     note: z.string().trim().max(200).optional(),
     returnStock: z.boolean().optional(),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
+    expectedRevision: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -144,6 +169,8 @@ export const recordStorePaymentInputSchema = z
     orderId: z.uuid("Pedido inválido."),
     method: z.enum(STORE_PAYMENT_METHODS),
     amountCents: z.number().int().min(1),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
+    expectedRevision: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -273,6 +300,151 @@ export interface OrderError {
   message: string;
   insufficientItems?: InsufficientStockItem[];
   retryAfterSeconds?: number;
+  changedByName?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Staff Order Panel DTOs (F3a-04)
+// ---------------------------------------------------------------------------
+
+const DATE_YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+export const listStaffOrdersInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida.").optional(),
+  tab: z.enum(ADMIN_ORDER_TABS).default("pending"),
+  query: z.string().trim().max(80).optional(),
+  dateFrom: z
+    .string()
+    .trim()
+    .regex(DATE_YMD_REGEX, "Data inicial inválida.")
+    .optional(),
+  dateTo: z
+    .string()
+    .trim()
+    .regex(DATE_YMD_REGEX, "Data final inválida.")
+    .optional(),
+  cursor: z.string().optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+});
+
+export type ListStaffOrdersInput = z.input<typeof listStaffOrdersInputSchema>;
+
+/**
+ * Staff order queue card DTO (F3a-04 AC-10):
+ * NEVER contains `contactEmail`, `contactPhone`, or full `contactName`.
+ */
+export interface StaffOrderListItemDto {
+  id: string;
+  number: string;
+  unitId: string;
+  unitShortName: string;
+  status: OrderStatus;
+  statusLabel: string;
+  fiscalStatus: FiscalStatus;
+  fulfillmentType: FulfillmentType;
+  paymentMode: PaymentMode;
+  customerFirstName: string;
+  itemCount: number;
+  totalCents: number;
+  revision: number;
+  createdAt: string;
+  expiresAt: string | null;
+  sla: OrderSlaStatusDto;
+}
+
+export type StaffOrderTabCountsDto = Record<AdminOrderTab, number>;
+
+export interface StaffOrderListPageDto {
+  items: StaffOrderListItemDto[];
+  nextCursor: string | null;
+  counts: StaffOrderTabCountsDto;
+}
+
+export interface StaffOrderAllowedActionsDto {
+  canConfirm: boolean;
+  canRevise: boolean;
+  canAdjustAndConfirm: boolean;
+  canReject: boolean;
+  canStartPreparing: boolean;
+  canMarkReady: boolean;
+  canRecordStorePayment: boolean;
+  canComplete: boolean;
+  canCancel: boolean;
+  canCancelRequiresManager: boolean;
+  canReopen: boolean;
+}
+
+export interface StaffOrderHistoryEntryDto extends OrderStatusHistoryDto {
+  actorName: string;
+}
+
+export interface StaffOrderRevisionItemDiffDto {
+  itemId: string;
+  nameSnapshot: string;
+  qtyBefore: number;
+  qtyAfter: number;
+  lineTotalBeforeCents: number;
+  lineTotalAfterCents: number;
+}
+
+export interface StaffOrderRevisionEntryDto extends OrderRevisionDto {
+  actorName: string;
+  itemDiffs: StaffOrderRevisionItemDiffDto[];
+}
+
+export interface StaffOrderContactDto {
+  name: string;
+  email: string;
+  phone: string;
+  whatsappNumber: string | null;
+}
+
+/**
+ * Staff order detail DTO for `/admin/pedidos/[number]` (F3a-04).
+ * Contact info is returned ONLY for authorized unit staff operating this order (AC-10).
+ */
+export interface StaffOrderDetailDto {
+  id: string;
+  number: string;
+  unitId: string;
+  unitName: string;
+  unitShortName: string;
+  fulfillmentType: FulfillmentType;
+  paymentMode: PaymentMode;
+  status: OrderStatus;
+  statusLabel: string;
+  fiscalStatus: FiscalStatus;
+  subtotalCents: number;
+  discountCents: number;
+  shippingCents: number;
+  totalCents: number;
+  refundedCents: number;
+  storePaymentMethod: string | null;
+  storePaymentAmountCents: number | null;
+  storePaymentRecordedAt: string | null;
+  customerNote: string | null;
+  expiresAt: string | null;
+  confirmedAt: string | null;
+  paidAt: string | null;
+  readyAt: string | null;
+  completedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+  sla: OrderSlaStatusDto;
+  contact: StaffOrderContactDto;
+  allowedActions: StaffOrderAllowedActionsDto;
+  items: OrderItemDto[];
+  history: StaffOrderHistoryEntryDto[];
+  revisions: StaffOrderRevisionEntryDto[];
+}
+
+export interface AdminOrderUnitCounterDto {
+  unitId: string;
+  pendingCount: number;
+  preparingCount: number;
 }
 
 export const ORDER_ACCESS_SCOPES = ["view", "pay"] as const;
@@ -363,8 +535,29 @@ export interface OrderEmailContextDto {
 }
 
 export {
+  ADMIN_ORDER_TABS,
+  ADMIN_TAB_LABELS_PT,
+  ADMIN_TAB_STATUSES,
+  computeOrderSlaStatus,
+  extractCustomerFirstName,
+  FISCAL_STATUS_LABELS_PT,
+  formatBusinessMinutesPt,
+  FULFILLMENT_TYPE_LABELS_PT,
+  getAdminTabForStatus,
+  ORDER_SOUND_STORAGE_KEY,
+  orderSoundPreferenceSchema,
+  parseOrderSoundPreference,
+  PAYMENT_MODE_LABELS_PT,
+  serializeOrderSoundPreference,
+  STORE_PAYMENT_METHOD_LABELS_PT,
+  type AdminOrderTab,
+  type OrderSlaLevel,
+  type OrderSlaStatusDto,
+} from "./admin-helpers";
+export {
   ORDER_REASON_LABELS_PT,
   ORDER_STATUS_LABELS_PT,
+  toWhatsAppNumber,
 } from "./notifications";
 
 // ---------------------------------------------------------------------------

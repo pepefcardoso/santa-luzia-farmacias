@@ -215,3 +215,14 @@ export interface StoreReadinessProbes {
   cspMode: () => string;
   hasRecentBackup?: () => Promise<boolean>;
 }
+
+export interface CheckoutReadinessProbes {
+  hasUnitStockReview: (unitId: string) => Promise<boolean>;
+}
+
+export interface UnitCheckoutReadinessReport {
+  unitId: string;
+  ready: boolean;
+  blockers: ReadinessCheckItem[];
+  missingLabels: string[];
+}
