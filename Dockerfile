@@ -1,6 +1,5 @@
 FROM node:22-alpine AS base
 ENV COREPACK_HOME=/usr/local/share/corepack
-
 FROM base AS dependencies
 WORKDIR /app
 COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./
