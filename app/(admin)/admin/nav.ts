@@ -13,9 +13,9 @@ const ALL_ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
   {
     id: "orders",
     label: "Pedidos",
-    href: "/admin",
+    href: "/admin/pedidos",
     requiredAction: "order.view_unit",
-    implemented: false,
+    implemented: true,
   },
   {
     id: "stock",

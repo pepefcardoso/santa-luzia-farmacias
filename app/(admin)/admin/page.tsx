@@ -1,9 +1,11 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Badge } from "@/app/_ui";
 import {
   getStaffSessionState,
   resolveActiveAdminUnit,
 } from "@/modules/identity/queries";
+import { getAdminOrderUnitCounters } from "@/modules/orders/queries";
 import { listUnitProfiles } from "@/modules/settings/queries";
 import { AdminShell } from "./AdminShell";
 import { UnitKillSwitchCard } from "./UnitKillSwitchCard";
@@ -30,10 +32,17 @@ export default async function AdminHomePage() {
   const visibleUnitIds = unitState.activeUnitId
     ? [unitState.activeUnitId]
     : unitState.units.map((u) => u.id);
-  const unitProfiles =
+
+  const [unitProfiles, orderCounters] = await Promise.all([
     visibleUnitIds.length > 0
-      ? await listUnitProfiles({ unitIds: visibleUnitIds })
-      : [];
+      ? listUnitProfiles({ unitIds: visibleUnitIds })
+      : Promise.resolve([]),
+    visibleUnitIds.length > 0
+      ? getAdminOrderUnitCounters(actor, visibleUnitIds)
+      : Promise.resolve([]),
+  ]);
+
+  const countersByUnit = new Map(orderCounters.map((c) => [c.unitId, c]));
 
   return (
     <AdminShell actor={actor} unitState={unitState} currentPath="/admin">
@@ -57,28 +66,80 @@ export default async function AdminHomePage() {
           className="grid gap-4 sm:grid-cols-2"
         >
           <article className="rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-base font-bold text-ink">
                 Pedidos da unidade
               </h2>
-              <Badge tone="neutral">Fase 3a</Badge>
+              <Link
+                href="/admin/pedidos"
+                className="text-xs font-semibold text-brand-700 hover:underline"
+              >
+                Abrir painel →
+              </Link>
             </div>
-            <p className="mt-2 text-sm text-ink-muted">
-              A fila de confirmação e retirada aparecerá aqui assim que o módulo
-              de pedidos for ativado.
-            </p>
+
+            {unitProfiles.length === 0 ? (
+              <p className="mt-2 text-sm text-ink-muted">
+                Nenhuma unidade vinculada ao seu perfil.
+              </p>
+            ) : (
+              <ul className="mt-3 divide-y divide-brand-100">
+                {unitProfiles.map((u) => {
+                  const counts = countersByUnit.get(u.unitId) ?? {
+                    unitId: u.unitId,
+                    pendingCount: 0,
+                    preparingCount: 0,
+                  };
+                  return (
+                    <li
+                      key={u.unitId}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                    >
+                      <span className="text-sm font-semibold text-ink">
+                        {u.shortName}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link href="/admin/pedidos?aba=pending">
+                          <Badge
+                            tone={
+                              counts.pendingCount > 0 ? "danger" : "neutral"
+                            }
+                          >
+                            Novos: {counts.pendingCount}
+                          </Badge>
+                        </Link>
+                        <Link href="/admin/pedidos?aba=preparing">
+                          <Badge
+                            tone={
+                              counts.preparingCount > 0 ? "brand" : "neutral"
+                            }
+                          >
+                            Em separação: {counts.preparingCount}
+                          </Badge>
+                        </Link>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </article>
 
           <article className="rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-base font-bold text-ink">
                 Revisão de estoque
               </h2>
-              <Badge tone="neutral">Fase 2</Badge>
+              <Link
+                href="/admin/estoque/revisao"
+                className="text-xs font-semibold text-brand-700 hover:underline"
+              >
+                Abrir revisão →
+              </Link>
             </div>
             <p className="mt-2 text-sm text-ink-muted">
-              O painel de ajustes e saldos por unidade será exibido aqui após a
-              publicação do catálogo.
+              Confira e atualize os saldos físicos por unidade para manter a
+              disponibilidade da vitrine precisa.
             </p>
           </article>
         </section>

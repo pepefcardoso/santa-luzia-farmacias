@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { cookies as nextCookies } from "next/headers";
 import { ORDER_ACCESS_COOKIE_NAME } from "@/lib/auth-constants";
 import { rateLimitIpKey } from "@/lib/client-ip";
@@ -17,7 +17,7 @@ import {
 import { systemClock, type Clock } from "@/lib/time";
 import { buildAppUrl } from "@/lib/url";
 import { getProductsForOrder } from "@/modules/catalog/queries";
-import { authorize } from "@/modules/identity/queries";
+import { authorize, getStaffDisplayNames } from "@/modules/identity/queries";
 import {
   adjustReservation,
   applyStockBatch,
@@ -103,6 +103,98 @@ export interface OrderCommandDeps {
   clock?: Clock;
   jobQueue?: JobQueue;
   baseUrl?: string;
+  /** Optional optimistic concurrency guard for staff panel actions (F3a-04 AC-4). */
+  expectedStatus?: OrderStatus;
+  /** Optional optimistic concurrency guard for staff panel actions (F3a-04 AC-4). */
+  expectedRevision?: number;
+}
+
+/**
+ * Resolves the display name of whoever most recently modified an order (history or revision)
+ * for staff conflict messages ("Pedido alterado por <nome>; recarregue", F3a-04 AC-4).
+ */
+async function resolveLastOrderModifierName(
+  tx: DbExecutor,
+  orderId: string,
+): Promise<string> {
+  const [[latestHistory], [latestRevision]] = await Promise.all([
+    tx
+      .select({
+        actorType: orderStatusHistory.actorType,
+        actorId: orderStatusHistory.actorId,
+        createdAt: orderStatusHistory.createdAt,
+      })
+      .from(orderStatusHistory)
+      .where(eq(orderStatusHistory.orderId, orderId))
+      .orderBy(desc(orderStatusHistory.createdAt), desc(orderStatusHistory.id))
+      .limit(1),
+    tx
+      .select({
+        actorId: orderRevision.actorId,
+        createdAt: orderRevision.createdAt,
+      })
+      .from(orderRevision)
+      .where(eq(orderRevision.orderId, orderId))
+      .orderBy(desc(orderRevision.createdAt), desc(orderRevision.revisionNo))
+      .limit(1),
+  ]);
+
+  let actorType: "staff" | "customer" | "system" = "staff";
+  let actorId: string | null = null;
+
+  if (
+    latestRevision &&
+    (!latestHistory || latestRevision.createdAt >= latestHistory.createdAt)
+  ) {
+    actorType = "staff";
+    actorId = latestRevision.actorId;
+  } else if (latestHistory) {
+    actorType = latestHistory.actorType;
+    actorId = latestHistory.actorId;
+  }
+
+  if (actorType === "customer") return "o cliente";
+  if (actorType === "system") return "o sistema";
+  if (actorId) {
+    const names = await getStaffDisplayNames([actorId], { db: tx });
+    const resolved = names[actorId];
+    if (resolved) {
+      return resolved;
+    }
+  }
+  return "outro usuário";
+}
+
+async function buildConflictError(
+  tx: DbExecutor,
+  orderId: string,
+): Promise<Result<never, OrderError>> {
+  const changedByName = await resolveLastOrderModifierName(tx, orderId);
+  return err({
+    code: "StaleTransition",
+    message: `Pedido alterado por ${changedByName}; recarregue`,
+    changedByName,
+  });
+}
+
+async function checkOptimisticLock(
+  tx: DbExecutor,
+  current: OrderRow,
+  expected?: { expectedStatus?: OrderStatus; expectedRevision?: number },
+): Promise<Result<true, OrderError>> {
+  if (
+    expected?.expectedStatus !== undefined &&
+    current.status !== expected.expectedStatus
+  ) {
+    return buildConflictError(tx, current.id);
+  }
+  if (
+    expected?.expectedRevision !== undefined &&
+    current.revision !== expected.expectedRevision
+  ) {
+    return buildConflictError(tx, current.id);
+  }
+  return ok(true);
 }
 
 /**
@@ -627,6 +719,9 @@ export async function confirmOrder(
     );
     if (isErr(authz)) return authz;
 
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
+
     const targetStatus: OrderStatus =
       current.paymentMode === "online"
         ? "AWAITING_PAYMENT"
@@ -638,10 +733,7 @@ export async function confirmOrder(
         paymentMode: current.paymentMode,
       })
     ) {
-      return err({
-        code: "StaleTransition",
-        message: `Pedido em status ${current.status} não pode ser confirmado.`,
-      });
+      return buildConflictError(tx, current.id);
     }
 
     const items = await loadOrderItems(tx, current.id);
@@ -756,6 +848,12 @@ export async function rejectOrder(
     );
     if (isErr(authz)) return authz;
 
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: input.expectedStatus ?? deps?.expectedStatus,
+      expectedRevision: input.expectedRevision ?? deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
     const historyNote = input.note
       ? `${input.reasonCode}: ${input.note}`
       : input.reasonCode;
@@ -835,6 +933,11 @@ export async function reviseOrder(
     );
     if (isErr(authz)) return authz;
 
+    const expectedStatus = input.expectedStatus ?? deps?.expectedStatus;
+    if (expectedStatus !== undefined && current.status !== expectedStatus) {
+      return buildConflictError(tx, current.id);
+    }
+
     // AC-18: revision allowed ONLY in PENDING_CONFIRMATION or PREPARING
     if (!isRevisableStatus(current.status)) {
       return err({
@@ -844,10 +947,7 @@ export async function reviseOrder(
     }
 
     if (current.revision !== input.expectedRevision) {
-      return err({
-        code: "StaleTransition",
-        message: "O pedido foi revisado por outra operação.",
-      });
+      return buildConflictError(tx, current.id);
     }
 
     const items = await loadOrderItems(tx, current.id);
@@ -1058,6 +1158,9 @@ export async function startPreparing(
     );
     if (isErr(authz)) return authz;
 
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
+
     const transitioned = await transitionOrderRow(
       tx,
       current,
@@ -1113,6 +1216,9 @@ async function markFulfillmentCommitted(
       current.unitId,
     );
     if (isErr(authz)) return authz;
+
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
 
     if (
       !canTransition(current.status, targetStatus, {
@@ -1242,6 +1348,12 @@ export async function recordStorePayment(
     );
     if (isErr(authz)) return authz;
 
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: input.expectedStatus ?? deps?.expectedStatus,
+      expectedRevision: input.expectedRevision ?? deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
     if (current.paymentMode !== "pay_at_store") {
       return err({
         code: "ValidationError",
@@ -1309,6 +1421,9 @@ export async function completeOrder(
       current.unitId,
     );
     if (isErr(authz)) return authz;
+
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
 
     if (
       current.paymentMode === "pay_at_store" &&
@@ -1405,6 +1520,12 @@ export async function cancelOrder(
     } else if (actor.realm !== "system") {
       return err({ code: "Forbidden", message: "Ação não permitida." });
     }
+
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: input.expectedStatus ?? deps?.expectedStatus,
+      expectedRevision: input.expectedRevision ?? deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
 
     const wasCommitted =
       current.status === "READY" || current.status === "OUT_FOR_DELIVERY";
@@ -1587,6 +1708,9 @@ export async function reopenOrder(
       current.unitId,
     );
     if (isErr(authz)) return authz;
+
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
 
     const transitioned = await transitionOrderRow(
       tx,

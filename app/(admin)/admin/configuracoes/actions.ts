@@ -2,7 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { buildStoreReadinessProbes } from "@/app/_composition/readiness";
+import {
+  buildCheckoutReadinessProbes,
+  buildStoreReadinessProbes,
+} from "@/app/_composition/readiness";
 import { err, isErr, isOk, ok } from "@/lib/result";
 import { withStaffAction } from "@/modules/identity/commands";
 import {
@@ -161,6 +164,7 @@ export const saveCheckoutEnabledAction = withStaffAction(
     const res = await setSetting(actor, "checkout.enabled", input.enabled, {
       unitId: input.unitId,
       expectedVersion: input.expectedVersion,
+      checkoutReadinessProbes: buildCheckoutReadinessProbes(),
     });
     if (isOk(res)) {
       revalidatePath("/admin/configuracoes");
@@ -364,6 +368,158 @@ export const saveStockSettingsAction = withStaffAction(
         key: "stock.bigChangeConfirmPct",
         value: input.bigChangeConfirmPct,
         expectedVersion: input.bigChangeConfirmPctVersion,
+      },
+    ];
+
+    for (const item of entries) {
+      const res = await setSetting(actor, item.key, item.value, {
+        expectedVersion: item.expectedVersion,
+      });
+      if (isErr(res)) {
+        return res;
+      }
+    }
+
+    revalidatePath("/admin/configuracoes");
+    return ok({ saved: true });
+  },
+  { entityType: "app_setting", audit: false },
+);
+
+const saveUnitOrderPolicyFormSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  minAmountCents: z.coerce.number().int().min(0),
+  minAmountCentsVersion: versionFromForm,
+  confirmSlaMinutes: z.coerce.number().int().min(1).max(1440),
+  confirmSlaMinutesVersion: versionFromForm,
+  pendingExpiryHours: z.coerce.number().int().min(1).max(168),
+  pendingExpiryHoursVersion: versionFromForm,
+  pickupHoldHours: z.coerce.number().int().min(1).max(720),
+  pickupHoldHoursVersion: versionFromForm,
+  paymentLinkTtlMinutes: z.coerce.number().int().min(5).max(10_080),
+  paymentLinkTtlMinutesVersion: versionFromForm,
+});
+
+export const saveUnitOrderPolicyAction = withStaffAction(
+  "settings.order_policy_manage",
+  saveUnitOrderPolicyFormSchema,
+  async ({ actor, input }) => {
+    const entries: Array<{
+      key: SettingKey;
+      value: number;
+      expectedVersion: number;
+    }> = [
+      {
+        key: "orders.minAmountCents",
+        value: input.minAmountCents,
+        expectedVersion: input.minAmountCentsVersion,
+      },
+      {
+        key: "orders.confirmSlaMinutes",
+        value: input.confirmSlaMinutes,
+        expectedVersion: input.confirmSlaMinutesVersion,
+      },
+      {
+        key: "orders.pendingExpiryHours",
+        value: input.pendingExpiryHours,
+        expectedVersion: input.pendingExpiryHoursVersion,
+      },
+      {
+        key: "orders.pickupHoldHours",
+        value: input.pickupHoldHours,
+        expectedVersion: input.pickupHoldHoursVersion,
+      },
+      {
+        key: "orders.paymentLinkTtlMinutes",
+        value: input.paymentLinkTtlMinutes,
+        expectedVersion: input.paymentLinkTtlMinutesVersion,
+      },
+    ];
+
+    for (const item of entries) {
+      const res = await setSetting(actor, item.key, item.value, {
+        unitId: input.unitId,
+        expectedVersion: item.expectedVersion,
+      });
+      if (isErr(res)) {
+        return res;
+      }
+    }
+
+    revalidatePath("/admin/configuracoes");
+    revalidatePath("/admin/pedidos");
+    return ok({ saved: true });
+  },
+  {
+    entityType: "app_setting",
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+const saveUnitOrderNotifyEmailsFormSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  notifyEmailsText: z.string().max(2000).optional().default(""),
+  notifyEmailsVersion: versionFromForm,
+});
+
+export const saveUnitOrderNotifyEmailsAction = withStaffAction(
+  "settings.notification_manage",
+  saveUnitOrderNotifyEmailsFormSchema,
+  async ({ actor, input }) => {
+    const emails = input.notifyEmailsText
+      .split(/[\n,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length > 0);
+
+    const res = await setSetting(actor, "orders.notifyEmails", emails, {
+      unitId: input.unitId,
+      expectedVersion: input.notifyEmailsVersion,
+    });
+    if (isOk(res)) {
+      revalidatePath("/admin/configuracoes");
+    }
+    return res;
+  },
+  {
+    entityType: "app_setting",
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+const saveGlobalOrderPolicyFormSchema = z.object({
+  maxItemsPerOrder: z.coerce.number().int().min(1).max(200),
+  maxItemsPerOrderVersion: versionFromForm,
+  maxOpenPerCustomer: z.coerce.number().int().min(1).max(50),
+  maxOpenPerCustomerVersion: versionFromForm,
+  confirmationMode: z.enum(["manual", "auto"]),
+  confirmationModeVersion: versionFromForm,
+});
+
+export const saveGlobalOrderPolicyAction = withStaffAction(
+  "settings.confirmation_mode_manage",
+  saveGlobalOrderPolicyFormSchema,
+  async ({ actor, input }) => {
+    const entries: Array<{
+      key: SettingKey;
+      value: number | "manual" | "auto";
+      expectedVersion: number;
+    }> = [
+      {
+        key: "orders.maxItemsPerOrder",
+        value: input.maxItemsPerOrder,
+        expectedVersion: input.maxItemsPerOrderVersion,
+      },
+      {
+        key: "orders.maxOpenPerCustomer",
+        value: input.maxOpenPerCustomer,
+        expectedVersion: input.maxOpenPerCustomerVersion,
+      },
+      {
+        key: "orders.confirmationMode",
+        value: input.confirmationMode,
+        expectedVersion: input.confirmationModeVersion,
       },
     ];
 

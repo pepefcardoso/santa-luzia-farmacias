@@ -1,5 +1,8 @@
 import { redirect } from "next/navigation";
-import { getStoreReadinessReport } from "@/app/_composition/readiness";
+import {
+  getStoreReadinessReport,
+  getUnitCheckoutReadinessReport,
+} from "@/app/_composition/readiness";
 import { isOk } from "@/lib/result";
 import {
   authorize,
@@ -8,6 +11,7 @@ import {
 } from "@/modules/identity/queries";
 import type {
   SettingRecordDto,
+  UnitCheckoutReadinessReport,
   UnitHourIntervalDto,
 } from "@/modules/settings/dto";
 import {
@@ -19,8 +23,10 @@ import {
 import { AdminShell } from "../AdminShell";
 import {
   SettingsConsole,
+  type GlobalOrderSettingsBundle,
   type StockSettingsBundle,
   type StoreLegalSettingsBundle,
+  type UnitOrderSettingsBundle,
 } from "./SettingsConsole";
 
 export const dynamic = "force-dynamic";
@@ -57,13 +63,27 @@ export default async function AdminSettingsPage() {
   const canManageStockSettings = isOk(
     authorize(actor, "catalog.manage_taxonomy"),
   );
+  const canManageOrderPolicy =
+    actor.isAdmin ||
+    allowedUnitIds.some((unitId) =>
+      isOk(authorize(actor, "settings.order_policy_manage", { unitId })),
+    );
+  const canManageConfirmationMode = isOk(
+    authorize(actor, "settings.confirmation_mode_manage"),
+  );
+  const canManageOrderNotifications =
+    actor.isAdmin ||
+    allowedUnitIds.some((unitId) =>
+      isOk(authorize(actor, "settings.notification_manage", { unitId })),
+    );
 
   if (
     !canManageLegal &&
     !canManageUnits &&
     !canManageStoreEnabled &&
     !canManageCheckoutEnabled &&
-    !canManageStockSettings
+    !canManageStockSettings &&
+    !canManageOrderPolicy
   ) {
     redirect("/admin");
   }
@@ -118,6 +138,16 @@ export default async function AdminSettingsPage() {
   const hoursByUnit: Record<string, UnitHourIntervalDto[]> =
     Object.fromEntries(hoursEntries);
 
+  const [
+    maxItemsPerOrder,
+    maxOpenPerCustomer,
+    confirmationMode,
+  ] = await Promise.all([
+    getSettingWithMeta("orders.maxItemsPerOrder", { fresh: true }),
+    getSettingWithMeta("orders.maxOpenPerCustomer", { fresh: true }),
+    getSettingWithMeta("orders.confirmationMode", { fresh: true }),
+  ]);
+
   const checkoutEntries = await Promise.all(
     units.map(
       async (u) =>
@@ -132,6 +162,70 @@ export default async function AdminSettingsPage() {
   );
   const checkoutByUnit: Record<string, SettingRecordDto<boolean>> =
     Object.fromEntries(checkoutEntries);
+
+  const checkoutReadinessEntries = await Promise.all(
+    units.map(
+      async (u) =>
+        [u.unitId, await getUnitCheckoutReadinessReport(u.unitId)] as const,
+    ),
+  );
+  const checkoutReadinessByUnit: Record<string, UnitCheckoutReadinessReport> =
+    Object.fromEntries(checkoutReadinessEntries);
+
+  const unitOrderEntries = await Promise.all(
+    units.map(async (u) => {
+      const [
+        minAmountCents,
+        confirmSlaMinutes,
+        pendingExpiryHours,
+        pickupHoldHours,
+        paymentLinkTtlMinutes,
+        notifyEmails,
+      ] = await Promise.all([
+        getSettingWithMeta("orders.minAmountCents", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.confirmSlaMinutes", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.pendingExpiryHours", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.pickupHoldHours", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.paymentLinkTtlMinutes", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.notifyEmails", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+      ]);
+      const bundle: UnitOrderSettingsBundle = {
+        minAmountCents,
+        confirmSlaMinutes,
+        pendingExpiryHours,
+        pickupHoldHours,
+        paymentLinkTtlMinutes,
+        notifyEmails,
+      };
+      return [u.unitId, bundle] as const;
+    }),
+  );
+  const orderSettingsByUnit: Record<string, UnitOrderSettingsBundle> =
+    Object.fromEntries(unitOrderEntries);
+
+  const globalOrderSettings: GlobalOrderSettingsBundle = {
+    maxItemsPerOrder,
+    maxOpenPerCustomer,
+    confirmationMode,
+  };
 
   const storeLegal: StoreLegalSettingsBundle = {
     noticeBanner,
@@ -166,9 +260,15 @@ export default async function AdminSettingsPage() {
         canManageStoreEnabled={canManageStoreEnabled}
         canManageCheckoutEnabled={canManageCheckoutEnabled}
         canManageStockSettings={canManageStockSettings}
+        canManageOrderPolicy={canManageOrderPolicy}
+        canManageConfirmationMode={canManageConfirmationMode}
+        canManageOrderNotifications={canManageOrderNotifications}
         isAdmin={actor.isAdmin}
         storeLegal={storeLegal}
         stockSettings={stockSettings}
+        globalOrderSettings={globalOrderSettings}
+        orderSettingsByUnit={orderSettingsByUnit}
+        checkoutReadinessByUnit={checkoutReadinessByUnit}
         storeEnabled={storeEnabled}
         checkoutByUnit={checkoutByUnit}
         units={units}

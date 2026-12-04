@@ -515,7 +515,41 @@ export async function hasCompleteUnitProfileAndHours(options?: {
   return hourRows.length > 0;
 }
 
+/**
+ * Checks whether a specific active unit has a complete profile (address, phone/WhatsApp)
+ * and at least one configured business hour interval (F3a-04 `checkout.enabled` readiness guard).
+ */
+export async function isUnitProfileAndHoursComplete(
+  unitId: string,
+  options?: { db?: DbExecutor },
+): Promise<boolean> {
+  const db = options?.db ?? getDb();
+  const profile = await getUnitProfile(unitId, { db });
+  if (
+    !profile ||
+    !profile.active ||
+    profile.addressLine.trim().length === 0 ||
+    profile.neighborhood.trim().length === 0 ||
+    profile.city.trim().length === 0 ||
+    profile.state.trim().length === 0 ||
+    profile.cep.trim().length === 0 ||
+    (profile.phone.trim().length === 0 && profile.whatsapp.trim().length === 0)
+  ) {
+    return false;
+  }
+
+  const hourRows = await db
+    .select({ id: unitHours.id })
+    .from(unitHours)
+    .where(eq(unitHours.unitId, unitId))
+    .limit(1);
+
+  return hourRows.length > 0;
+}
+
 export {
   evaluateStoreReadiness,
+  evaluateUnitCheckoutReadiness,
+  type EvaluateCheckoutReadinessOptions,
   type EvaluateReadinessOptions,
 } from "./readiness";
