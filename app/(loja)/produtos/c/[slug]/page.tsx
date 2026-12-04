@@ -165,6 +165,7 @@ export default async function StoreCategoryPage({
                 unitShortName: u.shortName,
                 status: map[item.id] ?? "out",
                 temporarilyClosed: u.temporarilyClosed,
+                checkoutEnabled: u.checkoutEnabled,
               }),
             );
             return (

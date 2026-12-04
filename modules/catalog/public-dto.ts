@@ -38,6 +38,21 @@ export interface PublicProductCardDto {
   primaryImage: PublicProductImageDto | null;
 }
 
+/**
+ * Public cart item lookup DTO (F3a-03):
+ * Returned by `getPublicProductsForCart` for server-side cart quoting.
+ */
+export interface PublicCartProductDto {
+  id: string;
+  slug: string;
+  name: string;
+  priceCents: number;
+  effectivePriceCents: number;
+  hasActivePromo: boolean;
+  maxPerCart: number;
+  primaryImage: PublicProductImageDto | null;
+}
+
 export interface PublicProductDetailDto {
   id: string;
   slug: string;

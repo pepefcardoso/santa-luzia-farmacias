@@ -1,11 +1,19 @@
 import "server-only";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { cookies as nextCookies } from "next/headers";
+import { ORDER_ACCESS_COOKIE_NAME } from "@/lib/auth-constants";
+import { rateLimitIpKey } from "@/lib/client-ip";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
+import { getEnv } from "@/lib/env";
 import { consume } from "@/lib/rate-limit";
 import { err, isErr, ok, type Result } from "@/lib/result";
+import {
+  getOrderAccessCookieSecret,
+  upsertOrderAccessCookie,
+} from "@/lib/signed-cookie";
 import { systemClock, type Clock } from "@/lib/time";
 import { buildAppUrl } from "@/lib/url";
 import { getProductsForOrder } from "@/modules/catalog/queries";
@@ -21,10 +29,12 @@ import {
 import { getAvailabilityMap } from "@/modules/inventory/queries";
 import type { JobQueue } from "@/modules/jobs/dto";
 import { enqueueOrderEmail } from "@/modules/notifications/commands";
+import { recordConsent } from "@/modules/privacy/commands";
 import { getSetting } from "@/modules/settings/queries";
 import {
   cancelOrderInputSchema,
   createOrderInputSchema,
+  placeOrderInputSchema,
   PUBLIC_ORDER_ID_REGEX,
   recordStorePaymentInputSchema,
   rejectOrderInputSchema,
@@ -38,6 +48,7 @@ import {
   type OrderItemDto,
   type OrderStatus,
   type OrderViewer,
+  type PlaceOrderResultDto,
   type RecordStorePaymentInput,
   type RejectOrderInput,
   type ReviseOrderInput,
@@ -49,6 +60,7 @@ import {
   getOrderActorMeta,
   type OrderActor,
 } from "./policies";
+import { quoteCart, resolveCheckoutActor } from "./queries";
 import {
   order,
   orderItem,
@@ -351,14 +363,16 @@ export async function createOrder(
       return ok(mapOrder(existingByKey, existingItems));
     }
 
-    // 2. Blocking settings read with `fresh: true` (AGENTS.md / F2-01 / F3a-01)
+    // 2. Blocking settings read with `fresh: true` (AGENTS.md / F2-01 / F3a-01 / F3a-03)
     const [
+      storeEnabled,
       checkoutEnabled,
       unitClosed,
       minAmountCents,
       maxItemsPerOrder,
       maxOpenPerCustomer,
     ] = await Promise.all([
+      getSetting("store.enabled", { fresh: true, db: tx }),
       getSetting("checkout.enabled", {
         unitId: input.unitId,
         fresh: true,
@@ -378,10 +392,14 @@ export async function createOrder(
       getSetting("orders.maxOpenPerCustomer", { fresh: true, db: tx }),
     ]);
 
-    if (!checkoutEnabled || unitClosed) {
+    if (!storeEnabled || !checkoutEnabled || unitClosed) {
       return err({
         code: "CheckoutDisabled",
-        message: "Esta unidade não está recebendo pedidos no momento.",
+        message: !storeEnabled
+          ? "A loja online está temporariamente indisponível."
+          : unitClosed
+            ? "Esta unidade está fechada temporariamente e não está recebendo pedidos no momento."
+            : "Esta unidade não está recebendo pedidos no momento.",
       });
     }
 
@@ -1851,6 +1869,303 @@ export async function buildWhatsAppShareLink(
       url: waUrl,
       expiresAt: minted.expiresAt.toISOString(),
     });
+  });
+}
+
+export interface PlaceOrderDeps extends OrderCommandDeps {
+  actor?: OrderActor;
+  /**
+   * Optional client IP for enforcing the 5/10 min IP rate limit when `placeOrder`
+   * is called directly (e.g. integration tests). When invoked via `withPublicAction`,
+   * the wrapper enforces the IP rate limit before calling `placeOrder`.
+   */
+  clientIp?: string;
+  cookieSecret?: string;
+  /** Optional test hook to capture the signed `sl_oa` cookie value outside Next.js request context. */
+  onSetAccessCookie?: (signedCookieValue: string) => void;
+}
+
+const CHECKOUT_IP_RATE_LIMIT = {
+  limit: 5,
+  windowSeconds: 600, // 10 minutes (F3a-03 AC-5)
+} as const;
+
+const CHECKOUT_EMAIL_RATE_LIMIT = {
+  limit: 10,
+  windowSeconds: 86_400, // 24 hours (F3a-03)
+} as const;
+
+const VIEW_COOKIE_TTL_S = 7 * 24 * 60 * 60; // 7 days (matches /acesso/[token])
+
+function hashEmailForRateLimit(email: string): string {
+  return createHash("sha256")
+    .update(email.trim().toLowerCase(), "utf8")
+    .digest("hex")
+    .slice(0, 24);
+}
+
+/**
+ * Checkout orchestrator (F3a-03):
+ * Zod validation -> rate limiting -> honeypot -> server-side requoting -> `createOrder`
+ * -> versioned consent -> `view` access token & signed `sl_oa` cookie.
+ *
+ * Never duplicates `maxOpenPerCustomer` lock or `requestHash` logic (owned by `createOrder`).
+ * Never reserves inventory (ADR-011). Never logs PII or customer notes (AC-9).
+ */
+export async function placeOrder(
+  rawInput: unknown,
+  deps?: PlaceOrderDeps,
+): Promise<Result<PlaceOrderResultDto, OrderError>> {
+  const parsed = placeOrderInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ??
+        "Verifique os dados informados no checkout.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+
+  // 1. Rate limiting (IP 5/10 min if provided directly + Email 10/day always)
+  if (deps?.clientIp) {
+    const ipRl = await consume(
+      `checkout_ip:${rateLimitIpKey(deps.clientIp)}`,
+      CHECKOUT_IP_RATE_LIMIT,
+      { db, clock },
+    );
+    if (!ipRl.allowed) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((ipRl.resetAt.getTime() - now.getTime()) / 1_000),
+      );
+      return err({
+        code: "RateLimited",
+        message:
+          "Muitas tentativas de envio de pedido. Aguarde alguns minutos e tente novamente.",
+        retryAfterSeconds,
+      });
+    }
+  }
+
+  const emailRl = await consume(
+    `checkout_email:${hashEmailForRateLimit(input.contact.email)}`,
+    CHECKOUT_EMAIL_RATE_LIMIT,
+    { db, clock },
+  );
+  if (!emailRl.allowed) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((emailRl.resetAt.getTime() - now.getTime()) / 1_000),
+    );
+    return err({
+      code: "RateLimited",
+      message:
+        "Limite diário de pedidos para este e-mail atingido. Tente novamente amanhã.",
+      retryAfterSeconds,
+    });
+  }
+
+  // 2. Honeypot check (AC-7: reject silently with generic message, no clue to bots)
+  if (input.website && input.website.trim().length > 0) {
+    return err({
+      code: "ValidationError",
+      message: "Não foi possível concluir seu pedido. Tente novamente.",
+    });
+  }
+
+  // 3. Phase 3a fulfillment & payment guards
+  if (input.fulfillmentType === "delivery") {
+    return err({
+      code: "FulfillmentUnavailable",
+      message: "A opção de entrega estará disponível em breve.",
+    });
+  }
+  if (input.paymentMode === "online") {
+    return err({
+      code: "PaymentMethodUnavailable",
+      message: "O pagamento online ainda não está disponível.",
+    });
+  }
+
+  // 4. Server-side requote (AC-1, AC-3, AC-6)
+  const quoted = await quoteCart(
+    {
+      unitSlug: input.unitSlug,
+      items: input.items.map((i) => ({ productId: i.productId, qty: i.qty })),
+    },
+    { db, clock },
+  );
+  if (isErr(quoted)) {
+    return quoted;
+  }
+
+  const quote = quoted.value;
+  if (
+    !quote.unit.storeEnabled ||
+    !quote.unit.checkoutEnabled ||
+    quote.unit.temporarilyClosed
+  ) {
+    return err({
+      code: "CheckoutDisabled",
+      message: !quote.unit.storeEnabled
+        ? "A loja online está temporariamente indisponível."
+        : quote.unit.temporarilyClosed
+          ? "Esta unidade está fechada temporariamente e não está recebendo pedidos no momento."
+          : "Os pedidos online estão temporariamente desativados nesta unidade.",
+    });
+  }
+
+  const blockingItemWarning = quote.warnings.find(
+    (w) =>
+      w.blocking &&
+      (w.code === "PRODUCT_REMOVED" ||
+        w.code === "OUT_OF_STOCK" ||
+        w.code === "MAX_QTY_EXCEEDED"),
+  );
+  if (blockingItemWarning) {
+    return err({
+      code: "CartChanged",
+      message: blockingItemWarning.message,
+    });
+  }
+
+  const blockingOrderWarning = quote.warnings.find((w) => w.blocking);
+  if (blockingOrderWarning) {
+    return err({
+      code: "ValidationError",
+      message: blockingOrderWarning.message,
+    });
+  }
+
+  // 5. Resolve actor (CustomerActor | ANON_ACTOR) and delegate to `createOrder`
+  const actor = deps?.actor ?? (await resolveCheckoutActor({ db }));
+  const [preExisting] = await db
+    .select({ id: order.id })
+    .from(order)
+    .where(eq(order.idempotencyKey, input.idempotencyKey))
+    .limit(1);
+
+  const created = await createOrder(
+    actor,
+    {
+      unitId: quote.unit.unitId,
+      fulfillmentType: input.fulfillmentType,
+      paymentMode: input.paymentMode,
+      contact: {
+        name: input.contact.name,
+        email: input.contact.email,
+        phone: input.contact.phone,
+      },
+      note: input.note,
+      items: quote.lines.map((line) => ({
+        productId: line.productId,
+        quantity: line.requestedQty,
+      })),
+      idempotencyKey: input.idempotencyKey,
+    },
+    {
+      db,
+      clock,
+      jobQueue: deps?.jobQueue,
+      baseUrl: deps?.baseUrl,
+    },
+  );
+
+  if (isErr(created)) {
+    return created;
+  }
+
+  const createdOrder = created.value;
+  const isFreshOrder = !preExisting;
+
+  // 6. Record versioned consent (terms + privacy) for fresh orders (AC-4)
+  if (isFreshOrder) {
+    const [termsVersion, privacyVersion] = await Promise.all([
+      getSetting("legal.termsVersion", { fresh: true, db }),
+      getSetting("legal.privacyVersion", { fresh: true, db }),
+    ]);
+
+    const subjectType = actor.realm === "customer" ? "customer" : "guest";
+    const subjectRef = actor.realm === "customer" ? actor.id : createdOrder.id;
+
+    await recordConsent(db, {
+      subjectType,
+      subjectRef,
+      purpose: "terms",
+      granted: true,
+      documentVersion: termsVersion,
+    });
+    await recordConsent(db, {
+      subjectType,
+      subjectRef,
+      purpose: "privacy",
+      granted: true,
+      documentVersion: privacyVersion,
+    });
+  }
+
+  // 7. Mint `view` access token & set signed `sl_oa` cookie (ADR-010, F3a-02/F3a-03)
+  await mintAccessToken(db, createdOrder.id, {
+    scopes: ["view"],
+    ttlMs: VIEW_TOKEN_TTL_MS,
+    label: "checkout",
+    clock,
+  });
+
+  let secret = deps?.cookieSecret;
+  if (!secret) {
+    try {
+      secret = getOrderAccessCookieSecret();
+    } catch {
+      secret = undefined;
+    }
+  }
+
+  if (secret) {
+    const expiresUnix = Math.floor(now.getTime() / 1_000) + VIEW_COOKIE_TTL_S;
+    if (deps?.onSetAccessCookie) {
+      const signed = upsertOrderAccessCookie(
+        null,
+        { p: createdOrder.publicId, s: "v", e: expiresUnix },
+        secret,
+        now,
+      );
+      deps.onSetAccessCookie(signed);
+    } else {
+      try {
+        const cookieStore = await nextCookies();
+        const existing = cookieStore.get(ORDER_ACCESS_COOKIE_NAME)?.value ?? null;
+        const signed = upsertOrderAccessCookie(
+          existing,
+          { p: createdOrder.publicId, s: "v", e: expiresUnix },
+          secret,
+          now,
+        );
+        cookieStore.set({
+          name: ORDER_ACCESS_COOKIE_NAME,
+          value: signed,
+          httpOnly: true,
+          sameSite: "lax",
+          secure: getEnv().NODE_ENV === "production",
+          path: "/",
+          maxAge: VIEW_COOKIE_TTL_S,
+        });
+      } catch {
+        // Outside Next.js request lifecycle (e.g. direct integration test without hook)
+      }
+    }
+  }
+
+  return ok({
+    orderId: createdOrder.id,
+    orderNumber: createdOrder.number,
+    publicId: createdOrder.publicId,
+    redirectTo: `/pedido/${createdOrder.publicId}`,
   });
 }
 

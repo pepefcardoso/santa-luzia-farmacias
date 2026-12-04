@@ -1,8 +1,11 @@
 import { z } from "zod";
+import type { PublicProductImageDto } from "@/modules/catalog/dto";
 import type {
+  AvailabilityStatus,
   CommitShortfallItem,
   InsufficientStockItem,
 } from "@/modules/inventory/dto";
+import { VALID_UNIT_SLUGS, type CartUnitSlug } from "./cart";
 import type {
   FiscalStatus,
   FulfillmentType,
@@ -262,12 +265,14 @@ export type OrderErrorCode =
   | "InsufficientStock"
   | "PaymentRequired"
   | "CheckoutDisabled"
+  | "CartChanged"
   | "RateLimited";
 
 export interface OrderError {
   code: OrderErrorCode;
   message: string;
   insufficientItems?: InsufficientStockItem[];
+  retryAfterSeconds?: number;
 }
 
 export const ORDER_ACCESS_SCOPES = ["view", "pay"] as const;
@@ -361,3 +366,220 @@ export {
   ORDER_REASON_LABELS_PT,
   ORDER_STATUS_LABELS_PT,
 } from "./notifications";
+
+// ---------------------------------------------------------------------------
+// Cart Quoting & Checkout DTOs (F3a-03)
+// ---------------------------------------------------------------------------
+
+export const BR_PHONE_REGEX = /^(?:\+?55\s?)?\(?\d{2}\)?[\s.-]?\d{4,5}[\s.-]?\d{4}$/;
+
+export function isValidBrazilPhone(value: string): boolean {
+  const digits = value.replace(/\D/g, "");
+  const normalized =
+    digits.length >= 12 && digits.startsWith("55") ? digits.slice(2) : digits;
+  return normalized.length === 10 || normalized.length === 11;
+}
+
+export const quoteCartInputSchema = z.object({
+  unitSlug: z.enum(VALID_UNIT_SLUGS, "Unidade inválida."),
+  items: z
+    .array(
+      z.object({
+        productId: z.uuid("Produto inválido."),
+        qty: z.number().int("Quantidade inválida.").min(1).max(999),
+        /**
+         * Optional last price seen in UI ONLY for detecting price changes;
+         * NEVER used for computing totals.
+         */
+        knownUnitPriceCents: z.number().int().nonnegative().optional(),
+      }),
+    )
+    .max(200),
+});
+
+export type QuoteCartInput = z.infer<typeof quoteCartInputSchema>;
+
+export type CartQuoteWarningCode =
+  | "PRODUCT_REMOVED"
+  | "OUT_OF_STOCK"
+  | "MAX_QTY_EXCEEDED"
+  | "PRICE_CHANGED"
+  | "STORE_DISABLED"
+  | "CHECKOUT_DISABLED"
+  | "UNIT_TEMPORARILY_CLOSED"
+  | "MIN_AMOUNT_NOT_MET"
+  | "MAX_ITEMS_EXCEEDED";
+
+export interface CartQuoteWarningDto {
+  code: CartQuoteWarningCode;
+  productId?: string;
+  message: string;
+  blocking: boolean;
+}
+
+export interface CartQuoteLineDto {
+  productId: string;
+  slug: string;
+  name: string;
+  primaryImage: PublicProductImageDto | null;
+  priceCents: number;
+  effectivePriceCents: number;
+  hasActivePromo: boolean;
+  requestedQty: number;
+  maxQty: number;
+  availability: AvailabilityStatus;
+  availabilityLabel: string;
+  lineTotalCents: number;
+  priceChanged: boolean;
+}
+
+export interface CartQuoteUnitStatusDto {
+  unitId: string;
+  unitSlug: CartUnitSlug;
+  unitName: string;
+  unitShortName: string;
+  addressLine: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+  phone: string;
+  whatsapp: string;
+  storeEnabled: boolean;
+  checkoutEnabled: boolean;
+  temporarilyClosed: boolean;
+  isOpenNow: boolean;
+  nextOpening: string | null;
+}
+
+export interface CartQuoteDto {
+  unit: CartQuoteUnitStatusDto;
+  lines: CartQuoteLineDto[];
+  warnings: CartQuoteWarningDto[];
+  subtotalCents: number;
+  totalCents: number;
+  minAmountCents: number;
+  maxItemsPerOrder: number;
+  distinctItemCount: number;
+  canCheckout: boolean;
+}
+
+/**
+ * Checkout submission schema (F3a-03):
+ * Intentionally strips any unknown/client-tampered fields (such as `priceCents`, AC-1).
+ */
+export const placeOrderInputSchema = z.object({
+  unitSlug: z.enum(VALID_UNIT_SLUGS, "Unidade inválida."),
+  fulfillmentType: z.enum(["pickup", "delivery"]),
+  paymentMode: z.enum(["pay_at_store", "online"]),
+  contact: z.object({
+    name: z
+      .string()
+      .trim()
+      .min(2, "Informe seu nome completo.")
+      .max(120, "Nome muito longo."),
+    email: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .pipe(z.email("Informe um e-mail válido.")),
+    phone: z
+      .string()
+      .trim()
+      .min(10, "Informe um telefone com DDD (ex.: (48) 99999-1234).")
+      .max(30, "Telefone muito longo.")
+      .refine(
+        isValidBrazilPhone,
+        "Informe um telefone brasileiro válido com DDD (10 ou 11 dígitos).",
+      ),
+  }),
+  note: z
+    .string()
+    .trim()
+    .max(200, "A observação pode ter no máximo 200 caracteres.")
+    .optional(),
+  acceptTerms: z
+    .boolean()
+    .refine(
+      (v) => v === true,
+      "Você precisa aceitar os Termos de Uso e a Política de Privacidade para continuar.",
+    ),
+  items: z
+    .array(
+      z.object({
+        productId: z.uuid("Produto inválido."),
+        qty: z
+          .number()
+          .int("Quantidade deve ser inteira.")
+          .min(1, "Quantidade mínima é 1.")
+          .max(999, "Quantidade inválida."),
+      }),
+    )
+    .min(1, "Seu carrinho está vazio.")
+    .max(200),
+  idempotencyKey: z.uuid("Chave de idempotência inválida."),
+  /** Honeypot field — must stay empty for real users (AC-7). */
+  website: z.string().max(200).optional(),
+});
+
+export type PlaceOrderInput = z.infer<typeof placeOrderInputSchema>;
+
+export interface PlaceOrderResultDto {
+  orderId: string;
+  orderNumber: string;
+  publicId: string;
+  redirectTo: string;
+}
+
+export interface CheckoutPageUnitDto {
+  id: string;
+  slug: CartUnitSlug;
+  name: string;
+  shortName: string;
+  addressLine: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+  phone: string;
+  whatsapp: string;
+  checkoutEnabled: boolean;
+  temporarilyClosed: boolean;
+  isOpenNow: boolean;
+  nextOpening: string | null;
+  minAmountCents: number;
+}
+
+export interface CheckoutPageDataDto {
+  storeEnabled: boolean;
+  units: CheckoutPageUnitDto[];
+  prefill: {
+    name: string;
+    email: string;
+    phone: string;
+  } | null;
+  legalVersions: {
+    termsVersion: string;
+    privacyVersion: string;
+  };
+}
+
+export {
+  addCartItem,
+  CART_STORAGE_KEY,
+  cartItemSchema,
+  cartStateSchema,
+  CHECKOUT_IDEMPOTENCY_STORAGE_KEY,
+  countCartItems,
+  createEmptyCart,
+  MAX_CART_DISTINCT_ITEMS,
+  MAX_CART_LINE_QTY,
+  mergeCartItems,
+  parseCartJson,
+  removeCartItem,
+  serializeCart,
+  switchCartUnit,
+  updateCartItemQty,
+  VALID_UNIT_SLUGS,
+  type CartItem,
+  type CartState,
+  type CartUnitSlug,
+} from "./cart";

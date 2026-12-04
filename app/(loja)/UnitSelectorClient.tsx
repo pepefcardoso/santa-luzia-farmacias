@@ -1,50 +1,21 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import type { CartUnitSlug } from "@/modules/orders/dto";
+import { useCart } from "./CartProvider";
 
-const UNIT_COOKIE_NAME = "sl_unit";
-const VALID_SLUGS = new Set(["km60", "morrotes"]);
-const listeners = new Set<() => void>();
-
-function readUnitCookie(): string {
-  if (typeof document === "undefined") return "km60";
-  const match = document.cookie
-    .split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${UNIT_COOKIE_NAME}=`));
-  const val = match
-    ? decodeURIComponent(match.slice(UNIT_COOKIE_NAME.length + 1))
-    : "";
-  return VALID_SLUGS.has(val) ? val : "km60";
-}
-
-function writeUnitCookie(slug: string): void {
-  if (typeof document === "undefined" || !VALID_SLUGS.has(slug)) return;
-  document.cookie = `${UNIT_COOKIE_NAME}=${encodeURIComponent(slug)}; path=/; max-age=${60 * 60 * 24 * 90}; SameSite=Lax`;
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribe(callback: () => void): () => void {
-  listeners.add(callback);
-  return () => listeners.delete(callback);
-}
+const VALID_SLUGS = new Set<CartUnitSlug>(["km60", "morrotes"]);
 
 /**
- * 100% client-side unit preference selector (F2-07 AC-12).
+ * 100% client-side unit preference selector (F2-07 AC-12, F3a-03).
  * Never triggers server-side `cookies()`, preserving ISR on all public storefront routes.
+ * Switching unit while cart has items prompts confirmation via `CartProvider`.
  */
 export function UnitSelectorClient() {
-  const selected = useSyncExternalStore(
-    subscribe,
-    readUnitCookie,
-    () => null,
-  );
+  const { cart, hydrated, requestUnitSwitch } = useCart();
 
   function handleChange(nextSlug: string) {
-    if (!VALID_SLUGS.has(nextSlug)) return;
-    writeUnitCookie(nextSlug);
+    if (!VALID_SLUGS.has(nextSlug as CartUnitSlug)) return;
+    requestUnitSwitch(nextSlug as CartUnitSlug);
   }
 
   return (
@@ -52,7 +23,7 @@ export function UnitSelectorClient() {
       <span>Sua unidade:</span>
       <select
         aria-label="Selecionar unidade preferida"
-        value={selected ?? "km60"}
+        value={hydrated ? cart.unitSlug : "km60"}
         onChange={(e) => handleChange(e.target.value)}
         className="rounded-lg border border-brand-200 bg-white px-2.5 py-1 text-xs font-semibold text-ink"
       >
