@@ -5,6 +5,8 @@ export const ORDER_EMAIL_TEMPLATES = [
   "order.received",
   "order.staff_new",
   "order.confirmed_pay_at_store",
+  "order.payment_link",
+  "order.paid",
   "order.adjusted",
   "order.rejected",
   "order.ready",
@@ -54,14 +56,14 @@ export const ORDER_TRANSITION_EMAIL_MAP: Readonly<
   Record<string, readonly OrderEmailTemplate[]>
 > = {
   "INITIAL->PENDING_CONFIRMATION": ["order.received", "order.staff_new"],
-  "PENDING_CONFIRMATION->AWAITING_PAYMENT": [], // payment link email added in F3b
+  "PENDING_CONFIRMATION->AWAITING_PAYMENT": ["order.payment_link"],
   "PENDING_CONFIRMATION->CONFIRMED_PAY_AT_STORE": [
     "order.confirmed_pay_at_store",
   ],
   "PENDING_CONFIRMATION->REJECTED": ["order.rejected"],
   "PENDING_CONFIRMATION->CANCELLED": ["order.cancelled"],
   "PENDING_CONFIRMATION->EXPIRED": ["order.expired"],
-  "AWAITING_PAYMENT->PAID": [], // payment receipt email added in F3b
+  "AWAITING_PAYMENT->PAID": ["order.paid"],
   "AWAITING_PAYMENT->EXPIRED": ["order.reservation_expired"],
   "AWAITING_PAYMENT->CANCELLED": ["order.cancelled"],
   "CONFIRMED_PAY_AT_STORE->PREPARING": [],

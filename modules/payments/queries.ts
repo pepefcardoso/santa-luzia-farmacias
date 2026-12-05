@@ -2,14 +2,22 @@ import "server-only";
 import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
-import { err, isErr, ok, type Result } from "@/lib/result";
+import { err, isErr, isOk, ok, type Result } from "@/lib/result";
+import type { Clock } from "@/lib/time";
 import { getOrderPaymentContext } from "@/modules/orders/queries";
+import { getSetting } from "@/modules/settings/queries";
 import type { PaymentError, PaymentStatusDto, ProviderCredentialsStatusDto } from "./dto";
 import { getProviderCredentialsStatus, hasProviderCredentials } from "./env";
 import { authorizeOrderPaymentAccess, type PaymentActor } from "./policies";
+import { resolveProviderForMethod } from "./providers/registry";
+import { generatePixQrDataUrl } from "./qr";
 import { payment } from "./schema";
 
-export { getProviderCredentialsStatus, hasProviderCredentials };
+export {
+  generatePixQrDataUrl,
+  getProviderCredentialsStatus,
+  hasProviderCredentials,
+};
 
 /**
  * Returns the latest payment status for a given payment ID (UI polling / order detail).
@@ -116,4 +124,29 @@ export function getPaymentCredentialsSummary(
   source?: Record<string, string | undefined>,
 ): ProviderCredentialsStatusDto {
   return getProviderCredentialsStatus(source);
+}
+
+/**
+ * Returns true iff online Pix is enabled in `app_setting` (`fresh: true`) AND
+ * the configured Pix provider resolves cleanly in the current runtime environment
+ * (rejecting `fake` in production, F3b-02 AC-7).
+ */
+export async function isOnlinePixAvailable(deps?: {
+  db?: DbExecutor;
+  clock?: Clock;
+  env?: Record<string, string | undefined>;
+}): Promise<boolean> {
+  const pixEnabled = await getSetting("payments.pix.enabled", {
+    db: deps?.db,
+    fresh: true,
+  });
+  if (!pixEnabled) {
+    return false;
+  }
+  const resolved = await resolveProviderForMethod("pix", {
+    db: deps?.db,
+    clock: deps?.clock,
+    env: deps?.env,
+  });
+  return isOk(resolved);
 }

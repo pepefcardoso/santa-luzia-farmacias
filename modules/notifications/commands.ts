@@ -8,7 +8,7 @@ import { logger as defaultLogger } from "@/lib/logger";
 import { cents, formatBrl } from "@/lib/money";
 import { consume, type RateLimitOptions } from "@/lib/rate-limit";
 import { err, isErr, ok, type Result } from "@/lib/result";
-import { systemClock, type Clock } from "@/lib/time";
+import { formatDateTimeBr, systemClock, type Clock } from "@/lib/time";
 import type { Actor } from "@/modules/identity/queries";
 import { defaultJobQueue } from "@/modules/jobs/commands";
 import type { JobQueue } from "@/modules/jobs/dto";
@@ -265,6 +265,7 @@ export interface OrderEmailHandlerContext {
   contactEmail: string;
   totalCents: number;
   pickupHoldHours: number;
+  expiresAt?: string | null;
   reasonLabel: string | null;
 }
 
@@ -280,6 +281,10 @@ export interface OrderEmailHandlerDeps {
     orderId: string,
   ) => Promise<OrderEmailHandlerContext | null>;
   mintViewToken: (
+    orderId: string,
+    label: string,
+  ) => Promise<{ rawToken: string }>;
+  mintPayToken?: (
     orderId: string,
     label: string,
   ) => Promise<{ rawToken: string }>;
@@ -451,12 +456,18 @@ export function registerOrderEmailJobHandler(
         return;
       }
 
-      // Customer templates: mint a fresh `view` token at send time (NEVER stored in job.data or logged)
-      const minted = await deps.mintViewToken(
-        ctx.orderId,
-        `email:${payload.template}`,
-      );
+      // Customer templates: mint a fresh token at send time (NEVER stored in job.data or logged)
+      const isPaymentLink = payload.template === "order.payment_link";
+      const minted = isPaymentLink
+        ? await (deps.mintPayToken
+            ? deps.mintPayToken(ctx.orderId, `email:${payload.template}`)
+            : deps.mintViewToken(ctx.orderId, `email:${payload.template}`))
+        : await deps.mintViewToken(ctx.orderId, `email:${payload.template}`);
       const actionPath = `/acesso/${minted.rawToken}`;
+      const paymentLinkDeadline =
+        isPaymentLink && ctx.expiresAt
+          ? formatDateTimeBr(new Date(ctx.expiresAt))
+          : undefined;
 
       const sent = await sendEmail(
         {
@@ -469,6 +480,7 @@ export function registerOrderEmailJobHandler(
             unitName: ctx.unitName,
             unitPhone: ctx.unitPhone,
             pickupHoldHours: ctx.pickupHoldHours,
+            ...(paymentLinkDeadline ? { paymentLinkDeadline } : {}),
             ...(ctx.reasonLabel ? { reasonLabel: ctx.reasonLabel } : {}),
             actionPath,
             legalFooter,

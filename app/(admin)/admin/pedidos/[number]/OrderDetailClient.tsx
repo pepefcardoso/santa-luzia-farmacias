@@ -34,12 +34,14 @@ import {
   type StorePaymentMethod,
 } from "@/modules/orders/dto";
 import {
+  buildWhatsAppPaymentLinkAction,
   cancelOrderAction,
   completeOrderAction,
   confirmOrderAction,
   markReadyAction,
   rejectOrderAction,
   reopenOrderAction,
+  resendPaymentLinkEmailAction,
   reviseOrderAction,
   startPreparingAction,
 } from "../actions";
@@ -638,6 +640,70 @@ export function OrderDetailClient({ order }: { order: StaffOrderDetailDto }) {
             >
               Reabrir expirado
             </Button>
+          )}
+          {allowedActions.canResendPaymentLink && (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                className="min-h-[44px]"
+                disabled={isPending}
+                onClick={() => {
+                  clearAlerts();
+                  startTransition(async () => {
+                    const res = await resendPaymentLinkEmailAction({
+                      orderId: order.id,
+                      orderNumber: order.number,
+                      unitId: order.unitId,
+                    });
+                    if (isErr(res)) {
+                      handleActionError(res.error);
+                      return;
+                    }
+                    setFeedback({
+                      tone: "brand",
+                      message:
+                        "Novo link de pagamento enfileirado para envio por e-mail.",
+                    });
+                    router.refresh();
+                  });
+                }}
+              >
+                Reenviar link (e-mail)
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="min-h-[44px]"
+                disabled={isPending}
+                onClick={() => {
+                  clearAlerts();
+                  startTransition(async () => {
+                    const res = await buildWhatsAppPaymentLinkAction({
+                      orderId: order.id,
+                      orderNumber: order.number,
+                      unitId: order.unitId,
+                    });
+                    if (isErr(res)) {
+                      handleActionError(res.error);
+                      return;
+                    }
+                    window.open(
+                      res.value.url,
+                      "_blank",
+                      "noopener,noreferrer",
+                    );
+                    setFeedback({
+                      tone: "brand",
+                      message:
+                        "Link de pagamento para WhatsApp gerado e auditado.",
+                    });
+                  });
+                }}
+              >
+                Enviar no WhatsApp
+              </Button>
+            </>
           )}
         </div>
       </div>

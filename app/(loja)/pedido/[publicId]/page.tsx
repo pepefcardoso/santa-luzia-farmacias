@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Badge } from "@/app/_ui";
 import { cents, formatBrl } from "@/lib/money";
@@ -67,9 +68,23 @@ export default async function PedidoPublicoPage({
         </div>
 
         <p className="text-xs text-ink-muted">
-          Realizado em {formatDateTimeBr(new Date(order.createdAt))} · Pagamento
-          na retirada
+          Realizado em {formatDateTimeBr(new Date(order.createdAt))} ·{" "}
+          {order.paymentMode === "online"
+            ? "Pagamento online (Pix)"
+            : "Pagamento na retirada"}
         </p>
+
+        {order.status === "AWAITING_PAYMENT" &&
+          viewer.scopes.includes("pay") && (
+            <div className="pt-2">
+              <Link
+                href={`/pagar/${order.publicId}`}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-brand-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
+              >
+                Pagar agora com Pix
+              </Link>
+            </div>
+          )}
 
         {order.canCancel && (
           <div className="pt-2">

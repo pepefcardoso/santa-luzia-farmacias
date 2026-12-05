@@ -14,6 +14,7 @@ import { getOrderPaymentContext } from "@/modules/orders/queries";
 import { getSetting } from "@/modules/settings/queries";
 import {
   assertNoPaymentSensitiveData,
+  computeEffectivePixExpiresAt,
   createPixPaymentInputSchema,
   paymentEventMinimalPayloadSchema,
   paymentProviderNameSchema,
@@ -276,7 +277,11 @@ export async function createPixPayment(
     idempotencyKey = `order:${orderCtx.id}:pix:${nextAttempt}`;
   }
 
-  const pixExpiresAt = new Date(now.getTime() + pixTtlMinutes * 60_000);
+  const rawPixExpiresAt = new Date(now.getTime() + pixTtlMinutes * 60_000);
+  const pixExpiresAt = computeEffectivePixExpiresAt(
+    rawPixExpiresAt,
+    orderCtx.expiresAt,
+  );
   const createdAtProvider = await provider.createPix({
     orderId: orderCtx.id,
     orderNumber: orderCtx.number,
@@ -703,6 +708,53 @@ export async function processEvent(
     const previousStatus = currentPayment.status;
 
     if (isTerminalPaymentStatus(previousStatus)) {
+      // F3b-02 AC-4: late PAID confirmation on an EXPIRED/CANCELLED payment when the order
+      // is already PAID (e.g. by another Pix), EXPIRED, or CANCELLED MUST NOT mutate the
+      // terminal payment status, and MUST create a `refund` (`requested`) + manager alert.
+      if (
+        (previousStatus === "EXPIRED" || previousStatus === "CANCELLED") &&
+        snapshot.status === "PAID"
+      ) {
+        const orderCtx = await getOrderPaymentContext(
+          currentPayment.orderId,
+          { db: tx, clock },
+        );
+        if (orderCtx && orderCtx.status !== "AWAITING_PAYMENT") {
+          const [existingRefund] = await tx
+            .select({ id: refund.id })
+            .from(refund)
+            .where(eq(refund.paymentId, currentPayment.id))
+            .limit(1);
+
+          if (!existingRefund) {
+            const refundId = await createDivergenceRefundAndAlert(tx, {
+              paymentRow: currentPayment,
+              orderId: orderCtx.id,
+              orderUnitId: orderCtx.unitId,
+              orderRevision: orderCtx.revision,
+              orderStatus: orderCtx.status,
+              paidAmountCents: snapshot.amountCents,
+              now,
+              jobQueue: deps?.jobQueue,
+            });
+
+            await tx
+              .update(paymentEvent)
+              .set({ processedAt: now })
+              .where(eq(paymentEvent.id, lockedEvent.id));
+
+            return ok({
+              paymentEventId,
+              outcome: "refund_requested",
+              paymentId: currentPayment.id,
+              previousStatus,
+              currentStatus: previousStatus,
+              refundId,
+            });
+          }
+        }
+      }
+
       await tx
         .update(paymentEvent)
         .set({ processedAt: now })

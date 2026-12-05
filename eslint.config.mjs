@@ -16,6 +16,7 @@ export const ENCAPSULATED_LIBRARIES = [
   { pkg: "better-auth", ownerGlobs: ["modules/identity/**"] },
   { pkg: "sharp", ownerGlobs: ["modules/catalog/**"] },
   { pkg: "csv-parse", ownerGlobs: ["modules/catalog/**"] },
+  { pkg: "qrcode", ownerGlobs: ["modules/payments/**"] },
 ];
 
 const BASE_RESTRICTED_IMPORTS = [

@@ -35,11 +35,17 @@ function applySensitiveSecurityHeaders(
   response: NextResponse,
   cspHeaderName: string,
   cspValue: string,
+  pathname: string,
 ): NextResponse {
   for (const header of BASE_SECURITY_HEADERS) {
     response.headers.set(header.key, header.value);
   }
   response.headers.set(cspHeaderName, cspValue);
+  if (pathname === "/pagar" || pathname.startsWith("/pagar/")) {
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("Cache-Control", "no-store");
+    response.headers.set("X-Robots-Tag", "noindex");
+  }
   return response;
 }
 
@@ -117,7 +123,12 @@ export function proxy(request: NextRequest): NextResponse {
         headers: requestHeaders,
       },
     });
-    return applySensitiveSecurityHeaders(response, cspHeaderName, cspValue);
+    return applySensitiveSecurityHeaders(
+      response,
+      cspHeaderName,
+      cspValue,
+      pathname,
+    );
   }
 
   return NextResponse.next({

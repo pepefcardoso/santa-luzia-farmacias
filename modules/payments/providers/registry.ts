@@ -1,7 +1,7 @@
 import "server-only";
 import type { DbExecutor } from "@/lib/db/types";
 import { err, ok, type Result } from "@/lib/result";
-import type { Clock } from "@/lib/time";
+import { systemClock, type Clock } from "@/lib/time";
 import { getSetting } from "@/modules/settings/queries";
 import type {
   PaymentError,
@@ -9,7 +9,7 @@ import type {
   PaymentProviderName,
 } from "../dto";
 import {
-  isProductionRuntime,
+  isFakeProviderAllowed,
   parseCieloEnv,
   parseFakePaymentEnv,
   parsePagBankEnv,
@@ -25,30 +25,51 @@ export interface ProviderRegistryOptions {
   providers?: Partial<Record<PaymentProviderName, PaymentProvider>>;
 }
 
-let defaultFakeInstance: FakePaymentProvider | null = null;
+const GLOBAL_FAKE_PROVIDER_KEY = "__santaLuziaFakePaymentProvider";
+
+function getGlobalFakeProvider(): FakePaymentProvider | null {
+  const g = globalThis as unknown as Record<
+    string,
+    FakePaymentProvider | null | undefined
+  >;
+  return g[GLOBAL_FAKE_PROVIDER_KEY] ?? null;
+}
+
+function setGlobalFakeProvider(instance: FakePaymentProvider | null): void {
+  const g = globalThis as unknown as Record<
+    string,
+    FakePaymentProvider | null | undefined
+  >;
+  g[GLOBAL_FAKE_PROVIDER_KEY] = instance;
+}
 
 function getDefaultFakeProvider(
   options?: Pick<ProviderRegistryOptions, "env" | "clock">,
 ): FakePaymentProvider {
-  if (options?.clock || options?.env) {
-    const fakeEnv = parseFakePaymentEnv(options.env);
+  const hasCustomClock = Boolean(
+    options?.clock && options.clock !== systemClock,
+  );
+  if (hasCustomClock || options?.env) {
+    const fakeEnv = parseFakePaymentEnv(options?.env);
     return new FakePaymentProvider({
       webhookSecret: fakeEnv.FAKE_PAYMENT_WEBHOOK_SECRET,
-      clock: options.clock,
+      clock: options?.clock,
     });
   }
-  if (!defaultFakeInstance) {
+  let instance = getGlobalFakeProvider();
+  if (!instance) {
     const fakeEnv = parseFakePaymentEnv();
-    defaultFakeInstance = new FakePaymentProvider({
+    instance = new FakePaymentProvider({
       webhookSecret: fakeEnv.FAKE_PAYMENT_WEBHOOK_SECRET,
     });
+    setGlobalFakeProvider(instance);
   }
-  return defaultFakeInstance;
+  return instance;
 }
 
 export function resetDefaultFakeProviderForTests(): void {
-  defaultFakeInstance?.reset();
-  defaultFakeInstance = null;
+  getGlobalFakeProvider()?.reset();
+  setGlobalFakeProvider(null);
 }
 
 /**
@@ -60,7 +81,7 @@ export function resolveProviderByName(
   providerName: PaymentProviderName,
   options?: ProviderRegistryOptions,
 ): Result<PaymentProvider, PaymentError> {
-  if (providerName === "fake" && isProductionRuntime(options?.env)) {
+  if (providerName === "fake" && !isFakeProviderAllowed(options?.env)) {
     return err({
       code: "ProviderNotSupported",
       message: "Provedor de testes (fake) não é permitido em produção.",

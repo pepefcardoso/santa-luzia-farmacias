@@ -4,6 +4,8 @@ export const ORDER_EMAIL_TEMPLATE_NAMES = [
   "order.received",
   "order.staff_new",
   "order.confirmed_pay_at_store",
+  "order.payment_link",
+  "order.paid",
   "order.adjusted",
   "order.rejected",
   "order.ready",
@@ -132,6 +134,7 @@ export const orderEmailDataSchema = z.object({
   unitName: safeSingleLineString(160),
   unitPhone: z.string().max(40).default(""),
   pickupHoldHours: z.number().int().positive(),
+  paymentLinkDeadline: safeSingleLineString(80).optional(),
   reasonLabel: safeSingleLineString(200).optional(),
   actionPath: relativePathSchema,
   legalFooter: safeSingleLineString(400).optional(),
@@ -171,6 +174,8 @@ export type EmailTemplateDataMap = {
   "order.received": OrderEmailData;
   "order.staff_new": OrderEmailData;
   "order.confirmed_pay_at_store": OrderEmailData;
+  "order.payment_link": OrderEmailData;
+  "order.paid": OrderEmailData;
   "order.adjusted": OrderEmailData;
   "order.rejected": OrderEmailData;
   "order.ready": OrderEmailData;
@@ -218,6 +223,16 @@ export const sendEmailInputSchema = z.discriminatedUnion("template", [
   z.object({
     to: safeEmailSchema,
     template: z.literal("order.confirmed_pay_at_store"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.payment_link"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.paid"),
     data: orderEmailDataSchema,
   }),
   z.object({

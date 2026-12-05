@@ -386,6 +386,7 @@ export interface StaffOrderAllowedActionsDto {
   canCancelRequiresManager: boolean;
   canReopen: boolean;
   canRecordTrier: boolean;
+  canResendPaymentLink: boolean;
 }
 
 export interface StaffOrderHistoryEntryDto extends OrderStatusHistoryDto {
@@ -530,6 +531,30 @@ export interface PublicOrderDto {
   };
   items: PublicOrderItemDto[];
   timeline: PublicOrderTimelineEntryDto[];
+}
+
+/**
+ * Strictly sanitized summary DTO for `/pagar/[publicId]` (F3b-02).
+ * Contains only order number, item quantities/totals, total in cents, link deadline, and unit contact.
+ */
+export interface PayPageOrderDto {
+  orderId: string;
+  publicId: string;
+  number: string;
+  status: OrderStatus;
+  totalCents: number;
+  expiresAt: string;
+  items: Array<{
+    id: string;
+    nameSnapshot: string;
+    quantity: number;
+    lineTotalCents: number;
+  }>;
+  unit: {
+    name: string;
+    phone: string;
+    whatsapp: string;
+  };
 }
 
 /**
@@ -784,6 +809,7 @@ export interface CheckoutPageUnitDto {
 
 export interface CheckoutPageDataDto {
   storeEnabled: boolean;
+  onlinePixEnabled: boolean;
   units: CheckoutPageUnitDto[];
   prefill: {
     name: string;
