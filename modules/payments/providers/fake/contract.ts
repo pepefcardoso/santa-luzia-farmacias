@@ -11,6 +11,12 @@ import {
 
 export interface PaymentProviderContractHarness {
   provider: PaymentProvider;
+  /**
+   * True when provider webhooks are minimal hints without status/amount (e.g. Cielo),
+   * so `parseWebhook` is only expected to return valid minimal payload + `providerRef`
+   * while `getPayment` confirms authoritative `PAID` status and amount.
+   */
+  webhookIsMinimalHint?: boolean;
   /** Transitions a created payment on the provider side to PAID and returns a valid signed webhook. */
   simulatePaidWebhook: (providerRef: string) => {
     rawBody: string;
@@ -80,8 +86,12 @@ export function paymentProviderContract(
     });
 
     it("AC-1: verifies valid webhook signature, rejects invalid signature, and parses minimal payload without sensitive fields", async () => {
-      const { provider, simulatePaidWebhook, buildInvalidWebhook } =
-        createHarness();
+      const {
+        provider,
+        webhookIsMinimalHint,
+        simulatePaidWebhook,
+        buildInvalidWebhook,
+      } = createHarness();
 
       const created = await provider.createPix({
         orderId: "00000000-0000-4000-8000-000000000003",
@@ -105,11 +115,14 @@ export function paymentProviderContract(
       expect(() => paymentEventMinimalPayloadSchema.parse(parsed)).not.toThrow();
       expect(() => assertNoPaymentSensitiveData(parsed)).not.toThrow();
       expect(parsed.providerRef).toBe(created.providerRef);
-      expect(parsed.status).toBe("PAID");
-      expect(parsed.amountCents).toBe(3500);
+      if (!webhookIsMinimalHint) {
+        expect(parsed.status).toBe("PAID");
+        expect(parsed.amountCents).toBe(3500);
+      }
 
       const confirmed = await provider.getPayment(created.providerRef);
       expect(confirmed.status).toBe("PAID");
+      expect(confirmed.amountCents).toBe(3500);
     });
 
     it("AC-1: supports refund idempotently after PAID", async () => {

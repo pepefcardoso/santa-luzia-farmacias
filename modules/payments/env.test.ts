@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   getProviderCredentialsStatus,
   hasProviderCredentials,
+  parseCieloEnv,
   parseFakePaymentEnv,
   parsePagBankEnv,
 } from "./env";
@@ -81,6 +82,58 @@ describe("F3b-01 / F3b-03 payment provider env & registry guards", () => {
     expect(validSandbox.PAGBANK_BASE_URL).toBe(
       "https://sandbox.api.pagseguro.com",
     );
+  });
+
+  it("F3b-04: enforces https and prevents sandbox/production host mismatch on CIELO_API_URL and CIELO_QUERY_URL", () => {
+    expect(() =>
+      parseCieloEnv({
+        CIELO_ENV: "sandbox",
+        CIELO_MERCHANT_ID: "11111111-2222-4333-8444-555555555555",
+        CIELO_MERCHANT_KEY: "SYNTHETIC_CIELO_KEY_1234567890",
+        CIELO_API_URL: "http://apisandbox.cieloecommerce.cielo.com.br",
+        CIELO_QUERY_URL: "https://apiquerysandbox.cieloecommerce.cielo.com.br",
+      }),
+    ).toThrow(/CIELO_API_URL/);
+
+    expect(() =>
+      parseCieloEnv({
+        CIELO_ENV: "production",
+        CIELO_MERCHANT_ID: "11111111-2222-4333-8444-555555555555",
+        CIELO_MERCHANT_KEY: "SYNTHETIC_CIELO_KEY_1234567890",
+        CIELO_API_URL: "https://apisandbox.cieloecommerce.cielo.com.br",
+        CIELO_QUERY_URL: "https://apiquery.cieloecommerce.cielo.com.br",
+      }),
+    ).toThrow(/CIELO_API_URL/);
+
+    expect(() =>
+      parseCieloEnv({
+        CIELO_ENV: "sandbox",
+        CIELO_MERCHANT_ID: "11111111-2222-4333-8444-555555555555",
+        CIELO_MERCHANT_KEY: "SYNTHETIC_CIELO_KEY_1234567890",
+        CIELO_API_URL: "https://apisandbox.cieloecommerce.cielo.com.br",
+        CIELO_QUERY_URL: "https://apiquery.cieloecommerce.cielo.com.br",
+      }),
+    ).toThrow(/CIELO_QUERY_URL/);
+
+    const validProdEnv = {
+      NODE_ENV: "production",
+      CIELO_ENV: "production",
+      CIELO_MERCHANT_ID: "11111111-2222-4333-8444-555555555555",
+      CIELO_MERCHANT_KEY: "SYNTHETIC_CIELO_KEY_1234567890",
+      CIELO_API_URL: "https://api.cieloecommerce.cielo.com.br",
+      CIELO_QUERY_URL: "https://apiquery.cieloecommerce.cielo.com.br",
+    };
+
+    const parsed = parseCieloEnv(validProdEnv);
+    expect(parsed.CIELO_ENV).toBe("production");
+    expect(hasProviderCredentials("cielo", validProdEnv)).toBe(true);
+    expect(hasProviderCredentials("pagbank", validProdEnv)).toBe(false);
+
+    const resolved = resolveProviderByName("cielo", { env: validProdEnv });
+    expect(resolved.ok).toBe(true);
+    if (resolved.ok) {
+      expect(resolved.value.name).toBe("cielo");
+    }
   });
 
   it("forbids fake provider in production", () => {

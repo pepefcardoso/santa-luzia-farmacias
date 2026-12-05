@@ -35,6 +35,18 @@ export const REDACT_PATHS: readonly string[] = [
   "*.*.address",
   "req.headers.authorization",
   "req.headers.cookie",
+  "merchantKey",
+  "merchantId",
+  "MerchantKey",
+  "MerchantId",
+  "*.merchantKey",
+  "*.merchantId",
+  "*.MerchantKey",
+  "*.MerchantId",
+  "*.*.merchantKey",
+  "*.*.merchantId",
+  "req.headers.merchantkey",
+  "req.headers.merchantid",
 ];
 
 const ADDRESS_KEY_PATTERN = /address/i;
