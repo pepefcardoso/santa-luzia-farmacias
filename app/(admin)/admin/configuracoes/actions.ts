@@ -9,6 +9,10 @@ import {
 import { err, isErr, isOk, ok } from "@/lib/result";
 import { withStaffAction } from "@/modules/identity/commands";
 import {
+  getPaymentCredentialsSummary,
+  hasProviderCredentials,
+} from "@/modules/payments/queries";
+import {
   createUnitClosure,
   deleteUnitClosure,
   replaceUnitHours,
@@ -520,6 +524,96 @@ export const saveGlobalOrderPolicyAction = withStaffAction(
         key: "orders.confirmationMode",
         value: input.confirmationMode,
         expectedVersion: input.confirmationModeVersion,
+      },
+    ];
+
+    for (const item of entries) {
+      const res = await setSetting(actor, item.key, item.value, {
+        expectedVersion: item.expectedVersion,
+      });
+      if (isErr(res)) {
+        return res;
+      }
+    }
+
+    revalidatePath("/admin/configuracoes");
+    return ok({ saved: true });
+  },
+  { entityType: "app_setting", audit: false },
+);
+
+const savePaymentSettingsFormSchema = z.object({
+  pixEnabled: boolFromForm,
+  pixEnabledVersion: versionFromForm,
+  cardEnabled: boolFromForm,
+  cardEnabledVersion: versionFromForm,
+  pixProvider: z.enum(["pagbank", "cielo", "fake"]),
+  pixProviderVersion: versionFromForm,
+  cardProvider: z.enum(["pagbank", "cielo", "fake"]),
+  cardProviderVersion: versionFromForm,
+  pixTtlMinutes: z.coerce.number().int().min(5).max(1440),
+  pixTtlMinutesVersion: versionFromForm,
+});
+
+export const savePaymentSettingsAction = withStaffAction(
+  "settings.payment_manage",
+  savePaymentSettingsFormSchema,
+  async ({ actor, input }) => {
+    const creds = getPaymentCredentialsSummary();
+
+    if (
+      creds.isProduction &&
+      (input.pixProvider === "fake" || input.cardProvider === "fake")
+    ) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: "O provedor de testes (fake) não pode ser usado em produção.",
+      });
+    }
+
+    if (input.pixEnabled && !hasProviderCredentials(input.pixProvider)) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: `Não é possível habilitar Pix online: credenciais do provedor "${input.pixProvider}" não estão configuradas.`,
+      });
+    }
+
+    if (input.cardEnabled && !hasProviderCredentials(input.cardProvider)) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: `Não é possível habilitar cartão online: credenciais do provedor "${input.cardProvider}" não estão configuradas.`,
+      });
+    }
+
+    const entries: Array<{
+      key: SettingKey;
+      value: boolean | number | "pagbank" | "cielo" | "fake";
+      expectedVersion: number;
+    }> = [
+      {
+        key: "payments.pix.provider",
+        value: input.pixProvider,
+        expectedVersion: input.pixProviderVersion,
+      },
+      {
+        key: "payments.card.provider",
+        value: input.cardProvider,
+        expectedVersion: input.cardProviderVersion,
+      },
+      {
+        key: "payments.pixTtlMinutes",
+        value: input.pixTtlMinutes,
+        expectedVersion: input.pixTtlMinutesVersion,
+      },
+      {
+        key: "payments.pix.enabled",
+        value: input.pixEnabled,
+        expectedVersion: input.pixEnabledVersion,
+      },
+      {
+        key: "payments.card.enabled",
+        value: input.cardEnabled,
+        expectedVersion: input.cardEnabledVersion,
       },
     ];
 

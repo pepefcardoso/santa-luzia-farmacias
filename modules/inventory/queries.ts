@@ -614,3 +614,30 @@ export async function hasUnitStockReview(
 
   return rows.length > 0;
 }
+
+/**
+ * Checks whether there is at least one active, non-expired stock reservation
+ * for a given reference (e.g. an order awaiting payment, F3b-01).
+ */
+export async function hasActiveReservation(
+  referenceType: string,
+  referenceId: string,
+  deps?: { db?: DbExecutor; clock?: Clock },
+): Promise<boolean> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+  const rows = await db
+    .select({ id: stockReservation.id })
+    .from(stockReservation)
+    .where(
+      and(
+        eq(stockReservation.referenceType, referenceType),
+        eq(stockReservation.referenceId, referenceId),
+        eq(stockReservation.status, "active"),
+        gt(stockReservation.expiresAt, now),
+      ),
+    )
+    .limit(1);
+
+  return rows.length > 0;
+}

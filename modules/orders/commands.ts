@@ -1817,6 +1817,23 @@ export async function markPaid(
       if (isErr(authz)) return authz;
     }
 
+    // F3b-01: idempotent when already PAID (e.g. duplicate webhook/job delivery)
+    if (
+      current.status === "PAID" &&
+      (!deps?.expectedStatus ||
+        deps.expectedStatus === "AWAITING_PAYMENT" ||
+        deps.expectedStatus === "PAID")
+    ) {
+      const items = await loadOrderItems(tx, current.id);
+      return ok(mapOrder(current, items));
+    }
+
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: deps?.expectedStatus,
+      expectedRevision: deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
     const transitioned = await transitionOrderRow(
       tx,
       current,

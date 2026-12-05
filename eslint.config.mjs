@@ -24,10 +24,20 @@ const BASE_RESTRICTED_IMPORTS = [
       "@/modules/payments/providers/*",
       "@/modules/payments/providers/**",
       "**/modules/payments/providers/**",
+      "./providers/*",
+      "./providers/**",
+      "../providers/*",
+      "../providers/**",
+      "!@/modules/payments/providers/registry",
+      "!@/modules/payments/providers/index",
+      "!./providers/registry",
+      "!./providers/index",
+      "!../providers/registry",
+      "!../providers/index",
     ],
-    ownerGlobs: ["modules/payments/**"],
+    ownerGlobs: ["modules/payments/providers/**"],
     message:
-      "Payment provider DTOs/adapters must stay inside modules/payments/providers/** (AGENTS.md).",
+      "Payment provider DTOs/adapters must stay inside modules/payments/providers/**; outside providers/, only providers/registry or providers/index may be imported (AGENTS.md, F3b-01 AC-9).",
   },
   {
     group: [

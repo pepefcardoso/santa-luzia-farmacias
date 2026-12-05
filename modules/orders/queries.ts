@@ -40,7 +40,10 @@ import {
   type AnonActor,
 } from "@/modules/identity/queries";
 import type { AvailabilityStatus } from "@/modules/inventory/dto";
-import { getCartAvailabilityMap } from "@/modules/inventory/queries";
+import {
+  getCartAvailabilityMap,
+  hasActiveReservation,
+} from "@/modules/inventory/queries";
 import {
   getSetting,
   getUnitHours,
@@ -1591,6 +1594,55 @@ export async function getAdminOrderUnitCounters(
   }
 
   return authorizedUnitIds.map((uid) => byUnit.get(uid)!);
+}
+
+export interface OrderPaymentContextDto {
+  id: string;
+  number: string;
+  unitId: string;
+  customerId: string | null;
+  status: OrderStatus;
+  totalCents: number;
+  revision: number;
+  expiresAt: Date | null;
+  hasActiveReservation: boolean;
+}
+
+/**
+ * Loads minimal normalized order state needed by `modules/payments` without
+ * exposing `modules/orders/schema.ts` across module boundaries (F3b-01).
+ */
+export async function getOrderPaymentContext(
+  orderId: string,
+  deps?: { db?: DbExecutor; clock?: Clock },
+): Promise<OrderPaymentContextDto | null> {
+  const db = deps?.db ?? getDb();
+  const [row] = await db
+    .select({
+      id: order.id,
+      number: order.number,
+      unitId: order.unitId,
+      customerId: order.customerId,
+      status: order.status,
+      totalCents: order.totalCents,
+      revision: order.revision,
+      expiresAt: order.expiresAt,
+    })
+    .from(order)
+    .where(eq(order.id, orderId))
+    .limit(1);
+
+  if (!row) return null;
+
+  const activeReservation = await hasActiveReservation("order", row.id, {
+    db,
+    clock: deps?.clock,
+  });
+
+  return {
+    ...row,
+    hasActiveReservation: activeReservation,
+  };
 }
 
 export {

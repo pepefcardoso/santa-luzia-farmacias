@@ -5,6 +5,7 @@ import { invalidateTags } from "@/lib/cache-tags";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import { unit } from "@/lib/db/schema";
+import { getEnv } from "@/lib/env";
 import type {
   LegalDocumentKey,
   LegalDocumentMeta,
@@ -138,6 +139,18 @@ export async function setSetting(
     return err({
       code: "VALIDATION_ERROR",
       message: parsed.error.issues[0]?.message ?? "Valor inválido.",
+    });
+  }
+
+  // F3b-01: Never allow selecting the `fake` payment provider in production
+  if (
+    (key === "payments.pix.provider" || key === "payments.card.provider") &&
+    parsed.data === "fake" &&
+    getEnv().NODE_ENV === "production"
+  ) {
+    return err({
+      code: "VALIDATION_ERROR",
+      message: "O provedor de testes (fake) não pode ser selecionado em produção.",
     });
   }
 

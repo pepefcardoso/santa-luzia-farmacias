@@ -13,6 +13,10 @@ import {
 } from "@/app/_ui";
 import type { Result } from "@/lib/result";
 import type {
+  PaymentProviderName,
+  ProviderCredentialsStatusDto,
+} from "@/modules/payments/dto";
+import type {
   SettingRecordDto,
   StoreReadinessReport,
   UnitCheckoutReadinessReport,
@@ -25,6 +29,7 @@ import {
   removeUnitClosureAction,
   saveCheckoutEnabledAction,
   saveGlobalOrderPolicyAction,
+  savePaymentSettingsAction,
   saveStockSettingsAction,
   saveStoreEnabledAction,
   saveStoreLegalAction,
@@ -82,6 +87,14 @@ export interface GlobalOrderSettingsBundle {
   confirmationMode: SettingRecordDto<"manual" | "auto">;
 }
 
+export interface PaymentSettingsBundle {
+  pixEnabled: SettingRecordDto<boolean>;
+  cardEnabled: SettingRecordDto<boolean>;
+  pixProvider: SettingRecordDto<PaymentProviderName>;
+  cardProvider: SettingRecordDto<PaymentProviderName>;
+  pixTtlMinutes: SettingRecordDto<number>;
+}
+
 export interface SettingsConsoleProps {
   canManageLegal: boolean;
   canManageUnits: boolean;
@@ -91,12 +104,15 @@ export interface SettingsConsoleProps {
   canManageOrderPolicy: boolean;
   canManageConfirmationMode: boolean;
   canManageOrderNotifications: boolean;
+  canManagePayments: boolean;
   isAdmin: boolean;
   storeLegal: StoreLegalSettingsBundle;
   stockSettings: StockSettingsBundle;
   globalOrderSettings: GlobalOrderSettingsBundle;
   orderSettingsByUnit: Record<string, UnitOrderSettingsBundle>;
   checkoutReadinessByUnit: Record<string, UnitCheckoutReadinessReport>;
+  paymentSettings: PaymentSettingsBundle;
+  paymentCredentials: ProviderCredentialsStatusDto;
   storeEnabled: SettingRecordDto<boolean>;
   checkoutByUnit: Record<string, SettingRecordDto<boolean>>;
   units: UnitProfileDto[];
@@ -112,6 +128,7 @@ type TabId =
   | "horarios"
   | "estoque"
   | "pedidos"
+  | "pagamentos"
   | "flags";
 
 export function SettingsConsole({
@@ -123,12 +140,15 @@ export function SettingsConsole({
   canManageOrderPolicy,
   canManageConfirmationMode,
   canManageOrderNotifications,
+  canManagePayments,
   isAdmin,
   storeLegal,
   stockSettings,
   globalOrderSettings,
   orderSettingsByUnit,
   checkoutReadinessByUnit,
+  paymentSettings,
+  paymentCredentials,
   storeEnabled,
   checkoutByUnit,
   units,
@@ -144,6 +164,9 @@ export function SettingsConsole({
   if (canManageStockSettings) availableTabs.push({ id: "estoque", label: "Estoque" });
   if (canManageOrderPolicy || canManageCheckoutEnabled) {
     availableTabs.push({ id: "pedidos", label: "Pedidos" });
+  }
+  if (canManagePayments) {
+    availableTabs.push({ id: "pagamentos", label: "Pagamentos" });
   }
   if (canManageStoreEnabled || canManageCheckoutEnabled) {
     availableTabs.push({ id: "flags", label: "Flags" });
@@ -247,6 +270,13 @@ export function SettingsConsole({
             checkoutReadinessByUnit={checkoutReadinessByUnit}
           />
         )}
+
+      {activeTab === "pagamentos" && canManagePayments && (
+        <PaymentsSettingsTab
+          paymentSettings={paymentSettings}
+          paymentCredentials={paymentCredentials}
+        />
+      )}
 
       {activeTab === "flags" &&
         (canManageStoreEnabled || canManageCheckoutEnabled) && (
@@ -1695,6 +1725,220 @@ function OrdersSettingsTab({
           </div>
         </form>
       )}
+    </div>
+  );
+}
+
+function PaymentsSettingsTab({
+  paymentSettings,
+  paymentCredentials,
+}: {
+  paymentSettings: PaymentSettingsBundle;
+  paymentCredentials: ProviderCredentialsStatusDto;
+}) {
+  const [state, action, pending] = useActionState<
+    ActionUiState<{ saved: boolean }>,
+    FormData
+  >(savePaymentSettingsAction, null);
+
+  const providerOptions: Array<{
+    value: PaymentProviderName;
+    label: string;
+    configured: boolean;
+  }> = [
+    {
+      value: "pagbank",
+      label: "PagBank",
+      configured: paymentCredentials.pagbank,
+    },
+    {
+      value: "cielo",
+      label: "Cielo",
+      configured: paymentCredentials.cielo,
+    },
+    ...(!paymentCredentials.isProduction
+      ? [
+          {
+            value: "fake" as const,
+            label: "Fake (ambiente de testes)",
+            configured: paymentCredentials.fake,
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="space-y-6">
+      <section className="space-y-4 rounded-xl border border-brand-200 bg-white p-6 shadow-sm">
+        <div>
+          <h2 className="font-display text-lg font-bold text-ink">
+            Status das credenciais de provedores
+          </h2>
+          <p className="mt-1 text-sm text-ink-muted">
+            As credenciais são lidas exclusivamente das variáveis de ambiente do
+            servidor e nunca são exibidas ou salvas no banco de dados.
+          </p>
+        </div>
+
+        <ul className="divide-y divide-brand-100">
+          {providerOptions.map((prov) => (
+            <li
+              key={prov.value}
+              className="flex flex-wrap items-center justify-between gap-2 py-3 first:pt-0 last:pb-0"
+            >
+              <span className="text-sm font-semibold text-ink">
+                {prov.label}
+              </span>
+              <Badge tone={prov.configured ? "brand" : "warning"}>
+                {prov.configured
+                  ? "Credenciais configuradas"
+                  : "Credenciais pendentes"}
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <form
+        action={action}
+        className="space-y-5 rounded-xl border border-brand-200 bg-white p-6 shadow-sm"
+      >
+        <div>
+          <h2 className="font-display text-lg font-bold text-ink">
+            Pagamentos online
+          </h2>
+          <p className="mt-1 text-sm text-ink-muted">
+            Defina métodos habilitados, provedor por método e validade do QR
+            Code Pix. Habilitar Pix ou cartão exige credenciais configuradas no
+            provedor selecionado.
+          </p>
+        </div>
+
+        {state?.ok === false && (
+          <Toast tone="danger" message={state.error.message} />
+        )}
+        {state?.ok === true && (
+          <Toast
+            tone="brand"
+            message="Configurações de pagamentos salvas com sucesso."
+          />
+        )}
+
+        <input
+          type="hidden"
+          name="pixEnabledVersion"
+          value={paymentSettings.pixEnabled.version}
+        />
+        <input
+          type="hidden"
+          name="cardEnabledVersion"
+          value={paymentSettings.cardEnabled.version}
+        />
+        <input
+          type="hidden"
+          name="pixProviderVersion"
+          value={paymentSettings.pixProvider.version}
+        />
+        <input
+          type="hidden"
+          name="cardProviderVersion"
+          value={paymentSettings.cardProvider.version}
+        />
+        <input
+          type="hidden"
+          name="pixTtlMinutesVersion"
+          value={paymentSettings.pixTtlMinutes.version}
+        />
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-3 rounded-lg border border-brand-100 p-4">
+            <label
+              htmlFor="payments-pix-enabled"
+              className="flex items-center gap-2 text-sm font-semibold text-ink"
+            >
+              <input
+                id="payments-pix-enabled"
+                name="pixEnabled"
+                type="checkbox"
+                defaultChecked={paymentSettings.pixEnabled.value}
+                className="h-4 w-4 rounded border-brand-300 text-brand-700"
+              />
+              Habilitar Pix online (payments.pix.enabled)
+            </label>
+
+            <FormField
+              id="payments-pix-provider"
+              label="Provedor Pix (payments.pix.provider)"
+            >
+              <Select
+                id="payments-pix-provider"
+                name="pixProvider"
+                defaultValue={paymentSettings.pixProvider.value}
+              >
+                {providerOptions.map((prov) => (
+                  <option key={prov.value} value={prov.value}>
+                    {prov.label}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+
+            <FormField
+              id="payments-pix-ttl"
+              label="Validade do Pix em minutos (payments.pixTtlMinutes)"
+            >
+              <Input
+                id="payments-pix-ttl"
+                name="pixTtlMinutes"
+                type="number"
+                min={5}
+                max={1440}
+                defaultValue={paymentSettings.pixTtlMinutes.value}
+                required
+              />
+            </FormField>
+          </div>
+
+          <div className="space-y-3 rounded-lg border border-brand-100 p-4">
+            <label
+              htmlFor="payments-card-enabled"
+              className="flex items-center gap-2 text-sm font-semibold text-ink"
+            >
+              <input
+                id="payments-card-enabled"
+                name="cardEnabled"
+                type="checkbox"
+                defaultChecked={paymentSettings.cardEnabled.value}
+                className="h-4 w-4 rounded border-brand-300 text-brand-700"
+              />
+              Habilitar cartão online (payments.card.enabled)
+            </label>
+
+            <FormField
+              id="payments-card-provider"
+              label="Provedor cartão (payments.card.provider)"
+            >
+              <Select
+                id="payments-card-provider"
+                name="cardProvider"
+                defaultValue={paymentSettings.cardProvider.value}
+              >
+                {providerOptions.map((prov) => (
+                  <option key={prov.value} value={prov.value}>
+                    {prov.label}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <Button type="submit" disabled={pending}>
+            {pending ? "Salvando..." : "Salvar configurações de pagamentos"}
+          </Button>
+        </div>
+      </form>
     </div>
   );
 }

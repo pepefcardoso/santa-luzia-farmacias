@@ -10,6 +10,14 @@ const fixtureA = resolve(rootDir, "modules/_lint_a");
 const fixtureB = resolve(rootDir, "modules/_lint_b");
 const fixtureInt = resolve(rootDir, "modules/integrations/_lint_trier");
 const fixturePayProv = resolve(rootDir, "modules/payments/providers/_lint_gw");
+const fixturePagBank = resolve(
+  rootDir,
+  "modules/payments/providers/_lint_pagbank",
+);
+const fixtureCielo = resolve(
+  rootDir,
+  "modules/payments/providers/_lint_cielo",
+);
 
 let eslint: ESLint;
 
@@ -28,6 +36,8 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
     mkdirSync(fixtureB, { recursive: true });
     mkdirSync(fixtureInt, { recursive: true });
     mkdirSync(fixturePayProv, { recursive: true });
+    mkdirSync(fixturePagBank, { recursive: true });
+    mkdirSync(fixtureCielo, { recursive: true });
 
     writeFileSync(resolve(fixtureA, "schema.ts"), "export const aTable = {};\n");
     writeFileSync(resolve(fixtureA, "commands.ts"), "export const runA = () => 1;\n");
@@ -35,6 +45,8 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
     writeFileSync(resolve(fixtureB, "commands.ts"), "export const runB = () => 2;\n");
     writeFileSync(resolve(fixtureInt, "dto.ts"), "export type TrierDto = { id: string };\n");
     writeFileSync(resolve(fixturePayProv, "dto.ts"), "export type GatewayDto = { id: string };\n");
+    writeFileSync(resolve(fixturePagBank, "dto.ts"), "export type PagBankOrderDto = { id: string };\n");
+    writeFileSync(resolve(fixtureCielo, "dto.ts"), "export type CieloChargeDto = { id: string };\n");
   }, 15_000);
 
   afterAll(() => {
@@ -42,6 +54,8 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
     rmSync(fixtureB, { recursive: true, force: true });
     rmSync(fixtureInt, { recursive: true, force: true });
     rmSync(fixturePayProv, { recursive: true, force: true });
+    rmSync(fixturePagBank, { recursive: true, force: true });
+    rmSync(fixtureCielo, { recursive: true, force: true });
   });
 
   it("forbids process.env outside lib/env.ts", async () => {
@@ -312,6 +326,58 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
     );
     expect(
       insideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(false);
+  });
+
+  it("F3b-01 AC-9: forbids importing PagBank/Cielo provider DTOs outside modules/payments/providers/** (including modules/payments/commands.ts), while allowing providers/registry and providers/index", async () => {
+    const pagbankInPaymentsCmd = await lintSnippet(
+      'import type { PagBankOrderDto } from "@/modules/payments/providers/_lint_pagbank/dto";\nexport type X = PagBankOrderDto;\n',
+      "modules/payments/commands.ts",
+    );
+    expect(
+      pagbankInPaymentsCmd.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const cieloRelativeInPaymentsCmd = await lintSnippet(
+      'import type { CieloChargeDto } from "./providers/_lint_cielo/dto";\nexport type Y = CieloChargeDto;\n',
+      "modules/payments/commands.ts",
+    );
+    expect(
+      cieloRelativeInPaymentsCmd.some(
+        (m) => m.ruleId === "no-restricted-imports",
+      ),
+    ).toBe(true);
+
+    const pagbankInOtherModule = await lintSnippet(
+      'import type { PagBankOrderDto } from "@/modules/payments/providers/_lint_pagbank/dto";\nexport type Z = PagBankOrderDto;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(
+      pagbankInOtherModule.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const registryInPaymentsCmd = await lintSnippet(
+      'import { resolveProviderForMethod } from "./providers/registry";\nexport const fn = resolveProviderForMethod;\n',
+      "modules/payments/commands.ts",
+    );
+    expect(
+      registryInPaymentsCmd.some(
+        (m) =>
+          m.ruleId === "no-restricted-imports" ||
+          m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(false);
+
+    const indexInPaymentsCmd = await lintSnippet(
+      'import { resolveProviderForMethod } from "@/modules/payments/providers/index";\nexport const fn = resolveProviderForMethod;\n',
+      "modules/payments/commands.ts",
+    );
+    expect(
+      indexInPaymentsCmd.some(
+        (m) =>
+          m.ruleId === "no-restricted-imports" ||
+          m.ruleId === "boundaries/dependencies",
+      ),
     ).toBe(false);
   });
 });

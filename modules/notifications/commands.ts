@@ -232,6 +232,7 @@ export async function enqueueOrderEmail(
     template: OrderEmailTemplateName;
     orderId: string;
     revision?: number;
+    dedupeKey?: string;
   },
   queue: JobQueue = defaultJobQueue,
 ): Promise<{ id: string | null; deduped: boolean }> {
@@ -246,7 +247,8 @@ export async function enqueueOrderEmail(
       revision,
     },
     {
-      dedupeKey: `email:${input.template}:${input.orderId}:${revision}`,
+      dedupeKey:
+        input.dedupeKey ?? `email:${input.template}:${input.orderId}:${revision}`,
       maxAttempts: 6,
     },
   );
@@ -408,7 +410,8 @@ export function registerOrderEmailJobHandler(
       if (
         payload.template === "order.staff_new" ||
         payload.template === "order.sla_breach" ||
-        payload.template === "order.pickup_hold_paid_alert"
+        payload.template === "order.pickup_hold_paid_alert" ||
+        payload.template === "order.payment_divergence_alert"
       ) {
         const recipients = await deps.getUnitNotifyEmails(ctx.unitId);
         if (recipients.length === 0) {
