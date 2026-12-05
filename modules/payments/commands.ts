@@ -282,13 +282,40 @@ export async function createPixPayment(
     rawPixExpiresAt,
     orderCtx.expiresAt,
   );
-  const createdAtProvider = await provider.createPix({
-    orderId: orderCtx.id,
-    orderNumber: orderCtx.number,
-    amountCents: orderCtx.totalCents,
-    idempotencyKey,
-    expiresAt: pixExpiresAt,
-  });
+  let createdAtProvider;
+  try {
+    createdAtProvider = await provider.createPix({
+      orderId: orderCtx.id,
+      orderNumber: orderCtx.number,
+      amountCents: orderCtx.totalCents,
+      idempotencyKey,
+      expiresAt: pixExpiresAt,
+    });
+  } catch (error) {
+    const providerCode =
+      error && typeof error === "object" && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "unknown";
+    const userMessage =
+      error &&
+      typeof error === "object" &&
+      "userMessage" in error &&
+      typeof (error as { userMessage?: unknown }).userMessage === "string"
+        ? (error as { userMessage: string }).userMessage
+        : "Não foi possível gerar o Pix no momento. Tente novamente em instantes.";
+    logger.warn(
+      {
+        provider: provider.name,
+        orderId: orderCtx.id,
+        providerErrorCode: providerCode,
+      },
+      "Provider createPix failed",
+    );
+    return err({
+      code: "ProviderError",
+      message: userMessage,
+    });
+  }
 
   try {
     const inserted = await db.transaction(async (tx) => {
