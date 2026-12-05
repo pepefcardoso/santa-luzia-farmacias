@@ -158,6 +158,10 @@ export function computeAllowedStaffOrderActions(
     can("order.reopen_expired");
 
   const canRecordTrier = can("order.record_trier");
+  const canResendPaymentLink =
+    order.status === "AWAITING_PAYMENT" &&
+    order.paymentMode === "online" &&
+    can("order.resend_payment_link");
 
   return {
     canConfirm,
@@ -172,5 +176,6 @@ export function computeAllowedStaffOrderActions(
     canCancelRequiresManager,
     canReopen,
     canRecordTrier,
+    canResendPaymentLink,
   };
 }

@@ -238,6 +238,47 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
       };
     }
 
+    case "order.payment_link": {
+      const d = data as EmailTemplateDataMap["order.payment_link"];
+      const deadlineClause = d.paymentLinkDeadline
+        ? ` até ${d.paymentLinkDeadline}`
+        : "";
+      return {
+        subject: `Pedido ${d.orderNumber} confirmado — link para pagamento`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} aguardando pagamento`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Seu pedido ${d.orderNumber} (${d.totalBrl}) foi confirmado pela unidade ${d.unitName}.`,
+            `Para garantir a reserva dos itens, conclua o pagamento via Pix pelo link abaixo${deadlineClause}.`,
+          ],
+          ctaLabel: "Pagar pedido com Pix",
+          ctaUrl: actionUrl,
+          footnote:
+            "Por segurança, este link é pessoal e não deve ser compartilhado.",
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.paid": {
+      const d = data as EmailTemplateDataMap["order.paid"];
+      return {
+        subject: `Pagamento confirmado — Pedido ${d.orderNumber}`,
+        ...renderLayout({
+          title: `Pagamento confirmado — Pedido ${d.orderNumber}`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Recebemos a confirmação do pagamento do seu pedido ${d.orderNumber} (${d.totalBrl}) na unidade ${d.unitName}.`,
+            "Nossa equipe iniciará a separação dos itens e avisará por e-mail assim que o pedido estiver pronto para retirada.",
+          ],
+          ctaLabel: "Acompanhar pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
     case "order.adjusted": {
       const d = data as EmailTemplateDataMap["order.adjusted"];
       const reasonText = d.reasonLabel

@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { systemClock, type Clock } from "@/lib/time";
 import {
@@ -32,6 +32,8 @@ const fakeWebhookWireSchema = z.object({
   amount_cents: z.number().int().nonnegative(),
   currency: z.string().trim().min(3).max(8).default("BRL"),
   occurred_at: z.iso.datetime(),
+  // Optional E2E-only flag (only honored after HMAC verification on fake provider; never persisted)
+  simulate_provider_state: z.boolean().optional(),
   // Optional noisy/untrusted fields that MUST be dropped on parseWebhook (AC-10)
   extra_ignored: z.unknown().optional(),
 });
@@ -122,7 +124,7 @@ export class FakePaymentProvider implements PaymentProvider {
     }
 
     this.seq += 1;
-    const providerRef = `fake_pix_${String(this.seq).padStart(6, "0")}`;
+    const providerRef = `fake_pix_${randomBytes(6).toString("hex")}_${String(this.seq).padStart(6, "0")}`;
     const pixEmv = `00020126580014BR.GOV.BCB.PIX0136${providerRef}5204000053039865406${(
       input.amountCents / 100
     ).toFixed(2)}5802BR5918SANTA LUZIA FARMAC6007TUBARAO62070503***6304FAKE`;
@@ -230,6 +232,38 @@ export class FakePaymentProvider implements PaymentProvider {
   parseWebhook(rawBody: string): PaymentEventMinimalPayload {
     const json: unknown = JSON.parse(rawBody);
     const parsed = fakeWebhookWireSchema.parse(json);
+
+    // Cross-process E2E simulator: when explicitly opted in on a signed fake webhook,
+    // update the fake provider's in-memory state so `getPayment()` reflects the simulated outcome.
+    if (parsed.simulate_provider_state) {
+      const existing = this.paymentsByRef.get(parsed.payment_ref);
+      if (existing) {
+        existing.status = parsed.event_status;
+        existing.amountCents = parsed.amount_cents;
+        existing.paidAt =
+          parsed.event_status === "PAID"
+            ? new Date(parsed.occurred_at)
+            : existing.paidAt;
+      } else {
+        this.paymentsByRef.set(parsed.payment_ref, {
+          providerRef: parsed.payment_ref,
+          orderId: "e2e-simulated",
+          idempotencyKey: `e2e:${parsed.payment_ref}`,
+          status: parsed.event_status,
+          amountCents: parsed.amount_cents,
+          currency: parsed.currency,
+          pixEmv: "",
+          pixExpiresAt: new Date(parsed.occurred_at),
+          paidAt:
+            parsed.event_status === "PAID"
+              ? new Date(parsed.occurred_at)
+              : null,
+          failureCode: null,
+          refundedCents: 0,
+        });
+      }
+    }
+
     // Return ONLY the minimal domain fields (AC-10)
     return {
       eventId: parsed.id,

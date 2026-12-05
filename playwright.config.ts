@@ -32,5 +32,10 @@ export default defineConfig({
     url: "http://127.0.0.1:3000",
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
+    env: {
+      ...process.env,
+      NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3000",
+      FAKE_PAYMENT_ALLOW_LOCAL_E2E: "true",
+    },
   },
 });

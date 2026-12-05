@@ -44,6 +44,7 @@ import {
   getCartAvailabilityMap,
   hasActiveReservation,
 } from "@/modules/inventory/queries";
+import { isOnlinePixAvailable } from "@/modules/payments/queries";
 import {
   getSetting,
   getUnitHours,
@@ -81,6 +82,7 @@ import {
   type OrderStatus,
   type OrderSummaryDto,
   type OrderViewer,
+  type PayPageOrderDto,
   type PublicOrderDto,
   type QuoteCartInput,
   type StaffOrderDetailDto,
@@ -916,6 +918,7 @@ export async function getCheckoutPageData(deps?: {
 
   const [
     storeEnabled,
+    onlinePixEnabled,
     termsVersion,
     privacyVersion,
     cpfRetentionDays,
@@ -923,6 +926,7 @@ export async function getCheckoutPageData(deps?: {
     customer,
   ] = await Promise.all([
     getSetting("store.enabled", { fresh: true, db }),
+    isOnlinePixAvailable({ db, clock: deps?.clock }),
     getSetting("legal.termsVersion", { fresh: true, db }),
     getSetting("legal.privacyVersion", { fresh: true, db }),
     getSetting("privacy.cpfRetentionDays", { fresh: true, db }),
@@ -1002,6 +1006,7 @@ export async function getCheckoutPageData(deps?: {
 
   return {
     storeEnabled,
+    onlinePixEnabled,
     units,
     prefill,
     legalVersions: {
@@ -1642,6 +1647,131 @@ export async function getOrderPaymentContext(
   return {
     ...row,
     hasActiveReservation: activeReservation,
+  };
+}
+
+/**
+ * Loads the sanitized order summary for `/pagar/[publicId]` (F3b-02 AC-2, AC-3, AC-5).
+ * Strictly requires `pay` scope on the matching `publicId` AND `AWAITING_PAYMENT` with `expires_at > now`.
+ */
+export async function getPayPageOrderByViewer(
+  publicId: string,
+  viewer: OrderViewer,
+  deps?: { db?: DbExecutor; clock?: Clock },
+): Promise<Result<PayPageOrderDto, OrderError>> {
+  if (
+    !PUBLIC_ORDER_ID_REGEX.test(publicId) ||
+    viewer.publicId !== publicId ||
+    !viewer.scopes.includes("pay")
+  ) {
+    return err({ code: "NotFound", message: "Link indisponível." });
+  }
+
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  const [row] = await db
+    .select({
+      id: order.id,
+      publicId: order.publicId,
+      number: order.number,
+      unitId: order.unitId,
+      status: order.status,
+      totalCents: order.totalCents,
+      expiresAt: order.expiresAt,
+    })
+    .from(order)
+    .where(and(eq(order.id, viewer.orderId), eq(order.publicId, publicId)))
+    .limit(1);
+
+  if (
+    !row ||
+    row.status !== "AWAITING_PAYMENT" ||
+    !row.expiresAt ||
+    row.expiresAt <= now
+  ) {
+    return err({ code: "NotFound", message: "Link indisponível." });
+  }
+
+  const [items, unitProfile] = await Promise.all([
+    db
+      .select({
+        id: orderItem.id,
+        nameSnapshot: orderItem.nameSnapshot,
+        quantity: orderItem.quantity,
+        lineTotalCents: orderItem.lineTotalCents,
+      })
+      .from(orderItem)
+      .where(eq(orderItem.orderId, row.id))
+      .orderBy(asc(orderItem.productId)),
+    getUnitProfile(row.unitId, { db }),
+  ]);
+
+  return ok({
+    orderId: row.id,
+    publicId: row.publicId,
+    number: row.number,
+    status: row.status,
+    totalCents: row.totalCents,
+    expiresAt: row.expiresAt.toISOString(),
+    items: items
+      .filter((i) => i.quantity > 0)
+      .map((i) => ({
+        id: i.id,
+        nameSnapshot: i.nameSnapshot,
+        quantity: i.quantity,
+        lineTotalCents: i.lineTotalCents,
+      })),
+    unit: {
+      name: unitProfile?.name ?? "Santa Luzia Farmácias",
+      phone: unitProfile?.phone ?? "",
+      whatsapp: unitProfile?.whatsapp ?? "",
+    },
+  });
+}
+
+/**
+ * Resolves the payment viewer context for `/pagar/[publicId]` Server Actions (F3b-02).
+ * Follows the `resolveCheckoutActor` / `getOrderViewer` pattern so `app/` actions
+ * never read session or `sl_oa` cookies directly.
+ */
+export async function resolvePaymentViewerContext(
+  publicId: string,
+  deps?: {
+    db?: DbExecutor;
+    clock?: Clock;
+    rawCookie?: string | null;
+    cookieSecret?: string;
+    customerId?: string | null;
+  },
+): Promise<{
+  viewer: OrderViewer;
+  actor: CustomerActor | AnonActor;
+  allowAccessLink: boolean;
+  rateLimitSubject: string;
+} | null> {
+  const viewer = await getOrderViewer(publicId, deps);
+  if (!viewer) {
+    return null;
+  }
+
+  if (viewer.via === "customer") {
+    const customer = await getCustomerActor({ db: deps?.db });
+    if (customer) {
+      return {
+        viewer,
+        actor: customer,
+        allowAccessLink: false,
+        rateLimitSubject: `cust:${customer.id}`,
+      };
+    }
+  }
+
+  return {
+    viewer,
+    actor: ANON_ACTOR,
+    allowAccessLink: true,
+    rateLimitSubject: `oa:${viewer.orderId}`,
   };
 }
 

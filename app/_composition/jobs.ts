@@ -123,6 +123,7 @@ export function wireOrderEmailHandler(
         contactEmail: ctx.contactEmail,
         totalCents: ctx.totalCents,
         pickupHoldHours: ctx.pickupHoldHours,
+        expiresAt: ctx.expiresAt,
         reasonLabel: ctx.reasonCode
           ? ORDER_REASON_LABELS_PT[ctx.reasonCode]
           : null,
@@ -132,6 +133,28 @@ export function wireOrderEmailHandler(
       const res = await mintAccessToken(getExec(), orderId, {
         scopes: ["view"],
         ttlMs: VIEW_TOKEN_TTL_MS,
+        label,
+        clock: deps?.clock,
+      });
+      return { rawToken: res.rawToken };
+    },
+    mintPayToken: async (orderId, label) => {
+      const exec = getExec();
+      const ctx = await loadOrderEmailContext(orderId, { db: exec });
+      const ttlMinutes = await getSetting("orders.paymentLinkTtlMinutes", {
+        unitId: ctx?.unitId,
+        fresh: true,
+        db: exec,
+      });
+      const defaultTtlMs = ttlMinutes * 60 * 1_000;
+      const nowMs = (deps?.clock ? deps.clock.now() : new Date()).getTime();
+      const remainingMs = ctx?.expiresAt
+        ? Math.max(60_000, new Date(ctx.expiresAt).getTime() - nowMs)
+        : defaultTtlMs;
+      const ttlMs = Math.min(defaultTtlMs, remainingMs);
+      const res = await mintAccessToken(exec, orderId, {
+        scopes: ["pay", "view"],
+        ttlMs,
         label,
         clock: deps?.clock,
       });

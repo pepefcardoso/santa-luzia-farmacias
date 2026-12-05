@@ -23,6 +23,15 @@ function applyAccessHeaders(response: NextResponse): NextResponse {
   return response;
 }
 
+function redirectRelative(path: string): NextResponse {
+  return applyAccessHeaders(
+    new NextResponse(null, {
+      status: 303,
+      headers: { Location: path },
+    }),
+  );
+}
+
 /**
  * Redeems a single-use-style order access token, sets the signed `sl_oa` cookie,
  * and redirects to `/pedido/[publicId]` or `/pagar/[publicId]` without the token in the URL
@@ -50,17 +59,17 @@ export async function GET(
     );
   }
 
-  const unavailableUrl = new URL("/pedido/indisponivel", request.url);
+  const unavailablePath = "/pedido/indisponivel";
   const redeemed = await redeemAccessToken(token);
   if (isErr(redeemed)) {
-    return applyAccessHeaders(NextResponse.redirect(unavailableUrl, 303));
+    return redirectRelative(unavailablePath);
   }
 
   let secret: string;
   try {
     secret = getOrderAccessCookieSecret();
   } catch {
-    return applyAccessHeaders(NextResponse.redirect(unavailableUrl, 303));
+    return redirectRelative(unavailablePath);
   }
 
   const { publicId, scopes, status, orderExpiresAt } = redeemed.value;
@@ -87,17 +96,16 @@ export async function GET(
   );
 
   const destinationPath = canPay ? `/pagar/${publicId}` : `/pedido/${publicId}`;
-  const destinationUrl = new URL(destinationPath, request.url);
 
-  const response = applyAccessHeaders(
-    NextResponse.redirect(destinationUrl, 303),
-  );
+  const response = redirectRelative(destinationPath);
   response.cookies.set({
     name: ORDER_ACCESS_COOKIE_NAME,
     value: signedCookie,
     httpOnly: true,
     sameSite: "lax",
-    secure: getEnv().NODE_ENV === "production",
+    secure:
+      getEnv().NODE_ENV === "production" &&
+      getEnv().NEXT_PUBLIC_APP_URL.startsWith("https://"),
     path: "/",
     maxAge: VIEW_COOKIE_TTL_S,
   });

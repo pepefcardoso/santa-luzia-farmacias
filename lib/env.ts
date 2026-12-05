@@ -39,6 +39,7 @@ export const serverEnvSchema = z.object({
     .enum(["true", "false"])
     .default("true")
     .transform((v) => v === "true"),
+  FAKE_PAYMENT_ALLOW_LOCAL_E2E: z.enum(["true", "false"]).optional(),
 });
 
 export const envSchema = publicEnvSchema.extend(serverEnvSchema.shape);

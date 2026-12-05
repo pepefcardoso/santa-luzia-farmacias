@@ -41,6 +41,40 @@ export function isProductionRuntime(
   return getEnv().NODE_ENV === "production";
 }
 
+/**
+ * Returns true when the `fake` payment provider is permitted (F3b-01, F3b-02 AC-7).
+ * Strictly forbidden in production (`NODE_ENV === "production"`), with a single narrow
+ * loopback-only escape hatch for local Playwright E2E running `next start` against `127.0.0.1`/`localhost`.
+ */
+export function isFakeProviderAllowed(
+  source?: Record<string, string | undefined>,
+): boolean {
+  if (!isProductionRuntime(source)) {
+    return true;
+  }
+  const allowLocalE2e = source
+    ? source.FAKE_PAYMENT_ALLOW_LOCAL_E2E === "true"
+    : getEnv().FAKE_PAYMENT_ALLOW_LOCAL_E2E === "true";
+  if (!allowLocalE2e) {
+    return false;
+  }
+  const appUrl = source
+    ? source.NEXT_PUBLIC_APP_URL
+    : getEnv().NEXT_PUBLIC_APP_URL;
+  if (!appUrl) {
+    return false;
+  }
+  try {
+    const parsed = new URL(appUrl);
+    return (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function parsePagBankEnv(
   source?: Record<string, string | undefined>,
 ): PagBankEnv {
@@ -56,7 +90,7 @@ export function parseCieloEnv(
 export function parseFakePaymentEnv(
   source?: Record<string, string | undefined>,
 ): FakePaymentEnv {
-  if (isProductionRuntime(source)) {
+  if (!isFakeProviderAllowed(source)) {
     throw new Error("Fake payment provider is forbidden in production.");
   }
   return parseRequiredEnv(fakePaymentEnvSchema, source);
@@ -70,7 +104,7 @@ export function hasProviderCredentials(
   source?: Record<string, string | undefined>,
 ): boolean {
   if (provider === "fake") {
-    return !isProductionRuntime(source);
+    return isFakeProviderAllowed(source);
   }
   try {
     if (provider === "pagbank") {

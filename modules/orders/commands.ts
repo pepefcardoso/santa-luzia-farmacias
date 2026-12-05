@@ -33,6 +33,7 @@ import {
   enqueueOrderEmail,
   enqueueOrderPush,
 } from "@/modules/notifications/commands";
+import { isOnlinePixAvailable } from "@/modules/payments/queries";
 import { recordConsent } from "@/modules/privacy/commands";
 import { getSetting } from "@/modules/settings/queries";
 import {
@@ -132,6 +133,8 @@ export interface OrderCommandDeps {
   expectedRevision?: number;
   /** Optional 32-byte encryption key override (tests only; production lazily reads FIELD_ENCRYPTION_KEY). */
   encryptionKey?: Buffer;
+  /** Optional env override (used in tests for payment provider availability checks). */
+  env?: Record<string, string | undefined>;
 }
 
 /**
@@ -450,16 +453,24 @@ export async function createOrder(
       message: "Entrega ainda não está disponível nesta fase.",
     });
   }
-  if (input.paymentMode === "online") {
-    return err({
-      code: "PaymentMethodUnavailable",
-      message: "Pagamento online ainda não está disponível nesta fase.",
-    });
-  }
-
   const db = deps?.db ?? getDb();
   const clock = deps?.clock ?? systemClock;
   const now = clock.now();
+
+  if (input.paymentMode === "online") {
+    const pixAvailable = await isOnlinePixAvailable({
+      db,
+      clock,
+      env: deps?.env,
+    });
+    if (!pixAvailable) {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "Pagamento online via Pix não está disponível no momento.",
+      });
+    }
+  }
+
   const requestHash = computeOrderRequestHash(input);
 
   return db.transaction(async (tx) => {
@@ -1863,6 +1874,14 @@ export async function markPaid(
       },
     });
 
+    for (const template of emailsForTransition(current.status, "PAID")) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: current.id, revision: current.revision },
+        deps?.jobQueue,
+      );
+    }
+
     const items = await loadOrderItems(tx, current.id);
     return ok(mapOrder(transitioned.value, items));
   });
@@ -2014,9 +2033,24 @@ export async function buildWhatsAppShareLink(
       });
     }
 
+    const now = clock.now();
+    if (scope === "pay") {
+      if (
+        current.status !== "AWAITING_PAYMENT" ||
+        !current.expiresAt ||
+        current.expiresAt <= now
+      ) {
+        return err({
+          code: "InvalidTransition",
+          message:
+            "O link de pagamento só pode ser enviado enquanto o pedido aguarda pagamento dentro do prazo.",
+        });
+      }
+    }
+
     const scopes: OrderAccessScope[] =
       scope === "pay" ? ["view", "pay"] : ["view"];
-    const ttlMs =
+    const defaultPayTtlMs =
       scope === "pay"
         ? (await getSetting("orders.paymentLinkTtlMinutes", {
             unitId: current.unitId,
@@ -2026,6 +2060,13 @@ export async function buildWhatsAppShareLink(
           60 *
           1_000
         : VIEW_TOKEN_TTL_MS;
+    const ttlMs =
+      scope === "pay" && current.expiresAt
+        ? Math.min(
+            defaultPayTtlMs,
+            Math.max(60_000, current.expiresAt.getTime() - now.getTime()),
+          )
+        : defaultPayTtlMs;
 
     const minted = await mintAccessToken(tx, current.id, {
       scopes,
@@ -2037,7 +2078,10 @@ export async function buildWhatsAppShareLink(
     const accessUrl = buildAppUrl(`/acesso/${minted.rawToken}`, {
       baseUrl: deps?.baseUrl,
     });
-    const text = `Olá! Acompanhe seu pedido ${current.number} da Santa Luzia Farmácias: ${accessUrl}`;
+    const text =
+      scope === "pay"
+        ? `Olá! Seu pedido ${current.number} da Santa Luzia Farmácias foi confirmado. Acesse o link para pagar com Pix: ${accessUrl}`
+        : `Olá! Acompanhe seu pedido ${current.number} da Santa Luzia Farmácias: ${accessUrl}`;
     const waUrl = `https://wa.me/${phoneRes.value}?text=${encodeURIComponent(text)}`;
 
     const meta = getOrderActorMeta(actor);
@@ -2061,8 +2105,92 @@ export async function buildWhatsAppShareLink(
   });
 }
 
+/**
+ * Re-enqueues the `order.payment_link` e-mail for an `AWAITING_PAYMENT` order (F3b-02 AC-9).
+ * - Requires `order.resend_payment_link` on the order's unit (cross-unit returns `NotFound`).
+ * - Rate limited to 1/min per order.
+ * - The send-time e-mail handler mints a fresh `pay`+`view` token and revokes prior unused
+ *   `email:order.payment_link` tokens (ADR-010).
+ */
+export async function resendPaymentLinkEmail(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<{ queued: true }, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.resend_payment_link",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    if (
+      current.status !== "AWAITING_PAYMENT" ||
+      !current.expiresAt ||
+      current.expiresAt <= now
+    ) {
+      return err({
+        code: "InvalidTransition",
+        message:
+          "O link de pagamento só pode ser reenviado enquanto o pedido aguarda pagamento dentro do prazo.",
+      });
+    }
+
+    const rl = await consume(
+      `order:resend_payment_link:${current.id}`,
+      { limit: 1, windowSeconds: 60 },
+      { db: tx, clock },
+    );
+    if (!rl.allowed) {
+      return err({
+        code: "RateLimited",
+        message:
+          "Aguarde 1 minuto antes de reenviar o link de pagamento para este pedido.",
+      });
+    }
+
+    const resendBucket = Math.floor(now.getTime() / 1_000);
+    await enqueueOrderEmail(
+      tx,
+      {
+        template: "order.payment_link",
+        orderId: current.id,
+        revision: current.revision,
+        dedupeKey: `email:order.payment_link:${current.id}:resend:${resendBucket}`,
+      },
+      deps?.jobQueue,
+    );
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "payment_link.resent",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        channel: "email",
+        orderId: current.id,
+      },
+    });
+
+    return ok({ queued: true as const });
+  });
+}
+
 export interface PlaceOrderDeps extends OrderCommandDeps {
   actor?: OrderActor;
+  env?: Record<string, string | undefined>;
   /**
    * Optional client IP for enforcing the 5/10 min IP rate limit when `placeOrder`
    * is called directly (e.g. integration tests). When invoked via `withPublicAction`,
@@ -2175,10 +2303,17 @@ export async function placeOrder(
     });
   }
   if (input.paymentMode === "online") {
-    return err({
-      code: "PaymentMethodUnavailable",
-      message: "O pagamento online ainda não está disponível.",
+    const pixAvailable = await isOnlinePixAvailable({
+      db,
+      clock,
+      env: deps?.env,
     });
+    if (!pixAvailable) {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "O pagamento online via Pix não está disponível no momento.",
+      });
+    }
   }
 
   // 4. Server-side requote (AC-1, AC-3, AC-6)

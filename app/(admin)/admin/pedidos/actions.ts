@@ -5,6 +5,7 @@ import { z } from "zod";
 import { isErr, isOk, ok } from "@/lib/result";
 import { withStaffAction } from "@/modules/identity/commands";
 import {
+  buildWhatsAppShareLink,
   cancelOrder,
   completeOrder,
   confirmOrder,
@@ -14,6 +15,7 @@ import {
   recordStorePayment,
   rejectOrder,
   reopenOrder,
+  resendPaymentLinkEmail,
   revealOrderCpf,
   revertOrderFiscalStatus,
   reviseOrder,
@@ -504,6 +506,48 @@ export const revealOrderCpfAction = withStaffAction(
   revealOrderCpfFormSchema,
   async ({ actor, input }) => {
     return revealOrderCpf(actor, { orderId: input.orderId });
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Online Payment Link Resend & WhatsApp Share Actions (F3b-02)
+// ---------------------------------------------------------------------------
+
+const paymentLinkActionSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  orderNumber: ORDER_NUMBER_SCHEMA,
+  unitId: z.uuid("Unidade inválida."),
+});
+
+export const resendPaymentLinkEmailAction = withStaffAction(
+  "order.resend_payment_link",
+  paymentLinkActionSchema,
+  async ({ actor, input }) => {
+    const res = await resendPaymentLinkEmail(actor, input.orderId);
+    if (isOk(res)) {
+      revalidateOrderPaths(input.orderNumber);
+    }
+    return res;
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+export const buildWhatsAppPaymentLinkAction = withStaffAction(
+  "order.resend_payment_link",
+  paymentLinkActionSchema,
+  async ({ actor, input }) => {
+    return buildWhatsAppShareLink(actor, input.orderId, "pay");
   },
   {
     entityType: "order",

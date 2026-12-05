@@ -82,6 +82,9 @@ export function CheckoutPageClient({
   const [invoiceCpf, setInvoiceCpf] = useState("");
   const [acceptInvoiceCpfConsent, setAcceptInvoiceCpfConsent] = useState(false);
   const [note, setNote] = useState("");
+  const [paymentMode, setPaymentMode] = useState<"pay_at_store" | "online">(
+    "pay_at_store",
+  );
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [website, setWebsite] = useState(""); // Honeypot
 
@@ -199,7 +202,7 @@ export function CheckoutPageClient({
     const res = await placeOrderAction({
       unitSlug: cart.unitSlug,
       fulfillmentType: "pickup",
-      paymentMode: "pay_at_store",
+      paymentMode: initialData.onlinePixEnabled ? paymentMode : "pay_at_store",
       contact: {
         name: name.trim(),
         email: email.trim(),
@@ -535,25 +538,62 @@ export function CheckoutPageClient({
               3. Forma de pagamento
             </h2>
 
-            <label className="flex cursor-pointer items-start gap-3 rounded-lg border-2 border-brand-700 bg-brand-50/50 p-3">
-              <input
-                type="radio"
-                name="paymentMode"
-                value="pay_at_store"
-                checked
-                readOnly
-                className="mt-0.5 h-4 w-4 accent-brand-700"
-              />
-              <span className="space-y-0.5 text-sm">
-                <span className="block font-semibold text-ink">
-                  Pagar na loja
+            <fieldset className="space-y-2.5">
+              <legend className="sr-only">Escolha a forma de pagamento</legend>
+              <label
+                className={`flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border-2 p-3 ${
+                  paymentMode === "pay_at_store"
+                    ? "border-brand-700 bg-brand-50/50"
+                    : "border-brand-200 bg-white"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="paymentMode"
+                  value="pay_at_store"
+                  checked={paymentMode === "pay_at_store"}
+                  onChange={() => setPaymentMode("pay_at_store")}
+                  className="mt-0.5 h-4 w-4 accent-brand-700"
+                />
+                <span className="space-y-0.5 text-sm">
+                  <span className="block font-semibold text-ink">
+                    Pagar na loja
+                  </span>
+                  <span className="block text-xs text-ink-muted">
+                    Você paga no balcão ao retirar o pedido (dinheiro, Pix ou
+                    cartão).
+                  </span>
                 </span>
-                <span className="block text-xs text-ink-muted">
-                  Você paga no balcão ao retirar o pedido (dinheiro, Pix ou
-                  cartão).
-                </span>
-              </span>
-            </label>
+              </label>
+
+              {initialData.onlinePixEnabled && (
+                <label
+                  className={`flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border-2 p-3 ${
+                    paymentMode === "online"
+                      ? "border-brand-700 bg-brand-50/50"
+                      : "border-brand-200 bg-white"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="paymentMode"
+                    value="online"
+                    checked={paymentMode === "online"}
+                    onChange={() => setPaymentMode("online")}
+                    className="mt-0.5 h-4 w-4 accent-brand-700"
+                  />
+                  <span className="space-y-0.5 text-sm">
+                    <span className="block font-semibold text-ink">
+                      Pagar online (Pix)
+                    </span>
+                    <span className="block text-xs text-ink-muted">
+                      Após a loja confirmar os itens em estoque, você receberá
+                      um link seguro para pagar com Pix.
+                    </span>
+                  </span>
+                </label>
+              )}
+            </fieldset>
           </section>
 
           {/* Step 4: Note */}
