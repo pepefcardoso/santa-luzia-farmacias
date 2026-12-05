@@ -915,3 +915,22 @@ export {
   type CartState,
   type CartUnitSlug,
 } from "./cart";
+
+export {
+  adminCustomerSearchSchema,
+  ANONYMIZED_CONTACT_EMAIL,
+  ANONYMIZED_CONTACT_NAME,
+  buildContactDedupeKey,
+  isAnonymizedContactEmail,
+  MAX_ADMIN_CUSTOMERS_LIMIT,
+  normalizeContactEmail,
+  normalizeContactPhone,
+  OPEN_ORDER_STATUSES_FOR_ERASURE,
+  type AdminCustomerDetailDto,
+  type AdminCustomerListDto,
+  type AdminCustomerOrderSummaryDto,
+  type AdminCustomerSearchInput,
+  type AdminCustomerSummaryDto,
+  type OrderPrivacyExportDto,
+  type OrderPrivacyExportItemDto,
+} from "./customer-contacts";

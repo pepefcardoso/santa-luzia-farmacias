@@ -33,6 +33,8 @@ import {
 } from "@/modules/orders/commands";
 import { ORDER_REASON_LABELS_PT } from "@/modules/orders/dto";
 import { loadOrderEmailContext } from "@/modules/orders/queries";
+import { mintPrivacyVerifyToken } from "@/modules/privacy/commands";
+import { loadPrivacyEmailContext } from "@/modules/privacy/queries";
 import {
   getPublicStoreLegalInfo,
   getSetting,
@@ -136,6 +138,10 @@ export function wireOrderEmailHandler(
         fresh: true,
         db: getExec(),
       }),
+    loadPrivacyEmailContext: async (privacyRequestId) =>
+      loadPrivacyEmailContext(privacyRequestId, { db: getExec() }),
+    mintPrivacyVerifyToken: async (privacyRequestId) =>
+      mintPrivacyVerifyToken(privacyRequestId, { db: getExec() }),
     sendEmailDeps: deps?.sendEmailDeps,
   });
 }

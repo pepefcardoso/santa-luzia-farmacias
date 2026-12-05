@@ -32,6 +32,20 @@ const ALL_ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     implemented: true,
   },
   {
+    id: "customers",
+    label: "Clientes",
+    href: "/admin/clientes",
+    requiredAction: "customer.list_view",
+    implemented: true,
+  },
+  {
+    id: "privacy",
+    label: "Privacidade",
+    href: "/admin/privacidade",
+    requiredAction: "privacy.request_process",
+    implemented: true,
+  },
+  {
     id: "settings",
     label: "Configurações",
     href: "/admin/configuracoes",

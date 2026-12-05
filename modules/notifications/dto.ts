@@ -17,12 +17,21 @@ export const ORDER_EMAIL_TEMPLATE_NAMES = [
 export type OrderEmailTemplateName =
   (typeof ORDER_EMAIL_TEMPLATE_NAMES)[number];
 
+export const PRIVACY_EMAIL_TEMPLATE_NAMES = [
+  "privacy.verify_request",
+  "privacy.request_done",
+] as const;
+
+export type PrivacyEmailTemplateName =
+  (typeof PRIVACY_EMAIL_TEMPLATE_NAMES)[number];
+
 export const EMAIL_TEMPLATES = [
   "auth.verify_email",
   "auth.reset_password",
   "staff.invite",
   "staff.reset_password",
   ...ORDER_EMAIL_TEMPLATE_NAMES,
+  ...PRIVACY_EMAIL_TEMPLATE_NAMES,
 ] as const;
 
 export type EmailTemplateName = (typeof EMAIL_TEMPLATES)[number];
@@ -37,7 +46,23 @@ export const orderEmailJobPayloadSchema = z
   })
   .strict();
 
-export type OrderEmailJobPayload = z.infer<typeof orderEmailJobPayloadSchema>;
+export const privacyEmailJobPayloadSchema = z
+  .object({
+    template: z.enum(PRIVACY_EMAIL_TEMPLATE_NAMES),
+    privacyRequestId: z.uuid(),
+  })
+  .strict();
+
+export type PrivacyEmailJobPayload = z.infer<
+  typeof privacyEmailJobPayloadSchema
+>;
+
+export const emailJobPayloadSchema = z.union([
+  orderEmailJobPayloadSchema,
+  privacyEmailJobPayloadSchema,
+]);
+
+export type EmailJobPayload = z.infer<typeof emailJobPayloadSchema>;
 
 const NO_CRLF_REGEX = /^[^\r\n]+$/;
 
@@ -113,6 +138,30 @@ export const orderEmailDataSchema = z.object({
 
 export type OrderEmailData = z.infer<typeof orderEmailDataSchema>;
 
+/**
+ * Payload for LGPD privacy request e-mails (F3a-07).
+ * Strictly contains NO subject PII and NO attachments.
+ */
+export const privacyVerifyRequestDataSchema = z.object({
+  requestTypeLabel: safeSingleLineString(60),
+  actionPath: relativePathSchema,
+  expiresInHours: z.number().int().positive().default(24),
+  legalFooter: safeSingleLineString(400).optional(),
+});
+
+export const privacyRequestDoneDataSchema = z.object({
+  requestTypeLabel: safeSingleLineString(60),
+  actionPath: relativePathSchema,
+  legalFooter: safeSingleLineString(400).optional(),
+});
+
+export type PrivacyVerifyRequestData = z.infer<
+  typeof privacyVerifyRequestDataSchema
+>;
+export type PrivacyRequestDoneData = z.infer<
+  typeof privacyRequestDoneDataSchema
+>;
+
 export type EmailTemplateDataMap = {
   "auth.verify_email": z.infer<typeof authVerifyEmailDataSchema>;
   "auth.reset_password": z.infer<typeof authResetPasswordDataSchema>;
@@ -129,6 +178,8 @@ export type EmailTemplateDataMap = {
   "order.cancelled": OrderEmailData;
   "order.sla_breach": OrderEmailData;
   "order.pickup_hold_paid_alert": OrderEmailData;
+  "privacy.verify_request": PrivacyVerifyRequestData;
+  "privacy.request_done": PrivacyRequestDoneData;
 };
 
 export const sendEmailInputSchema = z.discriminatedUnion("template", [
@@ -206,6 +257,16 @@ export const sendEmailInputSchema = z.discriminatedUnion("template", [
     to: safeEmailSchema,
     template: z.literal("order.pickup_hold_paid_alert"),
     data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("privacy.verify_request"),
+    data: privacyVerifyRequestDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("privacy.request_done"),
+    data: privacyRequestDoneDataSchema,
   }),
 ]);
 

@@ -376,6 +376,8 @@ export {
 } from "./policies";
 export { type Action } from "./permissions";
 export {
+  customerIdentityExporter,
+  findCustomerIdByEmail,
   getCustomerProfile,
   listCustomerAddresses,
   listCustomerSessions,

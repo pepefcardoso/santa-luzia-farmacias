@@ -2774,3 +2774,8 @@ export {
   type PurgeCpfResult,
   type SlaAlertsJobResult,
 } from "./lifecycle";
+
+export {
+  eraseOrderSubjectData,
+  ordersPrivacyEraser,
+} from "./privacy-commands";

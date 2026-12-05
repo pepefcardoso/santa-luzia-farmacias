@@ -10,7 +10,7 @@ Consulta mínima de clientes para gerente/admin e atendimento aos direitos do ti
 - **Pedido de titular sem conta**: formulário público `/privacidade/solicitacao` (e-mail + tipo). Cria `privacy_request` em `pending_verification` e envia e-mail com link de confirmação (token de uso único, só hash); ao confirmar vira `open`. Resposta genérica sempre. Rate limit.
 - `/admin/privacidade` (admin): fila de pedidos `open`, ações **Gerar exportação** (JSON com conta, endereços, consentimentos e pedidos com itens; download único por Server Action; auditoria; e-mail `privacy.request_done` **sem anexo**) e **Excluir/anonimizar** (executa apagadores).
 - **Apagadores/exportadores** em `app/_composition/privacy.ts`: identity (anonimiza conta e revoga sessões), orders (anonimiza `contact_*`, `delivery_address`, `customer_note`, `invoice_cpf_enc`; **mantém** valores e itens), privacy (consentimentos permanecem). Precondição: **nenhum pedido aberto** do titular (senão rejeita com motivo). A exclusão self-service da F1-08 passa a usar a mesma precondição.
-- Verificação de identidade registrada no `notes` do pedido (quem verificou e como), sem PII.
+- Verificação de identidade registrada no `notes` da solicitação (`privacy_request.notes`: quem verificou e como), sem PII.
 
 ## Fora de escopo
 Relatórios, segmentação, marketing.

@@ -35,7 +35,7 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
     expect(ids).toEqual(["home", "orders", "stock", "catalog", "account"]);
   });
 
-  it("shows manager settings and audit, but not team", () => {
+  it("shows manager customers, settings and audit, but not privacy or team", () => {
     const ids = getAdminNavItems(getCapabilities(makeStaff("manager"))).map(
       (i) => i.id,
     );
@@ -44,13 +44,14 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
       "orders",
       "stock",
       "catalog",
+      "customers",
       "settings",
       "audit",
       "account",
     ]);
   });
 
-  it("shows admin all items including settings, team and audit", () => {
+  it("shows admin all items including customers, privacy, settings, team and audit", () => {
     const ids = getAdminNavItems(getCapabilities(makeStaff("admin"))).map(
       (i) => i.id,
     );
@@ -59,6 +60,8 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
       "orders",
       "stock",
       "catalog",
+      "customers",
+      "privacy",
       "settings",
       "team",
       "audit",
