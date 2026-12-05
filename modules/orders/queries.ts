@@ -1608,6 +1608,8 @@ export interface OrderPaymentContextDto {
   customerId: string | null;
   status: OrderStatus;
   totalCents: number;
+  refundedCents: number;
+  paidAt: Date | null;
   revision: number;
   expiresAt: Date | null;
   hasActiveReservation: boolean;
@@ -1630,6 +1632,8 @@ export async function getOrderPaymentContext(
       customerId: order.customerId,
       status: order.status,
       totalCents: order.totalCents,
+      refundedCents: order.refundedCents,
+      paidAt: order.paidAt,
       revision: order.revision,
       expiresAt: order.expiresAt,
     })
@@ -1648,6 +1652,42 @@ export async function getOrderPaymentContext(
     ...row,
     hasActiveReservation: activeReservation,
   };
+}
+
+export interface OrderBasicMetaDto {
+  id: string;
+  number: string;
+  unitId: string;
+  unitName: string;
+  status: OrderStatus;
+}
+
+/**
+ * Loads non-PII order metadata (`id`, `number`, `unitId`, `unitName`, `status`)
+ * for batch lookups by `modules/payments` (e.g., `/admin/pagamentos/pendencias`, F3b-05).
+ * Strictly contains ZERO customer contact PII.
+ */
+export async function getOrderBasicMetaMap(
+  orderIds: readonly string[],
+  deps?: { db?: DbExecutor },
+): Promise<Map<string, OrderBasicMetaDto>> {
+  const uniqueIds = Array.from(new Set(orderIds));
+  if (uniqueIds.length === 0) return new Map();
+
+  const db = deps?.db ?? getDb();
+  const rows = await db
+    .select({
+      id: order.id,
+      number: order.number,
+      unitId: order.unitId,
+      unitName: unit.name,
+      status: order.status,
+    })
+    .from(order)
+    .innerJoin(unit, eq(order.unitId, unit.id))
+    .where(inArray(order.id, uniqueIds));
+
+  return new Map(rows.map((r) => [r.id, r]));
 }
 
 /**

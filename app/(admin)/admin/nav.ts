@@ -18,6 +18,13 @@ const ALL_ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     implemented: true,
   },
   {
+    id: "payment-pendencies",
+    label: "Pendências",
+    href: "/admin/pagamentos/pendencias",
+    requiredAction: "payment.refund",
+    implemented: true,
+  },
+  {
     id: "stock",
     label: "Estoque",
     href: "/admin/estoque/revisao",

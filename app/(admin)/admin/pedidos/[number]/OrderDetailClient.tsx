@@ -33,6 +33,7 @@ import {
   type StaffOrderDetailDto,
   type StorePaymentMethod,
 } from "@/modules/orders/dto";
+import type { OrderPaymentsPanelDto } from "@/modules/payments/dto";
 import {
   buildWhatsAppPaymentLinkAction,
   cancelOrderAction,
@@ -45,6 +46,7 @@ import {
   reviseOrderAction,
   startPreparingAction,
 } from "../actions";
+import { OrderPaymentsPanel } from "./OrderPaymentsPanel";
 import { TrierFiscalPanel } from "./TrierFiscalPanel";
 
 type ActiveModal =
@@ -95,7 +97,13 @@ function formatDateTimeSP(date: Date): string {
   return formatDateTimeBr(date);
 }
 
-export function OrderDetailClient({ order }: { order: StaffOrderDetailDto }) {
+export function OrderDetailClient({
+  order,
+  paymentsPanel,
+}: {
+  order: StaffOrderDetailDto;
+  paymentsPanel?: OrderPaymentsPanelDto | null;
+}) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
@@ -924,6 +932,19 @@ export function OrderDetailClient({ order }: { order: StaffOrderDetailDto }) {
 
           {/* Trier Launch & Fiscal Track Panel (F3a-05) */}
           <TrierFiscalPanel order={order} />
+
+          {/* Online Payments & Refunds Panel (F3b-05) */}
+          {paymentsPanel &&
+            (order.paymentMode === "online" ||
+              paymentsPanel.payments.length > 0 ||
+              paymentsPanel.refunds.length > 0) && (
+              <OrderPaymentsPanel
+                orderId={order.id}
+                orderNumber={order.number}
+                unitId={order.unitId}
+                panel={paymentsPanel}
+              />
+            )}
 
           {/* Timeline (History + Revisions) */}
           <section className="rounded-xl border border-brand-200 bg-white p-5 shadow-sm">

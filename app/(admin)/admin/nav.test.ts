@@ -42,6 +42,7 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
     expect(ids).toEqual([
       "home",
       "orders",
+      "payment-pendencies",
       "stock",
       "catalog",
       "customers",
@@ -58,6 +59,7 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
     expect(ids).toEqual([
       "home",
       "orders",
+      "payment-pendencies",
       "stock",
       "catalog",
       "customers",

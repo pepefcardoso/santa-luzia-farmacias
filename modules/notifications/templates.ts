@@ -434,6 +434,42 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
       };
     }
 
+    case "order.refund_done": {
+      const d = data as EmailTemplateDataMap["order.refund_done"];
+      return {
+        subject: `Reembolso concluído — Pedido ${d.orderNumber}`,
+        ...renderLayout({
+          title: `Reembolso concluído — Pedido ${d.orderNumber}`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Confirmamos que o reembolso referente ao pedido ${d.orderNumber} na unidade ${d.unitName} foi concluído.`,
+            "O crédito será refletido na sua conta conforme o prazo do meio de pagamento utilizado.",
+          ],
+          ctaLabel: "Acompanhar pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.refund_failed_alert": {
+      const d = data as EmailTemplateDataMap["order.refund_failed_alert"];
+      return {
+        subject: `Alerta financeiro: falha de reembolso no pedido ${d.orderNumber} (${d.unitName})`,
+        ...renderLayout({
+          title: `Falha ao processar reembolso — ${d.orderNumber}`,
+          greeting: `Gerência ${d.unitName},`,
+          bodyParagraphs: [
+            `O processamento do reembolso do pedido ${d.orderNumber} (${d.totalBrl}) na unidade ${d.unitName} falhou após as tentativas automáticas.`,
+            "Acesse a tela de pendências de pagamento no painel administrativo para tentar novamente ou realizar a conciliação manual.",
+          ],
+          ctaLabel: "Ver pendências de pagamento",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
     case "order.cancelled": {
       const d = data as EmailTemplateDataMap["order.cancelled"];
       const reasonText = d.reasonLabel

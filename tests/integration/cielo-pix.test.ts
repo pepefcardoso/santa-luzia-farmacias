@@ -821,11 +821,12 @@ describe.skipIf(!hasDatabase)(
       expect(isOk(h1) && !h1.value.duplicate).toBe(true);
       expect(isOk(h2) && h2.value.duplicate).toBe(true);
 
-      // Advance clock past 30 min Pix TTL -> expires without any notification
+      // Advance clock past 30 min Pix TTL -> expires after provider confirms PENDING
       clock.advanceMs(31 * 60_000);
       const expired = await runExpirePixPaymentsJob({
         db: ctx.appDb,
         clock,
+        providers: { cielo: provider },
       });
       expect(expired.expiredCount).toBe(1);
       expect(expired.paymentIds).toContain(p1.value.id);

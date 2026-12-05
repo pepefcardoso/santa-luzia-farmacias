@@ -8,7 +8,12 @@ export const PAYMENT_EVENT_TYPES = [
   "payment.paid",
   "payment.expired",
   "payment.needs_review",
+  "payment.reconciled",
   "refund.requested",
+  "refund.pending",
+  "refund.done",
+  "refund.failed",
+  "refund.retried",
 ] as const;
 
 export type PaymentDomainEventType = (typeof PAYMENT_EVENT_TYPES)[number];

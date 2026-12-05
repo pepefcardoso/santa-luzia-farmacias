@@ -33,6 +33,7 @@ import {
   enqueueOrderEmail,
   enqueueOrderPush,
 } from "@/modules/notifications/commands";
+import { requestAutomaticOrderRefund } from "@/modules/payments/commands";
 import { isOnlinePixAvailable } from "@/modules/payments/queries";
 import { recordConsent } from "@/modules/privacy/commands";
 import { getSetting } from "@/modules/settings/queries";
@@ -1066,6 +1067,15 @@ export async function reviseOrder(
       });
     }
 
+    // Respect SQL CHECK `order_refunded_le_total_chk` (`refunded_cents <= total_cents`)
+    if (newTotalCents < current.refundedCents) {
+      return err({
+        code: "ValidationError",
+        message:
+          "O novo total não pode ser menor que o valor já reembolsado.",
+      });
+    }
+
     // If order is PREPARING, reduce active reservations via inventory ledger
     if (current.status === "PREPARING") {
       const newLines = items.map((i) => ({
@@ -1181,6 +1191,25 @@ export async function reviseOrder(
       { template: "order.adjusted", orderId: current.id, revision: nextRevision },
       deps?.jobQueue,
     );
+
+    // F3b-05 AC-6: automatic partial refund for paid online order reduced by revision
+    if (
+      current.paidAt !== null &&
+      current.paymentMode === "online" &&
+      refundDeltaCents > 0
+    ) {
+      await requestAutomaticOrderRefund(
+        tx,
+        {
+          orderId: current.id,
+          unitId: current.unitId,
+          amountCents: refundDeltaCents,
+          reason: "order_adjusted",
+          idempotencyKey: `refund:revise:${current.id}:rev:${nextRevision}`,
+        },
+        { clock: deps?.clock, jobQueue: deps?.jobQueue },
+      );
+    }
 
     return ok(mapOrder(updatedOrder, updatedItems));
   });
@@ -1661,6 +1690,20 @@ export async function cancelOrder(
       );
     }
 
+    // F3b-05 AC-5: automatic full refund when cancelling a paid online order
+    if (current.paidAt !== null && current.paymentMode === "online") {
+      await requestAutomaticOrderRefund(
+        tx,
+        {
+          orderId: current.id,
+          unitId: current.unitId,
+          reason: "order_cancelled",
+          idempotencyKey: `refund:cancel:${current.id}`,
+        },
+        { clock: deps?.clock, jobQueue: deps?.jobQueue },
+      );
+    }
+
     return ok(mapOrder(transitioned.value, items));
   });
 }
@@ -1884,6 +1927,116 @@ export async function markPaid(
 
     const items = await loadOrderItems(tx, current.id);
     return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+/**
+ * Records a completed refund against an order (called exclusively by `modules/payments`
+ * when `payments.process_refund` confirms completion, F3b-05 AC-3, AC-5, AC-6).
+ * - Always respects SQL CHECK `order_refunded_le_total_chk` (`refunded_cents <= total_cents`).
+ * - Transitions `CANCELLED -> REFUNDED` ONLY when the order is `CANCELLED` and the full paid
+ *   amount has been refunded (no `order.refund_done` email here; sent once by `process_refund`).
+ * - For non-cancelled orders (e.g. post-adjustment partial refund), updates `refunded_cents`
+ *   without changing the order status.
+ */
+export async function recordOrderRefund(
+  actor: OrderActor,
+  input: {
+    orderId: string;
+    amountCents: number;
+    isFullOrderRefund: boolean;
+  },
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  if (actor.realm !== "system") {
+    return err({
+      code: "Forbidden",
+      message: "Ação restrita ao sistema de pagamentos.",
+    });
+  }
+
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+    return err({
+      code: "ValidationError",
+      message: "Valor de reembolso inválido.",
+    });
+  }
+
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const nextRefundedCents = Math.min(
+      current.refundedCents + input.amountCents,
+      current.totalCents,
+    );
+
+    if (current.status === "CANCELLED" && input.isFullOrderRefund) {
+      const transitioned = await transitionOrderRow(
+        tx,
+        current,
+        "REFUNDED",
+        actor,
+        now,
+        {
+          patch: { refundedCents: current.totalCents },
+          auditAction: "order.refunded",
+          auditExtra: {
+            amountCents: input.amountCents,
+            refundedCents: current.totalCents,
+          },
+        },
+      );
+      if (isErr(transitioned)) return transitioned;
+
+      await emitOrderEvent(tx, {
+        type: "order.refunded",
+        orderId: current.id,
+        payload: {
+          unitId: current.unitId,
+          refundedCents: current.totalCents,
+          totalCents: current.totalCents,
+        },
+      });
+
+      const items = await loadOrderItems(tx, current.id);
+      return ok(mapOrder(transitioned.value, items));
+    }
+
+    const [updated] = await tx
+      .update(order)
+      .set({
+        refundedCents: nextRefundedCents,
+        updatedAt: now,
+      })
+      .where(eq(order.id, current.id))
+      .returning();
+
+    if (!updated) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.refund_recorded",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        amountCents: input.amountCents,
+        refundedCents: nextRefundedCents,
+        totalCents: current.totalCents,
+      },
+    });
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(updated, items));
   });
 }
 

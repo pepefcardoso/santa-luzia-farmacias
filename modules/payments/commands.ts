@@ -1,49 +1,77 @@
 import "server-only";
-import { and, count, eq, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
 import { logger } from "@/lib/logger";
+import { cents, formatBrl } from "@/lib/money";
 import { err, isErr, ok, type Result } from "@/lib/result";
 import { systemClock, type Clock } from "@/lib/time";
 import { defaultJobQueue } from "@/modules/jobs/commands";
 import type { JobQueue } from "@/modules/jobs/dto";
 import { enqueueOrderEmail } from "@/modules/notifications/commands";
-import { markPaid } from "@/modules/orders/commands";
+import { markPaid, recordOrderRefund } from "@/modules/orders/commands";
 import { getOrderPaymentContext } from "@/modules/orders/queries";
 import { getSetting } from "@/modules/settings/queries";
 import {
   assertNoPaymentSensitiveData,
   computeEffectivePixExpiresAt,
+  computeReconcileBackoffMs,
+  computeRefundableBalanceCents,
   createPixPaymentInputSchema,
+  DEFAULT_RECONCILE_MIN_AGE_MS,
   paymentEventMinimalPayloadSchema,
   paymentProviderNameSchema,
   PROCESS_PAYMENT_EVENT_JOB_NAME,
+  PROCESS_REFUND_JOB_NAME,
   processPaymentEventJobPayloadSchema,
+  processRefundJobPayloadSchema,
+  requestRefundInputSchema,
+  retryRefundInputSchema,
   type CreatePixPaymentInput,
+  type ExpirePixPaymentsResultDto,
   type HandleProviderEventResultDto,
   type PaymentDto,
   type PaymentError,
   type PaymentProviderName,
   type ProcessPaymentEventResultDto,
+  type ProcessRefundResultDto,
+  type ReconcilePaymentsResultDto,
+  type RefundDto,
+  type RequestRefundInput,
+  type RetryRefundInput,
 } from "./dto";
 import { emitPaymentEvent } from "./events";
 import {
   authorizeOrderPaymentAccess,
+  authorizeStaffPaymentAction,
   getPaymentActorAuditMeta,
   PAYMENT_SYSTEM_ACTOR,
   type PaymentActor,
 } from "./policies";
-import type { PaymentProvider, WebhookHeaders } from "./provider";
+import type {
+  PaymentProvider,
+  ProviderPaymentSnapshot,
+  WebhookHeaders,
+} from "./provider";
 import {
   resolveProviderByName,
   resolveProviderForMethod,
 } from "./providers/registry";
-import { payment, paymentEvent, refund, type PaymentRow } from "./schema";
+import { sanitizeFailureCode } from "./refund-helpers";
+import {
+  payment,
+  paymentEvent,
+  refund,
+  type PaymentRow,
+  type RefundRow,
+} from "./schema";
 import {
   assertValidPaymentTransition,
+  assertValidRefundTransition,
   canTransitionPayment,
   isTerminalPaymentStatus,
+  nextPaymentRefundStatus,
 } from "./state-machine";
 
 export interface PaymentCommandDeps {
@@ -79,6 +107,24 @@ function mapPayment(row: PaymentRow): PaymentDto {
   };
 }
 
+function mapRefund(row: RefundRow): RefundDto {
+  return {
+    id: row.id,
+    paymentId: row.paymentId,
+    orderId: row.orderId,
+    amountCents: row.amountCents,
+    status: row.status,
+    providerRef: row.providerRef,
+    idempotencyKey: row.idempotencyKey,
+    failureCode: row.failureCode,
+    attempts: row.attempts,
+    reason: row.reason,
+    requestedBy: row.requestedBy,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
 function extractPgConstraint(error: unknown): {
   code?: string;
   constraint?: string;
@@ -105,6 +151,7 @@ function extractPgConstraint(error: unknown): {
 }
 
 const registeredProcessEventQueues = new WeakSet<JobQueue>();
+const registeredProcessRefundQueues = new WeakSet<JobQueue>();
 
 function ensureProcessEventSchemaRegistered(queue: JobQueue): void {
   if (registeredProcessEventQueues.has(queue)) return;
@@ -117,6 +164,19 @@ function ensureProcessEventSchemaRegistered(queue: JobQueue): void {
     { timeoutMs: 60_000 },
   );
   registeredProcessEventQueues.add(queue);
+}
+
+function ensureProcessRefundSchemaRegistered(queue: JobQueue): void {
+  if (registeredProcessRefundQueues.has(queue)) return;
+  queue.registerHandler(
+    PROCESS_REFUND_JOB_NAME,
+    processRefundJobPayloadSchema,
+    async () => {
+      throw new Error("PAYMENT_PROCESS_REFUND_HANDLER_NOT_WIRED");
+    },
+    { timeoutMs: 60_000 },
+  );
+  registeredProcessRefundQueues.add(queue);
 }
 
 /**
@@ -135,6 +195,33 @@ export function registerPaymentProcessEventHandler(
         ...deps,
         clock: deps?.clock ?? ctx.clock,
         jobQueue: queue,
+      });
+      if (isErr(res)) {
+        throw new Error(res.error.code);
+      }
+    },
+    { timeoutMs: 60_000 },
+  );
+}
+
+/**
+ * Registers the `payments.process_refund` handler on a `JobQueue` (wired in `app/_composition/jobs.ts`).
+ */
+export function registerPaymentProcessRefundHandler(
+  queue: JobQueue = defaultJobQueue,
+  deps?: Omit<PaymentCommandDeps, "jobQueue">,
+): void {
+  registeredProcessRefundQueues.add(queue);
+  queue.registerHandler(
+    PROCESS_REFUND_JOB_NAME,
+    processRefundJobPayloadSchema,
+    async (data, ctx) => {
+      const res = await processRefund(data.refundId, {
+        ...deps,
+        clock: deps?.clock ?? ctx.clock,
+        jobQueue: queue,
+        attempt: ctx.attempts,
+        maxAttempts: ctx.maxAttempts,
       });
       if (isErr(res)) {
         throw new Error(res.error.code);
@@ -562,6 +649,7 @@ async function createDivergenceRefundAndAlert(
       orderId: params.orderId,
       amountCents: params.paidAmountCents,
       status: "requested",
+      idempotencyKey: `refund:divergence:${params.paymentRow.id}`,
       reason: `payment_confirmed_for_${reviewReason}`,
       requestedBy: PAYMENT_SYSTEM_ACTOR.id,
       createdAt: params.now,
@@ -632,13 +720,360 @@ async function createDivergenceRefundAndAlert(
   return refundRow.id;
 }
 
+type SnapshotApplyOutcome =
+  | "unchanged"
+  | "terminal_ignored"
+  | "invalid_transition_ignored"
+  | "updated"
+  | "paid"
+  | "needs_review"
+  | "refund_requested";
+
+interface SnapshotApplyResult {
+  outcome: SnapshotApplyOutcome;
+  paymentId: string;
+  previousStatus: PaymentRow["status"];
+  currentStatus: PaymentRow["status"];
+  refundId: string | null;
+}
+
+/**
+ * Single authoritative payment state transition path (F3b-01 & F3b-05).
+ * Shared by `processEvent` (webhook), `runReconcilePaymentsJob` (5m), and
+ * `runExpirePixPaymentsJob` (1m) — guarantees identical state machine, divergence,
+ * late-payment refund, and `orders.markPaid` rules everywhere.
+ */
+async function applyProviderPaymentSnapshot(
+  tx: DbExecutor,
+  currentPayment: PaymentRow,
+  snapshot: ProviderPaymentSnapshot,
+  params: {
+    now: Date;
+    clock: Clock;
+    jobQueue?: JobQueue;
+    source: "webhook" | "reconcile" | "expire_pix";
+    paymentEventId?: string;
+  },
+): Promise<SnapshotApplyResult> {
+  const { now, clock, jobQueue, source, paymentEventId } = params;
+  const previousStatus = currentPayment.status;
+
+  if (isTerminalPaymentStatus(previousStatus)) {
+    // F3b-02 AC-4: late PAID confirmation on an EXPIRED/CANCELLED payment when the order
+    // is already PAID (e.g. by another Pix), EXPIRED, or CANCELLED MUST NOT mutate the
+    // terminal payment status, and MUST create a `refund` (`requested`) + manager alert.
+    if (
+      (previousStatus === "EXPIRED" || previousStatus === "CANCELLED") &&
+      snapshot.status === "PAID"
+    ) {
+      const orderCtx = await getOrderPaymentContext(currentPayment.orderId, {
+        db: tx,
+        clock,
+      });
+      if (orderCtx && orderCtx.status !== "AWAITING_PAYMENT") {
+        const [existingRefund] = await tx
+          .select({ id: refund.id })
+          .from(refund)
+          .where(eq(refund.paymentId, currentPayment.id))
+          .limit(1);
+
+        if (!existingRefund) {
+          const refundId = await createDivergenceRefundAndAlert(tx, {
+            paymentRow: currentPayment,
+            orderId: orderCtx.id,
+            orderUnitId: orderCtx.unitId,
+            orderRevision: orderCtx.revision,
+            orderStatus: orderCtx.status,
+            paidAmountCents: snapshot.amountCents,
+            now,
+            jobQueue,
+          });
+
+          return {
+            outcome: "refund_requested",
+            paymentId: currentPayment.id,
+            previousStatus,
+            currentStatus: previousStatus,
+            refundId,
+          };
+        }
+      }
+    }
+
+    return {
+      outcome: "terminal_ignored",
+      paymentId: currentPayment.id,
+      previousStatus,
+      currentStatus: previousStatus,
+      refundId: null,
+    };
+  }
+
+  if (snapshot.status === previousStatus) {
+    if (
+      currentPayment.reconcileAttempts > 0 ||
+      currentPayment.reconcileNextAttemptAt !== null
+    ) {
+      await tx
+        .update(payment)
+        .set({
+          reconcileAttempts: 0,
+          reconcileNextAttemptAt: null,
+        })
+        .where(eq(payment.id, currentPayment.id));
+    }
+    return {
+      outcome: "unchanged",
+      paymentId: currentPayment.id,
+      previousStatus,
+      currentStatus: previousStatus,
+      refundId: null,
+    };
+  }
+
+  if (!canTransitionPayment(previousStatus, snapshot.status)) {
+    logger.warn(
+      {
+        source,
+        paymentEventId,
+        paymentId: currentPayment.id,
+        fromStatus: previousStatus,
+        toStatus: snapshot.status,
+      },
+      "Ignoring out-of-order payment status transition",
+    );
+    return {
+      outcome: "invalid_transition_ignored",
+      paymentId: currentPayment.id,
+      previousStatus,
+      currentStatus: previousStatus,
+      refundId: null,
+    };
+  }
+
+  assertValidPaymentTransition(previousStatus, snapshot.status);
+
+  const paidAt =
+    snapshot.status === "PAID"
+      ? (snapshot.paidAt ?? now)
+      : currentPayment.paidAt;
+
+  const [updatedPayment] = await tx
+    .update(payment)
+    .set({
+      status: snapshot.status,
+      paidAt,
+      failureCode: snapshot.failureCode ?? currentPayment.failureCode,
+      reconcileAttempts: 0,
+      reconcileNextAttemptAt: null,
+      updatedAt: now,
+    })
+    .where(eq(payment.id, currentPayment.id))
+    .returning();
+
+  const effectivePayment = updatedPayment ?? currentPayment;
+
+  await emitPaymentEvent(tx, {
+    type: "payment.status_changed",
+    paymentId: currentPayment.id,
+    payload: {
+      orderId: currentPayment.orderId,
+      provider: currentPayment.provider,
+      fromStatus: previousStatus,
+      toStatus: snapshot.status,
+      source,
+    },
+  });
+
+  if (source === "reconcile") {
+    await emitPaymentEvent(tx, {
+      type: "payment.reconciled",
+      paymentId: currentPayment.id,
+      payload: {
+        orderId: currentPayment.orderId,
+        provider: currentPayment.provider,
+        fromStatus: previousStatus,
+        toStatus: snapshot.status,
+      },
+    });
+  }
+
+  if (snapshot.status === "PAID") {
+    const orderCtx = await getOrderPaymentContext(currentPayment.orderId, {
+      db: tx,
+      clock,
+    });
+
+    if (!orderCtx) {
+      return {
+        outcome: "updated",
+        paymentId: currentPayment.id,
+        previousStatus,
+        currentStatus: snapshot.status,
+        refundId: null,
+      };
+    }
+
+    // F3b-01 AC-7: Amount mismatch -> DO NOT transition order; mark needs_review + alert manager
+    if (snapshot.amountCents !== orderCtx.totalCents) {
+      await tx
+        .update(payment)
+        .set({
+          needsReview: true,
+          reviewReason: "amount_mismatch",
+          updatedAt: now,
+        })
+        .where(eq(payment.id, currentPayment.id));
+
+      await emitPaymentEvent(tx, {
+        type: "payment.needs_review",
+        paymentId: currentPayment.id,
+        payload: {
+          orderId: orderCtx.id,
+          unitId: orderCtx.unitId,
+          expectedCents: orderCtx.totalCents,
+          paidCents: snapshot.amountCents,
+          reason: "amount_mismatch",
+        },
+      });
+
+      await recordAudit(tx, {
+        actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
+        action: "payment.needs_review",
+        entityType: "payment",
+        entityId: currentPayment.id,
+        unitId: orderCtx.unitId,
+        payload: {
+          orderId: orderCtx.id,
+          expectedCents: orderCtx.totalCents,
+          paidCents: snapshot.amountCents,
+          reason: "amount_mismatch",
+        },
+      });
+
+      await enqueueOrderEmail(
+        tx,
+        {
+          template: "order.payment_divergence_alert",
+          orderId: orderCtx.id,
+          revision: orderCtx.revision,
+          dedupeKey: `email:order.payment_divergence_alert:${currentPayment.id}`,
+        },
+        jobQueue,
+      );
+
+      return {
+        outcome: "needs_review",
+        paymentId: currentPayment.id,
+        previousStatus,
+        currentStatus: snapshot.status,
+        refundId: null,
+      };
+    }
+
+    // F3b-01 AC-8: Confirmed payment for order already PAID / EXPIRED / CANCELLED (not AWAITING_PAYMENT)
+    if (orderCtx.status !== "AWAITING_PAYMENT") {
+      const refundId = await createDivergenceRefundAndAlert(tx, {
+        paymentRow: effectivePayment,
+        orderId: orderCtx.id,
+        orderUnitId: orderCtx.unitId,
+        orderRevision: orderCtx.revision,
+        orderStatus: orderCtx.status,
+        paidAmountCents: snapshot.amountCents,
+        now,
+        jobQueue,
+      });
+
+      return {
+        outcome: "refund_requested",
+        paymentId: currentPayment.id,
+        previousStatus,
+        currentStatus: snapshot.status,
+        refundId,
+      };
+    }
+
+    // Happy path: transition order ONLY via orders.markPaid with expectedStatus
+    const paidOrderRes = await markPaid(PAYMENT_SYSTEM_ACTOR, orderCtx.id, {
+      db: tx as unknown as AppDatabase,
+      clock,
+      expectedStatus: "AWAITING_PAYMENT",
+      jobQueue,
+    });
+
+    if (isErr(paidOrderRes)) {
+      const refreshedOrder = await getOrderPaymentContext(orderCtx.id, {
+        db: tx,
+        clock,
+      });
+      const refundId = await createDivergenceRefundAndAlert(tx, {
+        paymentRow: effectivePayment,
+        orderId: orderCtx.id,
+        orderUnitId: orderCtx.unitId,
+        orderRevision: refreshedOrder?.revision ?? orderCtx.revision,
+        orderStatus: refreshedOrder?.status ?? "UNKNOWN",
+        paidAmountCents: snapshot.amountCents,
+        now,
+        jobQueue,
+      });
+
+      return {
+        outcome: "refund_requested",
+        paymentId: currentPayment.id,
+        previousStatus,
+        currentStatus: snapshot.status,
+        refundId,
+      };
+    }
+
+    await emitPaymentEvent(tx, {
+      type: "payment.paid",
+      paymentId: currentPayment.id,
+      payload: {
+        orderId: orderCtx.id,
+        unitId: orderCtx.unitId,
+        provider: currentPayment.provider,
+        amountCents: snapshot.amountCents,
+        source,
+      },
+    });
+
+    await recordAudit(tx, {
+      actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
+      action: "payment.paid",
+      entityType: "payment",
+      entityId: currentPayment.id,
+      unitId: orderCtx.unitId,
+      payload: {
+        orderId: orderCtx.id,
+        provider: currentPayment.provider,
+        amountCents: snapshot.amountCents,
+        source,
+      },
+    });
+
+    return {
+      outcome: "paid",
+      paymentId: currentPayment.id,
+      previousStatus,
+      currentStatus: snapshot.status,
+      refundId: null,
+    };
+  }
+
+  return {
+    outcome: "updated",
+    paymentId: currentPayment.id,
+    previousStatus,
+    currentStatus: snapshot.status,
+    refundId: null,
+  };
+}
+
 /**
  * Processes a persisted `payment_event` asynchronously (F3b-01 AC-4, AC-6, AC-7, AC-8).
  * - Confirms authoritative status via `provider.getPayment` BEFORE changing any state (AC-6).
- * - Enforces state machine transitions & terminal immutability.
- * - Handles amount mismatch (`needs_review` + manager alert, AC-7) and late payment on
- *   `PAID`/`EXPIRED`/`CANCELLED` orders (`refund` `requested` + manager alert, AC-8).
- * - Transitions `AWAITING_PAYMENT` orders ONLY via `orders.markPaid(SYSTEM_ACTOR, ...)`.
+ * - Delegates state transition to `applyProviderPaymentSnapshot` (single shared path).
  */
 export async function processEvent(
   paymentEventId: string,
@@ -755,329 +1190,18 @@ export async function processEvent(
       });
     }
 
-    const previousStatus = currentPayment.status;
-
-    if (isTerminalPaymentStatus(previousStatus)) {
-      // F3b-02 AC-4: late PAID confirmation on an EXPIRED/CANCELLED payment when the order
-      // is already PAID (e.g. by another Pix), EXPIRED, or CANCELLED MUST NOT mutate the
-      // terminal payment status, and MUST create a `refund` (`requested`) + manager alert.
-      if (
-        (previousStatus === "EXPIRED" || previousStatus === "CANCELLED") &&
-        snapshot.status === "PAID"
-      ) {
-        const orderCtx = await getOrderPaymentContext(
-          currentPayment.orderId,
-          { db: tx, clock },
-        );
-        if (orderCtx && orderCtx.status !== "AWAITING_PAYMENT") {
-          const [existingRefund] = await tx
-            .select({ id: refund.id })
-            .from(refund)
-            .where(eq(refund.paymentId, currentPayment.id))
-            .limit(1);
-
-          if (!existingRefund) {
-            const refundId = await createDivergenceRefundAndAlert(tx, {
-              paymentRow: currentPayment,
-              orderId: orderCtx.id,
-              orderUnitId: orderCtx.unitId,
-              orderRevision: orderCtx.revision,
-              orderStatus: orderCtx.status,
-              paidAmountCents: snapshot.amountCents,
-              now,
-              jobQueue: deps?.jobQueue,
-            });
-
-            await tx
-              .update(paymentEvent)
-              .set({ processedAt: now })
-              .where(eq(paymentEvent.id, lockedEvent.id));
-
-            return ok({
-              paymentEventId,
-              outcome: "refund_requested",
-              paymentId: currentPayment.id,
-              previousStatus,
-              currentStatus: previousStatus,
-              refundId,
-            });
-          }
-        }
-      }
-
-      await tx
-        .update(paymentEvent)
-        .set({ processedAt: now })
-        .where(eq(paymentEvent.id, lockedEvent.id));
-      return ok({
-        paymentEventId,
-        outcome: "terminal_ignored",
-        paymentId: currentPayment.id,
-        previousStatus,
-        currentStatus: previousStatus,
-        refundId: null,
-      });
-    }
-
-    if (snapshot.status === previousStatus) {
-      await tx
-        .update(paymentEvent)
-        .set({ processedAt: now })
-        .where(eq(paymentEvent.id, lockedEvent.id));
-      return ok({
-        paymentEventId,
-        outcome: "unchanged",
-        paymentId: currentPayment.id,
-        previousStatus,
-        currentStatus: previousStatus,
-        refundId: null,
-      });
-    }
-
-    if (!canTransitionPayment(previousStatus, snapshot.status)) {
-      logger.warn(
-        {
-          paymentEventId,
-          paymentId: currentPayment.id,
-          fromStatus: previousStatus,
-          toStatus: snapshot.status,
-        },
-        "Ignoring out-of-order payment status transition",
-      );
-      await tx
-        .update(paymentEvent)
-        .set({ processedAt: now })
-        .where(eq(paymentEvent.id, lockedEvent.id));
-      return ok({
-        paymentEventId,
-        outcome: "invalid_transition_ignored",
-        paymentId: currentPayment.id,
-        previousStatus,
-        currentStatus: previousStatus,
-        refundId: null,
-      });
-    }
-
-    assertValidPaymentTransition(previousStatus, snapshot.status);
-
-    const paidAt =
-      snapshot.status === "PAID"
-        ? (snapshot.paidAt ?? now)
-        : currentPayment.paidAt;
-
-    const [updatedPayment] = await tx
-      .update(payment)
-      .set({
-        status: snapshot.status,
-        paidAt,
-        failureCode: snapshot.failureCode ?? currentPayment.failureCode,
-        updatedAt: now,
-      })
-      .where(eq(payment.id, currentPayment.id))
-      .returning();
-
-    const effectivePayment = updatedPayment ?? currentPayment;
-
-    await emitPaymentEvent(tx, {
-      type: "payment.status_changed",
-      paymentId: currentPayment.id,
-      payload: {
-        orderId: currentPayment.orderId,
-        provider: currentPayment.provider,
-        fromStatus: previousStatus,
-        toStatus: snapshot.status,
-      },
-    });
-
-    if (snapshot.status === "PAID") {
-      const orderCtx = await getOrderPaymentContext(currentPayment.orderId, {
-        db: tx,
+    const applied = await applyProviderPaymentSnapshot(
+      tx,
+      currentPayment,
+      snapshot,
+      {
+        now,
         clock,
-      });
-
-      if (!orderCtx) {
-        await tx
-          .update(paymentEvent)
-          .set({ processedAt: now })
-          .where(eq(paymentEvent.id, lockedEvent.id));
-        return ok({
-          paymentEventId,
-          outcome: "updated",
-          paymentId: currentPayment.id,
-          previousStatus,
-          currentStatus: snapshot.status,
-          refundId: null,
-        });
-      }
-
-      // AC-7: Amount mismatch -> DO NOT transition order; mark needs_review + alert manager
-      if (snapshot.amountCents !== orderCtx.totalCents) {
-        await tx
-          .update(payment)
-          .set({
-            needsReview: true,
-            reviewReason: "amount_mismatch",
-            updatedAt: now,
-          })
-          .where(eq(payment.id, currentPayment.id));
-
-        await emitPaymentEvent(tx, {
-          type: "payment.needs_review",
-          paymentId: currentPayment.id,
-          payload: {
-            orderId: orderCtx.id,
-            unitId: orderCtx.unitId,
-            expectedCents: orderCtx.totalCents,
-            paidCents: snapshot.amountCents,
-            reason: "amount_mismatch",
-          },
-        });
-
-        await recordAudit(tx, {
-          actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
-          action: "payment.needs_review",
-          entityType: "payment",
-          entityId: currentPayment.id,
-          unitId: orderCtx.unitId,
-          payload: {
-            orderId: orderCtx.id,
-            expectedCents: orderCtx.totalCents,
-            paidCents: snapshot.amountCents,
-            reason: "amount_mismatch",
-          },
-        });
-
-        await enqueueOrderEmail(
-          tx,
-          {
-            template: "order.payment_divergence_alert",
-            orderId: orderCtx.id,
-            revision: orderCtx.revision,
-            dedupeKey: `email:order.payment_divergence_alert:${currentPayment.id}`,
-          },
-          deps?.jobQueue,
-        );
-
-        await tx
-          .update(paymentEvent)
-          .set({ processedAt: now })
-          .where(eq(paymentEvent.id, lockedEvent.id));
-
-        return ok({
-          paymentEventId,
-          outcome: "needs_review",
-          paymentId: currentPayment.id,
-          previousStatus,
-          currentStatus: snapshot.status,
-          refundId: null,
-        });
-      }
-
-      // AC-8: Confirmed payment for order already PAID / EXPIRED / CANCELLED (not AWAITING_PAYMENT)
-      if (orderCtx.status !== "AWAITING_PAYMENT") {
-        const refundId = await createDivergenceRefundAndAlert(tx, {
-          paymentRow: effectivePayment,
-          orderId: orderCtx.id,
-          orderUnitId: orderCtx.unitId,
-          orderRevision: orderCtx.revision,
-          orderStatus: orderCtx.status,
-          paidAmountCents: snapshot.amountCents,
-          now,
-          jobQueue: deps?.jobQueue,
-        });
-
-        await tx
-          .update(paymentEvent)
-          .set({ processedAt: now })
-          .where(eq(paymentEvent.id, lockedEvent.id));
-
-        return ok({
-          paymentEventId,
-          outcome: "refund_requested",
-          paymentId: currentPayment.id,
-          previousStatus,
-          currentStatus: snapshot.status,
-          refundId,
-        });
-      }
-
-      // Happy path: transition order ONLY via orders.markPaid with expectedStatus
-      const paidOrderRes = await markPaid(PAYMENT_SYSTEM_ACTOR, orderCtx.id, {
-        db: tx as unknown as AppDatabase,
-        clock,
-        expectedStatus: "AWAITING_PAYMENT",
         jobQueue: deps?.jobQueue,
-      });
-
-      if (isErr(paidOrderRes)) {
-        const refreshedOrder = await getOrderPaymentContext(orderCtx.id, {
-          db: tx,
-          clock,
-        });
-        const refundId = await createDivergenceRefundAndAlert(tx, {
-          paymentRow: effectivePayment,
-          orderId: orderCtx.id,
-          orderUnitId: orderCtx.unitId,
-          orderRevision: refreshedOrder?.revision ?? orderCtx.revision,
-          orderStatus: refreshedOrder?.status ?? "UNKNOWN",
-          paidAmountCents: snapshot.amountCents,
-          now,
-          jobQueue: deps?.jobQueue,
-        });
-
-        await tx
-          .update(paymentEvent)
-          .set({ processedAt: now })
-          .where(eq(paymentEvent.id, lockedEvent.id));
-
-        return ok({
-          paymentEventId,
-          outcome: "refund_requested",
-          paymentId: currentPayment.id,
-          previousStatus,
-          currentStatus: snapshot.status,
-          refundId,
-        });
-      }
-
-      await emitPaymentEvent(tx, {
-        type: "payment.paid",
-        paymentId: currentPayment.id,
-        payload: {
-          orderId: orderCtx.id,
-          unitId: orderCtx.unitId,
-          provider: currentPayment.provider,
-          amountCents: snapshot.amountCents,
-        },
-      });
-
-      await recordAudit(tx, {
-        actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
-        action: "payment.paid",
-        entityType: "payment",
-        entityId: currentPayment.id,
-        unitId: orderCtx.unitId,
-        payload: {
-          orderId: orderCtx.id,
-          provider: currentPayment.provider,
-          amountCents: snapshot.amountCents,
-        },
-      });
-
-      await tx
-        .update(paymentEvent)
-        .set({ processedAt: now })
-        .where(eq(paymentEvent.id, lockedEvent.id));
-
-      return ok({
+        source: "webhook",
         paymentEventId,
-        outcome: "paid",
-        paymentId: currentPayment.id,
-        previousStatus,
-        currentStatus: snapshot.status,
-        refundId: null,
-      });
-    }
+      },
+    );
 
     await tx
       .update(paymentEvent)
@@ -1086,86 +1210,1354 @@ export async function processEvent(
 
     return ok({
       paymentEventId,
-      outcome: "updated",
-      paymentId: currentPayment.id,
-      previousStatus,
-      currentStatus: snapshot.status,
-      refundId: null,
+      ...applied,
     });
   });
 }
 
 /**
- * Scheduled job `payments.expire_pix` (ADR-004, F3b-01):
- * Expires `PENDING` Pix payments whose `pix_expires_at <= now`.
- * Idempotent, uses injectable clock, and locks rows with `FOR UPDATE SKIP LOCKED`.
+ * Scheduled job `payments.expire_pix` (ADR-004, F3b-01, evolved in F3b-05 AC-2):
+ * For `PENDING` Pix payments past `pix_expires_at`:
+ * 1. Confirms ONCE with `provider.getPayment()` before expiring.
+ * 2. If provider reports `PAID` (or another state), processes via `applyProviderPaymentSnapshot`
+ *    and NEVER marks `EXPIRED` (AC-2 race condition guard).
+ * 3. Only if provider still reports `PENDING`, transitions to `EXPIRED`.
+ * Bounded batch, isolated error handling per payment, `FOR UPDATE SKIP LOCKED`, injectable clock.
  */
 export async function runExpirePixPaymentsJob(
-  deps?: Pick<PaymentCommandDeps, "db" | "clock" | "batchSize">,
-): Promise<{ expiredCount: number; paymentIds: string[] }> {
+  deps?: PaymentCommandDeps,
+): Promise<ExpirePixPaymentsResultDto> {
   const db = deps?.db ?? getDb();
   const clock = deps?.clock ?? systemClock;
   const now = clock.now();
   const batchSize = deps?.batchSize ?? 50;
 
-  const paymentIds = await db.transaction(async (tx) => {
-    const dueRows = await tx
+  const candidates = await db
+    .select()
+    .from(payment)
+    .where(
+      and(
+        eq(payment.method, "pix"),
+        eq(payment.status, "PENDING"),
+        isNotNull(payment.pixExpiresAt),
+        lte(payment.pixExpiresAt, now),
+      ),
+    )
+    .orderBy(sql`${payment.pixExpiresAt} ASC`)
+    .limit(batchSize);
+
+  const expiredIds: string[] = [];
+  let paidCount = 0;
+  let updatedCount = 0;
+  let errorCount = 0;
+
+  for (const candidate of candidates) {
+    try {
+      const resolved = resolveProviderByName(candidate.provider, {
+        db,
+        clock,
+        env: deps?.env,
+        providers: deps?.providers,
+      });
+      if (isErr(resolved)) {
+        errorCount += 1;
+        logger.warn(
+          {
+            paymentId: candidate.id,
+            provider: candidate.provider,
+            errorCode: resolved.error.code,
+          },
+          "Skipping Pix expiration: provider unavailable",
+        );
+        continue;
+      }
+
+      // AC-2: ALWAYS check provider ONCE before marking EXPIRED
+      const snapshot = await resolved.value.getPayment(candidate.providerRef);
+
+      const outcome = await db.transaction(async (tx) => {
+        const [locked] = await tx
+          .select()
+          .from(payment)
+          .where(eq(payment.id, candidate.id))
+          .for("update", { skipLocked: true });
+
+        if (!locked || locked.status !== "PENDING") {
+          return "skipped" as const;
+        }
+
+        if (snapshot.status !== "PENDING") {
+          const applied = await applyProviderPaymentSnapshot(
+            tx,
+            locked,
+            snapshot,
+            {
+              now,
+              clock,
+              jobQueue: deps?.jobQueue,
+              source: "expire_pix",
+            },
+          );
+          return applied.outcome === "paid"
+            ? ("paid" as const)
+            : ("updated" as const);
+        }
+
+        assertValidPaymentTransition(locked.status, "EXPIRED");
+
+        await tx
+          .update(payment)
+          .set({
+            status: "EXPIRED",
+            updatedAt: now,
+          })
+          .where(eq(payment.id, locked.id));
+
+        await emitPaymentEvent(tx, {
+          type: "payment.expired",
+          paymentId: locked.id,
+          payload: {
+            orderId: locked.orderId,
+            provider: locked.provider,
+            method: locked.method,
+          },
+        });
+
+        await recordAudit(tx, {
+          actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
+          action: "payment.expired",
+          entityType: "payment",
+          entityId: locked.id,
+          payload: {
+            orderId: locked.orderId,
+            provider: locked.provider,
+          },
+        });
+
+        return "expired" as const;
+      });
+
+      if (outcome === "expired") {
+        expiredIds.push(candidate.id);
+      } else if (outcome === "paid") {
+        paidCount += 1;
+        updatedCount += 1;
+      } else if (outcome === "updated") {
+        updatedCount += 1;
+      }
+    } catch (error) {
+      errorCount += 1;
+      logger.warn(
+        {
+          paymentId: candidate.id,
+          provider: candidate.provider,
+          errorCode: sanitizeFailureCode(error),
+        },
+        "Failed to verify Pix status before expiration; will retry on next run",
+      );
+    }
+  }
+
+  return {
+    expiredCount: expiredIds.length,
+    paidCount,
+    updatedCount,
+    errorCount,
+    paymentIds: expiredIds,
+  };
+}
+
+/**
+ * Scheduled job `payments.reconcile` (every 5 min, F3b-05 AC-1):
+ * Queries `PENDING` / `IN_REVIEW` payments with `updated_at <= now - 2 min` (respecting backoff)
+ * via `provider.getPayment()` and applies changes through `applyProviderPaymentSnapshot`.
+ * Bounded batch, isolated errors with exponential backoff, `FOR UPDATE SKIP LOCKED`, injectable clock.
+ */
+export async function runReconcilePaymentsJob(
+  deps?: PaymentCommandDeps & { minAgeMs?: number },
+): Promise<ReconcilePaymentsResultDto> {
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+  const batchSize = deps?.batchSize ?? 50;
+  const minAgeMs = deps?.minAgeMs ?? DEFAULT_RECONCILE_MIN_AGE_MS;
+  const cutoff = new Date(now.getTime() - minAgeMs);
+
+  const candidates = await db
+    .select()
+    .from(payment)
+    .where(
+      and(
+        inArray(payment.status, ["PENDING", "IN_REVIEW"]),
+        lte(payment.updatedAt, cutoff),
+        or(
+          isNull(payment.reconcileNextAttemptAt),
+          lte(payment.reconcileNextAttemptAt, now),
+        ),
+      ),
+    )
+    .orderBy(asc(payment.updatedAt))
+    .limit(batchSize);
+
+  let checkedCount = 0;
+  let updatedCount = 0;
+  let paidCount = 0;
+  let errorCount = 0;
+
+  for (const candidate of candidates) {
+    checkedCount += 1;
+    try {
+      const resolved = resolveProviderByName(candidate.provider, {
+        db,
+        clock,
+        env: deps?.env,
+        providers: deps?.providers,
+      });
+      if (isErr(resolved)) {
+        throw new Error(resolved.error.code);
+      }
+
+      const snapshot = await resolved.value.getPayment(candidate.providerRef);
+
+      const applied = await db.transaction(async (tx) => {
+        const [locked] = await tx
+          .select()
+          .from(payment)
+          .where(eq(payment.id, candidate.id))
+          .for("update", { skipLocked: true });
+
+        if (
+          !locked ||
+          (locked.status !== "PENDING" && locked.status !== "IN_REVIEW")
+        ) {
+          return null;
+        }
+
+        return applyProviderPaymentSnapshot(tx, locked, snapshot, {
+          now,
+          clock,
+          jobQueue: deps?.jobQueue,
+          source: "reconcile",
+        });
+      });
+
+      if (applied) {
+        if (applied.outcome === "paid") {
+          paidCount += 1;
+          updatedCount += 1;
+        } else if (
+          applied.outcome === "updated" ||
+          applied.outcome === "needs_review" ||
+          applied.outcome === "refund_requested"
+        ) {
+          updatedCount += 1;
+        }
+      }
+    } catch (error) {
+      errorCount += 1;
+      const errorCode = sanitizeFailureCode(error);
+      await db.transaction(async (tx) => {
+        const [locked] = await tx
+          .select()
+          .from(payment)
+          .where(eq(payment.id, candidate.id))
+          .for("update", { skipLocked: true });
+        if (!locked) return;
+        const nextAttempts = locked.reconcileAttempts + 1;
+        const backoffMs = computeReconcileBackoffMs(nextAttempts);
+        await tx
+          .update(payment)
+          .set({
+            reconcileAttempts: nextAttempts,
+            reconcileNextAttemptAt: new Date(now.getTime() + backoffMs),
+          })
+          .where(eq(payment.id, locked.id));
+      });
+
+      logger.warn(
+        {
+          paymentId: candidate.id,
+          provider: candidate.provider,
+          errorCode,
+        },
+        "Payment reconciliation check failed; scheduled backoff",
+      );
+    }
+  }
+
+  return {
+    checkedCount,
+    updatedCount,
+    paidCount,
+    errorCount,
+  };
+}
+
+/**
+ * Internal helper invoked by `modules/orders` inside the SAME transaction when:
+ * - A paid online order is cancelled (full remaining balance, F3b-05 AC-5), or
+ * - A paid online order is revised downward (difference in cents, F3b-05 AC-6).
+ * Idempotent by `idempotencyKey`; locks payment row `FOR UPDATE`.
+ */
+export async function requestAutomaticOrderRefund(
+  tx: DbExecutor,
+  params: {
+    orderId: string;
+    unitId: string;
+    reason: "order_cancelled" | "order_adjusted";
+    idempotencyKey: string;
+    amountCents?: number;
+  },
+  deps?: { clock?: Clock; jobQueue?: JobQueue },
+): Promise<string | null> {
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+  const queue = deps?.jobQueue ?? defaultJobQueue;
+
+  const [existing] = await tx
+    .select({ id: refund.id })
+    .from(refund)
+    .where(eq(refund.idempotencyKey, params.idempotencyKey))
+    .limit(1);
+  if (existing) {
+    return existing.id;
+  }
+
+  const paidPayments = await tx
+    .select()
+    .from(payment)
+    .where(
+      and(
+        eq(payment.orderId, params.orderId),
+        inArray(payment.status, ["PAID", "PARTIALLY_REFUNDED"]),
+      ),
+    )
+    .orderBy(asc(payment.createdAt), asc(payment.id))
+    .for("update");
+
+  const targetPayment = paidPayments[0];
+  if (!targetPayment) {
+    return null;
+  }
+
+  const existingRefunds = await tx
+    .select({ amountCents: refund.amountCents, status: refund.status })
+    .from(refund)
+    .where(eq(refund.paymentId, targetPayment.id));
+
+  const balance = computeRefundableBalanceCents(
+    targetPayment.amountCents,
+    existingRefunds,
+  );
+  const requestedAmount =
+    params.amountCents !== undefined
+      ? Math.min(params.amountCents, balance)
+      : balance;
+
+  if (requestedAmount <= 0) {
+    return null;
+  }
+
+  ensureProcessRefundSchemaRegistered(queue);
+
+  const [inserted] = await tx
+    .insert(refund)
+    .values({
+      paymentId: targetPayment.id,
+      orderId: params.orderId,
+      amountCents: requestedAmount,
+      status: "requested",
+      idempotencyKey: params.idempotencyKey,
+      reason: params.reason,
+      requestedBy: PAYMENT_SYSTEM_ACTOR.id,
+      attempts: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoNothing({
+      target: refund.idempotencyKey,
+      where: sql`${refund.idempotencyKey} IS NOT NULL`,
+    })
+    .returning();
+
+  if (!inserted) {
+    const [raced] = await tx
+      .select({ id: refund.id })
+      .from(refund)
+      .where(eq(refund.idempotencyKey, params.idempotencyKey))
+      .limit(1);
+    return raced?.id ?? null;
+  }
+
+  await queue.enqueue(
+    tx,
+    PROCESS_REFUND_JOB_NAME,
+    { refundId: inserted.id },
+    {
+      dedupeKey: `${PROCESS_REFUND_JOB_NAME}:${inserted.id}:0`,
+      maxAttempts: 5,
+      runAt: now,
+    },
+  );
+
+  await emitPaymentEvent(tx, {
+    type: "refund.requested",
+    paymentId: targetPayment.id,
+    payload: {
+      refundId: inserted.id,
+      orderId: params.orderId,
+      unitId: params.unitId,
+      amountCents: inserted.amountCents,
+      reason: params.reason,
+    },
+  });
+
+  await recordAudit(tx, {
+    actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
+    action: "payment.refund_requested",
+    entityType: "refund",
+    entityId: inserted.id,
+    unitId: params.unitId,
+    payload: {
+      paymentId: targetPayment.id,
+      orderId: params.orderId,
+      amountCents: inserted.amountCents,
+      reason: params.reason,
+    },
+  });
+
+  return inserted.id;
+}
+
+/**
+ * Requests a manual full or partial refund for an order (F3b-05 AC-3, AC-7).
+ * - Authorized ONLY for unit `manager` or `admin` (`payment.refund`); cross-unit gets `NotFound` (404).
+ * - Locks the target `payment` row `FOR UPDATE` during balance computation to prevent concurrent
+ *   refunds from exceeding the paid amount.
+ * - Enqueues `payments.process_refund` in the same transaction.
+ */
+export async function requestRefund(
+  actor: PaymentActor,
+  rawInput: RequestRefundInput,
+  deps?: PaymentCommandDeps,
+): Promise<Result<RefundDto, PaymentError>> {
+  const parsed = requestRefundInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ?? "Dados de reembolso inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+  const queue = deps?.jobQueue ?? defaultJobQueue;
+
+  const orderCtx = await getOrderPaymentContext(input.orderId, { db, clock });
+  if (!orderCtx) {
+    return err({
+      code: "NotFound",
+      message: "Pedido não encontrado.",
+    });
+  }
+
+  const authz = authorizeStaffPaymentAction(
+    actor,
+    "payment.refund",
+    orderCtx.unitId,
+  );
+  if (isErr(authz)) {
+    return authz;
+  }
+
+  ensureProcessRefundSchemaRegistered(queue);
+
+  return db.transaction(async (tx) => {
+    if (input.idempotencyKey) {
+      const [existing] = await tx
+        .select()
+        .from(refund)
+        .where(eq(refund.idempotencyKey, input.idempotencyKey))
+        .limit(1);
+      if (existing) {
+        if (existing.orderId !== input.orderId) {
+          return err({
+            code: "Conflict",
+            message: "Chave de idempotência já utilizada por outro pedido.",
+          });
+        }
+        return ok(mapRefund(existing));
+      }
+    }
+
+    const paymentFilter = input.paymentId
+      ? and(
+          eq(payment.orderId, orderCtx.id),
+          eq(payment.id, input.paymentId),
+          inArray(payment.status, ["PAID", "PARTIALLY_REFUNDED"]),
+        )
+      : and(
+          eq(payment.orderId, orderCtx.id),
+          inArray(payment.status, ["PAID", "PARTIALLY_REFUNDED"]),
+        );
+
+    // Lock refundable payments deterministically to serialize concurrent refund requests (AC-3)
+    const refundablePayments = await tx
       .select()
       .from(payment)
-      .where(
-        and(
-          eq(payment.method, "pix"),
-          eq(payment.status, "PENDING"),
-          isNotNull(payment.pixExpiresAt),
-          lte(payment.pixExpiresAt, now),
-        ),
-      )
-      .orderBy(sql`${payment.pixExpiresAt} ASC`)
-      .limit(batchSize)
-      .for("update", { skipLocked: true });
+      .where(paymentFilter)
+      .orderBy(asc(payment.createdAt), asc(payment.id))
+      .for("update");
 
-    const expiredIds: string[] = [];
+    if (refundablePayments.length === 0) {
+      return err({
+        code: "InvalidState",
+        message: "Este pedido não possui pagamento elegível para reembolso.",
+      });
+    }
 
-    for (const row of dueRows) {
-      assertValidPaymentTransition(row.status, "EXPIRED");
+    let chosenPayment: PaymentRow | null = null;
+    let maxBalance = 0;
 
+    for (const candidate of refundablePayments) {
+      const existingRefunds = await tx
+        .select({ amountCents: refund.amountCents, status: refund.status })
+        .from(refund)
+        .where(eq(refund.paymentId, candidate.id));
+      const balance = computeRefundableBalanceCents(
+        candidate.amountCents,
+        existingRefunds,
+      );
+      if (balance > maxBalance) {
+        maxBalance = balance;
+      }
+      if (balance >= input.amountCents) {
+        chosenPayment = candidate;
+        break;
+      }
+    }
+
+    if (!chosenPayment) {
+      return err({
+        code: "ValidationError",
+        message:
+          maxBalance === 0
+            ? "Não há saldo reembolsável disponível para este pagamento."
+            : `Valor solicitado excede o saldo reembolsável disponível (${formatBrl(cents(maxBalance))}).`,
+      });
+    }
+
+    const [inserted] = await tx
+      .insert(refund)
+      .values({
+        paymentId: chosenPayment.id,
+        orderId: orderCtx.id,
+        amountCents: input.amountCents,
+        status: "requested",
+        idempotencyKey: input.idempotencyKey ?? null,
+        reason: input.reason,
+        requestedBy: actor.realm === "anon" ? "anon" : actor.id,
+        attempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    if (!inserted) {
+      throw new Error("Failed to insert refund row");
+    }
+
+    await queue.enqueue(
+      tx,
+      PROCESS_REFUND_JOB_NAME,
+      { refundId: inserted.id },
+      {
+        dedupeKey: `${PROCESS_REFUND_JOB_NAME}:${inserted.id}:0`,
+        maxAttempts: 5,
+        runAt: now,
+      },
+    );
+
+    await emitPaymentEvent(tx, {
+      type: "refund.requested",
+      paymentId: chosenPayment.id,
+      payload: {
+        refundId: inserted.id,
+        orderId: orderCtx.id,
+        unitId: orderCtx.unitId,
+        amountCents: inserted.amountCents,
+      },
+    });
+
+    await recordAudit(tx, {
+      actor: getPaymentActorAuditMeta(actor),
+      action: "payment.refund_requested",
+      entityType: "refund",
+      entityId: inserted.id,
+      unitId: orderCtx.unitId,
+      payload: {
+        paymentId: chosenPayment.id,
+        orderId: orderCtx.id,
+        amountCents: inserted.amountCents,
+      },
+    });
+
+    return ok(mapRefund(inserted));
+  });
+}
+
+/**
+ * Re-queues a definitively `failed` refund for another idempotent attempt (F3b-05 AC-8).
+ * Restricted to unit `manager` or `admin` (`payment.refund`; cross-unit returns `NotFound`).
+ */
+export async function retryRefund(
+  actor: PaymentActor,
+  rawInput: RetryRefundInput,
+  deps?: PaymentCommandDeps,
+): Promise<Result<RefundDto, PaymentError>> {
+  const parsed = retryRefundInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message: parsed.error.issues[0]?.message ?? "Reembolso inválido.",
+    });
+  }
+
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+  const queue = deps?.jobQueue ?? defaultJobQueue;
+
+  const [existing] = await db
+    .select()
+    .from(refund)
+    .where(eq(refund.id, parsed.data.refundId))
+    .limit(1);
+
+  if (!existing) {
+    return err({
+      code: "NotFound",
+      message: "Reembolso não encontrado.",
+    });
+  }
+
+  const orderCtx = await getOrderPaymentContext(existing.orderId, {
+    db,
+    clock,
+  });
+  if (!orderCtx) {
+    return err({
+      code: "NotFound",
+      message: "Reembolso não encontrado.",
+    });
+  }
+
+  const authz = authorizeStaffPaymentAction(
+    actor,
+    "payment.refund",
+    orderCtx.unitId,
+  );
+  if (isErr(authz)) {
+    return authz;
+  }
+
+  ensureProcessRefundSchemaRegistered(queue);
+
+  return db.transaction(async (tx) => {
+    const [lockedRefund] = await tx
+      .select()
+      .from(refund)
+      .where(eq(refund.id, parsed.data.refundId))
+      .for("update");
+
+    if (!lockedRefund) {
+      return err({ code: "NotFound", message: "Reembolso não encontrado." });
+    }
+
+    if (lockedRefund.status !== "failed") {
+      return err({
+        code: "InvalidState",
+        message: "Apenas reembolsos com falha podem ser reenviados.",
+      });
+    }
+
+    const [lockedPayment] = await tx
+      .select()
+      .from(payment)
+      .where(eq(payment.id, lockedRefund.paymentId))
+      .for("update");
+
+    if (
+      !lockedPayment ||
+      (lockedPayment.status !== "PAID" &&
+        lockedPayment.status !== "PARTIALLY_REFUNDED")
+    ) {
+      return err({
+        code: "InvalidState",
+        message: "O pagamento associado não aceita mais reembolso.",
+      });
+    }
+
+    const paymentRefunds = await tx
+      .select({ amountCents: refund.amountCents, status: refund.status })
+      .from(refund)
+      .where(eq(refund.paymentId, lockedPayment.id));
+
+    const availableBalance = computeRefundableBalanceCents(
+      lockedPayment.amountCents,
+      paymentRefunds,
+    );
+    if (lockedRefund.amountCents > availableBalance) {
+      return err({
+        code: "ValidationError",
+        message: `Saldo reembolsável insuficiente para reenviar (${formatBrl(cents(availableBalance))}).`,
+      });
+    }
+
+    assertValidRefundTransition(lockedRefund.status, "requested");
+
+    const [updated] = await tx
+      .update(refund)
+      .set({
+        status: "requested",
+        failureCode: null,
+        updatedAt: now,
+      })
+      .where(eq(refund.id, lockedRefund.id))
+      .returning();
+
+    if (!updated) {
+      throw new Error("Failed to update refund row on retry");
+    }
+
+    await queue.enqueue(
+      tx,
+      PROCESS_REFUND_JOB_NAME,
+      { refundId: updated.id },
+      {
+        dedupeKey: `${PROCESS_REFUND_JOB_NAME}:${updated.id}:retry:${updated.attempts}:${Math.floor(now.getTime() / 1_000)}`,
+        maxAttempts: 5,
+        runAt: now,
+      },
+    );
+
+    await emitPaymentEvent(tx, {
+      type: "refund.retried",
+      paymentId: lockedPayment.id,
+      payload: {
+        refundId: updated.id,
+        orderId: orderCtx.id,
+        unitId: orderCtx.unitId,
+        amountCents: updated.amountCents,
+        previousAttempts: updated.attempts,
+      },
+    });
+
+    await recordAudit(tx, {
+      actor: getPaymentActorAuditMeta(actor),
+      action: "payment.refund_retried",
+      entityType: "refund",
+      entityId: updated.id,
+      unitId: orderCtx.unitId,
+      payload: {
+        paymentId: lockedPayment.id,
+        orderId: orderCtx.id,
+        amountCents: updated.amountCents,
+      },
+    });
+
+    return ok(mapRefund(updated));
+  });
+}
+
+async function markRefundFailedDefinitively(
+  db: AppDatabase,
+  params: {
+    refundId: string;
+    paymentId: string;
+    orderId: string;
+    failureCode: string;
+    attemptNumber: number;
+    now: Date;
+    clock: Clock;
+    jobQueue?: JobQueue;
+  },
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(refund)
+      .where(eq(refund.id, params.refundId))
+      .for("update");
+    if (!locked || locked.status === "done" || locked.status === "failed") {
+      return;
+    }
+
+    assertValidRefundTransition(locked.status, "failed");
+
+    await tx
+      .update(refund)
+      .set({
+        status: "failed",
+        failureCode: params.failureCode,
+        updatedAt: params.now,
+      })
+      .where(eq(refund.id, locked.id));
+
+    const orderCtx = await getOrderPaymentContext(params.orderId, {
+      db: tx,
+      clock: params.clock,
+    });
+
+    await emitPaymentEvent(tx, {
+      type: "refund.failed",
+      paymentId: params.paymentId,
+      payload: {
+        refundId: locked.id,
+        orderId: params.orderId,
+        unitId: orderCtx?.unitId ?? null,
+        amountCents: locked.amountCents,
+        failureCode: params.failureCode,
+      },
+    });
+
+    await recordAudit(tx, {
+      actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
+      action: "payment.refund_failed",
+      entityType: "refund",
+      entityId: locked.id,
+      unitId: orderCtx?.unitId ?? null,
+      payload: {
+        paymentId: params.paymentId,
+        orderId: params.orderId,
+        amountCents: locked.amountCents,
+        failureCode: params.failureCode,
+      },
+    });
+
+    if (orderCtx) {
+      await enqueueOrderEmail(
+        tx,
+        {
+          template: "order.refund_failed_alert",
+          orderId: orderCtx.id,
+          revision: orderCtx.revision,
+          dedupeKey: `email:order.refund_failed_alert:${locked.id}:${params.attemptNumber}`,
+        },
+        params.jobQueue,
+      );
+    }
+  });
+}
+
+async function finalizeCompletedRefund(
+  db: AppDatabase,
+  params: {
+    refundId: string;
+    providerRefundRef: string;
+    now: Date;
+    clock: Clock;
+    jobQueue?: JobQueue;
+  },
+): Promise<ProcessRefundResultDto> {
+  return db.transaction(async (tx) => {
+    const [lockedRefund] = await tx
+      .select()
+      .from(refund)
+      .where(eq(refund.id, params.refundId))
+      .for("update");
+
+    if (!lockedRefund) {
+      return {
+        refundId: params.refundId,
+        outcome: "not_found",
+        providerRefundRef: null,
+      };
+    }
+
+    if (lockedRefund.status === "done") {
+      return {
+        refundId: lockedRefund.id,
+        outcome: "already_done",
+        providerRefundRef: lockedRefund.providerRef,
+      };
+    }
+
+    const [lockedPayment] = await tx
+      .select()
+      .from(payment)
+      .where(eq(payment.id, lockedRefund.paymentId))
+      .for("update");
+
+    if (!lockedPayment) {
+      return {
+        refundId: lockedRefund.id,
+        outcome: "not_found",
+        providerRefundRef: null,
+      };
+    }
+
+    assertValidRefundTransition(lockedRefund.status, "done");
+
+    await tx
+      .update(refund)
+      .set({
+        status: "done",
+        providerRef: params.providerRefundRef,
+        failureCode: null,
+        updatedAt: params.now,
+      })
+      .where(eq(refund.id, lockedRefund.id));
+
+    const allPaymentRefunds = await tx
+      .select({ amountCents: refund.amountCents, status: refund.status })
+      .from(refund)
+      .where(eq(refund.paymentId, lockedPayment.id));
+
+    const totalDoneOnPayment = allPaymentRefunds.reduce(
+      (sum, r) => (r.status === "done" ? sum + r.amountCents : sum),
+      0,
+    );
+
+    const targetPaymentStatus = nextPaymentRefundStatus(
+      lockedPayment.amountCents,
+      totalDoneOnPayment,
+    );
+
+    if (
+      targetPaymentStatus !== lockedPayment.status &&
+      canTransitionPayment(lockedPayment.status, targetPaymentStatus)
+    ) {
+      assertValidPaymentTransition(lockedPayment.status, targetPaymentStatus);
       await tx
         .update(payment)
         .set({
-          status: "EXPIRED",
-          updatedAt: now,
+          status: targetPaymentStatus,
+          updatedAt: params.now,
         })
-        .where(eq(payment.id, row.id));
+        .where(eq(payment.id, lockedPayment.id));
 
       await emitPaymentEvent(tx, {
-        type: "payment.expired",
-        paymentId: row.id,
+        type: "payment.status_changed",
+        paymentId: lockedPayment.id,
         payload: {
-          orderId: row.orderId,
-          provider: row.provider,
-          method: row.method,
+          orderId: lockedPayment.orderId,
+          provider: lockedPayment.provider,
+          fromStatus: lockedPayment.status,
+          toStatus: targetPaymentStatus,
+          source: "refund",
         },
       });
-
-      await recordAudit(tx, {
-        actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
-        action: "payment.expired",
-        entityType: "payment",
-        entityId: row.id,
-        payload: {
-          orderId: row.orderId,
-          provider: row.provider,
-        },
-      });
-
-      expiredIds.push(row.id);
     }
 
-    return expiredIds;
+    // Determine whether ALL paid payments for this order are now fully refunded
+    const orderPaidPayments = await tx
+      .select({
+        id: payment.id,
+        status: payment.status,
+        amountCents: payment.amountCents,
+      })
+      .from(payment)
+      .where(
+        and(
+          eq(payment.orderId, lockedPayment.orderId),
+          inArray(payment.status, ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"]),
+        ),
+      );
+
+    const orderRefunds = await tx
+      .select({ amountCents: refund.amountCents, status: refund.status })
+      .from(refund)
+      .where(eq(refund.orderId, lockedPayment.orderId));
+
+    const totalPaidOnOrder = orderPaidPayments.reduce(
+      (sum, p) => sum + p.amountCents,
+      0,
+    );
+    const totalDoneOnOrder = orderRefunds.reduce(
+      (sum, r) => (r.status === "done" ? sum + r.amountCents : sum),
+      0,
+    );
+    const hasInFlightRefund = orderRefunds.some(
+      (r) => r.status === "requested" || r.status === "pending",
+    );
+    const isFullOrderRefund =
+      totalPaidOnOrder > 0 &&
+      totalDoneOnOrder >= totalPaidOnOrder &&
+      !hasInFlightRefund;
+
+    const orderCtx = await getOrderPaymentContext(lockedPayment.orderId, {
+      db: tx,
+      clock: params.clock,
+    });
+
+    if (orderCtx) {
+      const orderRefundRes = await recordOrderRefund(
+        PAYMENT_SYSTEM_ACTOR,
+        {
+          orderId: orderCtx.id,
+          amountCents: lockedRefund.amountCents,
+          isFullOrderRefund,
+        },
+        {
+          db: tx as unknown as AppDatabase,
+          clock: params.clock,
+          jobQueue: params.jobQueue,
+        },
+      );
+      if (isErr(orderRefundRes)) {
+        logger.warn(
+          {
+            refundId: lockedRefund.id,
+            orderId: orderCtx.id,
+            errorCode: orderRefundRes.error.code,
+          },
+          "recordOrderRefund returned non-fatal error during refund finalization",
+        );
+      }
+
+      // Send customer `order.refund_done` email ONCE per completed refund (F3b-05 AC-5)
+      await enqueueOrderEmail(
+        tx,
+        {
+          template: "order.refund_done",
+          orderId: orderCtx.id,
+          revision: orderCtx.revision,
+          dedupeKey: `email:order.refund_done:${lockedRefund.id}`,
+        },
+        params.jobQueue,
+      );
+    }
+
+    await emitPaymentEvent(tx, {
+      type: "refund.done",
+      paymentId: lockedPayment.id,
+      payload: {
+        refundId: lockedRefund.id,
+        orderId: lockedPayment.orderId,
+        unitId: orderCtx?.unitId ?? null,
+        amountCents: lockedRefund.amountCents,
+        paymentStatus: targetPaymentStatus,
+      },
+    });
+
+    await recordAudit(tx, {
+      actor: getPaymentActorAuditMeta(PAYMENT_SYSTEM_ACTOR),
+      action: "payment.refund_done",
+      entityType: "refund",
+      entityId: lockedRefund.id,
+      unitId: orderCtx?.unitId ?? null,
+      payload: {
+        paymentId: lockedPayment.id,
+        orderId: lockedPayment.orderId,
+        amountCents: lockedRefund.amountCents,
+        paymentStatus: targetPaymentStatus,
+      },
+    });
+
+    return {
+      refundId: lockedRefund.id,
+      outcome: "done",
+      providerRefundRef: params.providerRefundRef,
+    };
+  });
+}
+
+/**
+ * Processes a `refund` (`payments.process_refund`, F3b-05 AC-4, AC-5, AC-6, AC-8):
+ * 1. Idempotent: if already `done` or `failed`, returns without calling the provider.
+ * 2. Pre-checks provider state via `getPayment()` and existing `refund.providerRef` BEFORE calling
+ *    `provider.refund()` so retries after a crash/timeout never double-refund (AC-4).
+ * 3. Calls `provider.refund()` with idempotency key derived strictly from `refund.id`.
+ * 4. On definitive failure (non-retriable or exhausted attempts), marks `failed` and alerts manager (AC-8).
+ */
+export async function processRefund(
+  refundId: string,
+  deps?: PaymentCommandDeps & { attempt?: number; maxAttempts?: number },
+): Promise<Result<ProcessRefundResultDto, PaymentError>> {
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+  const attempt = deps?.attempt ?? 1;
+  const maxAttempts = deps?.maxAttempts ?? 5;
+
+  const [refundRow] = await db
+    .select()
+    .from(refund)
+    .where(eq(refund.id, refundId))
+    .limit(1);
+
+  if (!refundRow) {
+    return ok({
+      refundId,
+      outcome: "not_found",
+      providerRefundRef: null,
+    });
+  }
+
+  if (refundRow.status === "done") {
+    return ok({
+      refundId: refundRow.id,
+      outcome: "already_done",
+      providerRefundRef: refundRow.providerRef,
+    });
+  }
+
+  if (refundRow.status === "failed") {
+    return ok({
+      refundId: refundRow.id,
+      outcome: "already_failed",
+      providerRefundRef: refundRow.providerRef,
+    });
+  }
+
+  const [paymentRow] = await db
+    .select()
+    .from(payment)
+    .where(eq(payment.id, refundRow.paymentId))
+    .limit(1);
+
+  if (!paymentRow) {
+    return ok({
+      refundId: refundRow.id,
+      outcome: "not_found",
+      providerRefundRef: null,
+    });
+  }
+
+  const resolved = resolveProviderByName(paymentRow.provider, {
+    db,
+    clock,
+    env: deps?.env,
+    providers: deps?.providers,
+  });
+  if (isErr(resolved)) {
+    if (attempt >= maxAttempts) {
+      await markRefundFailedDefinitively(db, {
+        refundId: refundRow.id,
+        paymentId: paymentRow.id,
+        orderId: refundRow.orderId,
+        failureCode: resolved.error.code,
+        attemptNumber: refundRow.attempts + 1,
+        now,
+        clock,
+        jobQueue: deps?.jobQueue,
+      });
+      return ok({
+        refundId: refundRow.id,
+        outcome: "failed",
+        providerRefundRef: null,
+      });
+    }
+    return resolved;
+  }
+
+  const provider = resolved.value;
+
+  // AC-4: Check provider state & existing `refund.providerRef` BEFORE calling `provider.refund()`
+  let alreadyRefundedAtProvider = false;
+  let existingProviderRefundRef = refundRow.providerRef;
+
+  try {
+    const providerSnapshot = await provider.getPayment(paymentRow.providerRef);
+    if (
+      existingProviderRefundRef !== null ||
+      providerSnapshot.status === "REFUNDED"
+    ) {
+      alreadyRefundedAtProvider = true;
+      existingProviderRefundRef =
+        existingProviderRefundRef ??
+        `provider_confirmed:${paymentRow.providerRef}`;
+    }
+  } catch (error) {
+    const isRetriable =
+      !(
+        error &&
+        typeof error === "object" &&
+        "retriable" in error &&
+        (error as { retriable?: unknown }).retriable === false
+      );
+    if (!isRetriable || attempt >= maxAttempts) {
+      await markRefundFailedDefinitively(db, {
+        refundId: refundRow.id,
+        paymentId: paymentRow.id,
+        orderId: refundRow.orderId,
+        failureCode: sanitizeFailureCode(error),
+        attemptNumber: refundRow.attempts + 1,
+        now,
+        clock,
+        jobQueue: deps?.jobQueue,
+      });
+      return ok({
+        refundId: refundRow.id,
+        outcome: "failed",
+        providerRefundRef: null,
+      });
+    }
+    throw error;
+  }
+
+  if (alreadyRefundedAtProvider && existingProviderRefundRef) {
+    const finalized = await finalizeCompletedRefund(db, {
+      refundId: refundRow.id,
+      providerRefundRef: existingProviderRefundRef,
+      now,
+      clock,
+      jobQueue: deps?.jobQueue,
+    });
+    return ok(finalized);
+  }
+
+  // Transition requested -> pending & increment attempts before calling provider.refund()
+  const attemptRecorded = await db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(refund)
+      .where(eq(refund.id, refundRow.id))
+      .for("update");
+    if (!locked || locked.status === "done" || locked.status === "failed") {
+      return null;
+    }
+
+    const nextAttempts = locked.attempts + 1;
+    if (locked.status === "requested") {
+      assertValidRefundTransition("requested", "pending");
+    }
+
+    await tx
+      .update(refund)
+      .set({
+        status: "pending",
+        attempts: nextAttempts,
+        updatedAt: now,
+      })
+      .where(eq(refund.id, locked.id));
+
+    return { attempts: nextAttempts };
   });
 
-  return {
-    expiredCount: paymentIds.length,
-    paymentIds,
-  };
+  if (!attemptRecorded) {
+    const [fresh] = await db
+      .select()
+      .from(refund)
+      .where(eq(refund.id, refundRow.id))
+      .limit(1);
+    return ok({
+      refundId: refundRow.id,
+      outcome: fresh?.status === "done" ? "already_done" : "already_failed",
+      providerRefundRef: fresh?.providerRef ?? null,
+    });
+  }
+
+  const refundIdempotencyKey = `refund:${refundRow.id}`;
+  let providerResult;
+  try {
+    providerResult = await provider.refund({
+      providerRef: paymentRow.providerRef,
+      amountCents: refundRow.amountCents,
+      idempotencyKey: refundIdempotencyKey,
+      reason: refundRow.reason,
+    });
+  } catch (error) {
+    const isRetriable =
+      !(
+        error &&
+        typeof error === "object" &&
+        "retriable" in error &&
+        (error as { retriable?: unknown }).retriable === false
+      );
+    const failureCode = sanitizeFailureCode(error);
+    logger.warn(
+      {
+        refundId: refundRow.id,
+        paymentId: paymentRow.id,
+        provider: paymentRow.provider,
+        attempt,
+        maxAttempts,
+        errorCode: failureCode,
+      },
+      "Provider refund call failed",
+    );
+
+    if (!isRetriable || attempt >= maxAttempts) {
+      await markRefundFailedDefinitively(db, {
+        refundId: refundRow.id,
+        paymentId: paymentRow.id,
+        orderId: refundRow.orderId,
+        failureCode,
+        attemptNumber: attemptRecorded.attempts,
+        now,
+        clock,
+        jobQueue: deps?.jobQueue,
+      });
+      return ok({
+        refundId: refundRow.id,
+        outcome: "failed",
+        providerRefundRef: null,
+      });
+    }
+
+    throw error;
+  }
+
+  if (providerResult.status === "failed") {
+    await markRefundFailedDefinitively(db, {
+      refundId: refundRow.id,
+      paymentId: paymentRow.id,
+      orderId: refundRow.orderId,
+      failureCode: "PROVIDER_REFUND_FAILED",
+      attemptNumber: attemptRecorded.attempts,
+      now,
+      clock,
+      jobQueue: deps?.jobQueue,
+    });
+    return ok({
+      refundId: refundRow.id,
+      outcome: "failed",
+      providerRefundRef: providerResult.providerRefundRef,
+    });
+  }
+
+  if (providerResult.status === "pending") {
+    await db
+      .update(refund)
+      .set({
+        providerRef: providerResult.providerRefundRef,
+        updatedAt: now,
+      })
+      .where(eq(refund.id, refundRow.id));
+
+    if (attempt >= maxAttempts) {
+      await markRefundFailedDefinitively(db, {
+        refundId: refundRow.id,
+        paymentId: paymentRow.id,
+        orderId: refundRow.orderId,
+        failureCode: "REFUND_PENDING_TIMEOUT",
+        attemptNumber: attemptRecorded.attempts,
+        now,
+        clock,
+        jobQueue: deps?.jobQueue,
+      });
+      return ok({
+        refundId: refundRow.id,
+        outcome: "failed",
+        providerRefundRef: providerResult.providerRefundRef,
+      });
+    }
+
+    throw new Error("REFUND_PENDING_RETRY");
+  }
+
+  const finalized = await finalizeCompletedRefund(db, {
+    refundId: refundRow.id,
+    providerRefundRef: providerResult.providerRefundRef,
+    now,
+    clock,
+    jobQueue: deps?.jobQueue,
+  });
+
+  return ok(finalized);
 }

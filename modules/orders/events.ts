@@ -84,6 +84,15 @@ export type OrderDomainEvent =
       };
     }
   | {
+      type: "order.refunded";
+      orderId: string;
+      payload: {
+        unitId: string;
+        refundedCents: number;
+        totalCents: number;
+      };
+    }
+  | {
       type: "order.expired";
       orderId: string;
       payload: {

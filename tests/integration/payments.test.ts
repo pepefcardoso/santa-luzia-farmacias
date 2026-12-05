@@ -436,12 +436,14 @@ describe.skipIf(!hasDatabase)(
       const expired = await runExpirePixPaymentsJob({
         db: ctx.appDb,
         clock: laterClock,
+        providers: { fake },
       });
       expect(expired.expiredCount).toBe(1);
       // Idempotent re-run
       const expiredAgain = await runExpirePixPaymentsJob({
         db: ctx.appDb,
         clock: laterClock,
+        providers: { fake },
       });
       expect(expiredAgain.expiredCount).toBe(0);
 

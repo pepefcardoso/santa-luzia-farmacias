@@ -1,4 +1,4 @@
-import type { PaymentStatus } from "./schema";
+import type { PaymentStatus, RefundStatus } from "./schema";
 
 export const PAYMENT_STATUSES: readonly PaymentStatus[] = [
   "PENDING",
@@ -73,4 +73,74 @@ export function assertValidPaymentTransition(
   if (!canTransitionPayment(from, to)) {
     throw new InvalidPaymentTransitionError(from, to);
   }
+}
+
+export const REFUND_STATUSES: readonly RefundStatus[] = [
+  "requested",
+  "pending",
+  "done",
+  "failed",
+] as const;
+
+export const TERMINAL_REFUND_STATUSES: ReadonlySet<RefundStatus> = new Set([
+  "done",
+]);
+
+/**
+ * Authoritative refund state machine transitions (F3b-05).
+ * `done` is terminal; `failed` may return to `requested` only via explicit staff retry.
+ */
+export const REFUND_TRANSITIONS: Readonly<
+  Record<RefundStatus, readonly RefundStatus[]>
+> = {
+  requested: ["pending", "done", "failed"],
+  pending: ["done", "failed"],
+  done: [],
+  failed: ["requested"],
+};
+
+export class InvalidRefundTransitionError extends Error {
+  readonly code = "InvalidRefundTransition" as const;
+  readonly from: RefundStatus;
+  readonly to: RefundStatus;
+
+  constructor(from: RefundStatus, to: RefundStatus) {
+    super(`Transição de reembolso inválida: ${from} → ${to}.`);
+    this.name = "InvalidRefundTransitionError";
+    this.from = from;
+    this.to = to;
+  }
+}
+
+export function isTerminalRefundStatus(status: RefundStatus): boolean {
+  return TERMINAL_REFUND_STATUSES.has(status);
+}
+
+export function canTransitionRefund(
+  from: RefundStatus,
+  to: RefundStatus,
+): boolean {
+  if (from === to) return false;
+  return REFUND_TRANSITIONS[from].includes(to);
+}
+
+export function assertValidRefundTransition(
+  from: RefundStatus,
+  to: RefundStatus,
+): void {
+  if (!canTransitionRefund(from, to)) {
+    throw new InvalidRefundTransitionError(from, to);
+  }
+}
+
+/**
+ * Computes the target payment status after completed refunds sum to `totalDoneRefundedCents`.
+ */
+export function nextPaymentRefundStatus(
+  paidAmountCents: number,
+  totalDoneRefundedCents: number,
+): "PAID" | "PARTIALLY_REFUNDED" | "REFUNDED" {
+  if (totalDoneRefundedCents <= 0) return "PAID";
+  if (totalDoneRefundedCents >= paidAmountCents) return "REFUNDED";
+  return "PARTIALLY_REFUNDED";
 }

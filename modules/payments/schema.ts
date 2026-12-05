@@ -78,6 +78,10 @@ export const payment = pgTable(
     failureCode: text("failure_code"),
     needsReview: boolean("needs_review").notNull().default(false),
     reviewReason: text("review_reason"),
+    reconcileAttempts: integer("reconcile_attempts").notNull().default(0),
+    reconcileNextAttemptAt: timestamp("reconcile_next_attempt_at", {
+      withTimezone: true,
+    }),
     idempotencyKey: text("idempotency_key").notNull().unique(),
     paidAt: timestamp("paid_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -99,8 +103,15 @@ export const payment = pgTable(
     index("payment_needs_review_idx")
       .on(table.needsReview)
       .where(sql`${table.needsReview} = true`),
+    index("payment_reconcile_due_idx")
+      .on(table.updatedAt)
+      .where(sql`${table.status} IN ('PENDING', 'IN_REVIEW')`),
     check("payment_amount_nonneg_chk", sql`${table.amountCents} >= 0`),
     check("payment_installments_pos_chk", sql`${table.installments} >= 1`),
+    check(
+      "payment_reconcile_attempts_nonneg_chk",
+      sql`${table.reconcileAttempts} >= 0`,
+    ),
   ],
 );
 
@@ -146,6 +157,9 @@ export const refund = pgTable(
     amountCents: integer("amount_cents").notNull(),
     status: refundStatusEnum("status").notNull().default("requested"),
     providerRef: text("provider_ref"),
+    idempotencyKey: text("idempotency_key"),
+    failureCode: text("failure_code"),
+    attempts: integer("attempts").notNull().default(0),
     reason: text("reason").notNull(),
     requestedBy: text("requested_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -158,7 +172,14 @@ export const refund = pgTable(
   (table) => [
     index("refund_payment_id_idx").on(table.paymentId),
     index("refund_order_id_idx").on(table.orderId),
+    uniqueIndex("refund_idempotency_key_uidx")
+      .on(table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    index("refund_pending_review_idx")
+      .on(table.status, table.createdAt)
+      .where(sql`${table.status} IN ('requested', 'failed')`),
     check("refund_amount_pos_chk", sql`${table.amountCents} > 0`),
+    check("refund_attempts_nonneg_chk", sql`${table.attempts} >= 0`),
   ],
 );
 

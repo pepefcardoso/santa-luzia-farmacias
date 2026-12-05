@@ -162,6 +162,7 @@ export function computeAllowedStaffOrderActions(
     order.status === "AWAITING_PAYMENT" &&
     order.paymentMode === "online" &&
     can("order.resend_payment_link");
+  const canRefund = can("payment.refund");
 
   return {
     canConfirm,
@@ -177,5 +178,6 @@ export function computeAllowedStaffOrderActions(
     canReopen,
     canRecordTrier,
     canResendPaymentLink,
+    canRefund,
   };
 }
