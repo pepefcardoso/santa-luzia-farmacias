@@ -16,6 +16,7 @@ import {
   parsePagBankEnv,
 } from "../env";
 import type { PaymentProvider } from "../provider";
+import { CieloPaymentProvider } from "./cielo";
 import { FakePaymentProvider } from "./fake/fake-provider";
 import { PagBankPaymentProvider } from "./pagbank";
 
@@ -129,19 +130,25 @@ export function resolveProviderByName(
   }
 
   if (providerName === "cielo") {
+    let cieloEnv;
     try {
-      parseCieloEnv(options?.env);
+      cieloEnv = parseCieloEnv(options?.env);
     } catch {
       return err({
         code: "ProviderNotConfigured",
         message: "Credenciais da Cielo não configuradas no ambiente.",
       });
     }
-    return err({
-      code: "ProviderNotSupported",
-      message:
-        "Adapter Cielo será habilitado na etapa F3b-04 (credenciais válidas).",
-    });
+    return ok(
+      new CieloPaymentProvider({
+        apiUrl: cieloEnv.CIELO_API_URL,
+        queryUrl: cieloEnv.CIELO_QUERY_URL,
+        merchantId: cieloEnv.CIELO_MERCHANT_ID,
+        merchantKey: cieloEnv.CIELO_MERCHANT_KEY,
+        pixProvider: cieloEnv.CIELO_ENV === "sandbox" ? "Cielo" : "Cielo2",
+        clock: options?.clock,
+      }),
+    );
   }
 
   return err({

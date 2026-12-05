@@ -60,12 +60,76 @@ export const pagbankEnvSchema = z
 
 export type PagBankEnv = z.infer<typeof pagbankEnvSchema>;
 
-export const cieloEnvSchema = z.object({
-  CIELO_MERCHANT_ID: z.string().min(8),
-  CIELO_MERCHANT_KEY: z.string().min(16),
-  CIELO_WEBHOOK_SECRET: z.string().min(16),
-  CIELO_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
-});
+function isCieloSandboxHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "apisandbox.cieloecommerce.cielo.com.br" ||
+    host === "apiquerysandbox.cieloecommerce.cielo.com.br" ||
+    host.includes("sandbox")
+  );
+}
+
+function validateCieloUrl(
+  urlStr: string,
+  env: "sandbox" | "production",
+  field: "CIELO_API_URL" | "CIELO_QUERY_URL",
+  ctx: z.RefinementCtx,
+): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    ctx.addIssue({
+      code: "custom",
+      path: [field],
+      message: `${field} must be a valid URL.`,
+    });
+    return;
+  }
+
+  if (parsed.protocol !== "https:") {
+    ctx.addIssue({
+      code: "custom",
+      path: [field],
+      message: `${field} must use https.`,
+    });
+    return;
+  }
+
+  const sandboxHost = isCieloSandboxHost(parsed.hostname);
+  if (env === "production" && sandboxHost) {
+    ctx.addIssue({
+      code: "custom",
+      path: [field],
+      message: `${field} cannot point to a sandbox host when CIELO_ENV=production.`,
+    });
+  }
+  if (env === "sandbox" && !sandboxHost) {
+    ctx.addIssue({
+      code: "custom",
+      path: [field],
+      message: `${field} must point to a sandbox host when CIELO_ENV=sandbox.`,
+    });
+  }
+}
+
+export const cieloEnvSchema = z
+  .object({
+    CIELO_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
+    CIELO_MERCHANT_ID: z.string().trim().min(8),
+    CIELO_MERCHANT_KEY: z.string().trim().min(16),
+    CIELO_API_URL: z.url(),
+    CIELO_QUERY_URL: z.url(),
+  })
+  .superRefine((val, ctx) => {
+    validateCieloUrl(val.CIELO_API_URL, val.CIELO_ENV, "CIELO_API_URL", ctx);
+    validateCieloUrl(
+      val.CIELO_QUERY_URL,
+      val.CIELO_ENV,
+      "CIELO_QUERY_URL",
+      ctx,
+    );
+  });
 
 export type CieloEnv = z.infer<typeof cieloEnvSchema>;
 

@@ -467,6 +467,29 @@ export async function handleProviderEvent(
     });
   }
 
+  // F3b-04 AC-2: Cielo notifications are unauthenticated hints. Ignore unknown PaymentIds
+  // silently (200) WITHOUT inserting into `payment_event` or enqueuing a job.
+  if (providerName === "cielo") {
+    const [knownPayment] = await db
+      .select({ id: payment.id })
+      .from(payment)
+      .where(
+        and(
+          eq(payment.provider, "cielo"),
+          eq(payment.providerRef, minimalPayload.providerRef),
+        ),
+      )
+      .limit(1);
+
+    if (!knownPayment) {
+      return ok({
+        accepted: true,
+        duplicate: false,
+        paymentEventId: null,
+      });
+    }
+  }
+
   ensureProcessEventSchemaRegistered(queue);
 
   const inserted = await db.transaction(async (tx) => {
