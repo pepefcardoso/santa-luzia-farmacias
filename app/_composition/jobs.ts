@@ -1,10 +1,17 @@
 import "server-only";
-import { getDb } from "@/lib/db/client";
+import { z } from "zod";
+import { getDb, type AppDatabase } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
 import { getEnv, type AppEnv } from "@/lib/env";
+import { logger } from "@/lib/logger";
 import type { Clock } from "@/lib/time";
 import {
+  cleanupOrphanMediaFiles,
+  purgeOldImportRows,
+} from "@/modules/catalog/commands";
+import {
   defaultJobQueue,
+  purgeOldJobsAndRateLimits,
   registerMaintenanceJobs,
   startWorker,
   stopWorker,
@@ -16,6 +23,12 @@ import {
 } from "@/modules/notifications/commands";
 import {
   mintAccessToken,
+  purgeExpiredOrderAccessTokens,
+  runExpirePendingOrdersJob,
+  runExpireReservationsJob,
+  runPickupHoldJob,
+  runPurgeExpiredInvoiceCpfs,
+  runSlaAlertsJob,
   VIEW_TOKEN_TTL_MS,
 } from "@/modules/orders/commands";
 import { ORDER_REASON_LABELS_PT } from "@/modules/orders/dto";
@@ -127,6 +140,160 @@ export function wireOrderEmailHandler(
   });
 }
 
+const emptyLifecyclePayloadSchema = z.object({}).strict();
+
+/**
+ * Registers all F3a-06 order lifecycle, privacy, and maintenance job handlers & schedules.
+ * Every handler is idempotent, receives its clock from `ctx.clock` (never `new Date()`),
+ * and runs as a singleton per schedule slot via deterministic `dedupe_key`.
+ */
+export function registerLifecycleJobs(
+  queue: JobQueue = defaultJobQueue,
+  deps?: {
+    db?: AppDatabase;
+    uploadsDir?: string;
+    batchSize?: number;
+  },
+): void {
+  queue.registerHandler(
+    "orders.expire_pending",
+    emptyLifecyclePayloadSchema,
+    async (_data, ctx) => {
+      await runExpirePendingOrdersJob({
+        db: deps?.db,
+        clock: ctx.clock,
+        jobQueue: queue,
+        batchSize: deps?.batchSize,
+      });
+    },
+    { timeoutMs: 60_000 },
+  );
+  queue.registerSchedule({
+    name: "orders.expire_pending",
+    every: "1m",
+  });
+
+  queue.registerHandler(
+    "orders.expire_reservations",
+    emptyLifecyclePayloadSchema,
+    async (_data, ctx) => {
+      await runExpireReservationsJob({
+        db: deps?.db,
+        clock: ctx.clock,
+        jobQueue: queue,
+        batchSize: deps?.batchSize,
+      });
+    },
+    { timeoutMs: 60_000 },
+  );
+  queue.registerSchedule({
+    name: "orders.expire_reservations",
+    every: "1m",
+  });
+
+  queue.registerHandler(
+    "orders.sla_alerts",
+    emptyLifecyclePayloadSchema,
+    async (_data, ctx) => {
+      await runSlaAlertsJob({
+        db: deps?.db,
+        clock: ctx.clock,
+        jobQueue: queue,
+        batchSize: deps?.batchSize,
+      });
+    },
+    { timeoutMs: 60_000 },
+  );
+  queue.registerSchedule({
+    name: "orders.sla_alerts",
+    every: "5m",
+  });
+
+  queue.registerHandler(
+    "orders.pickup_hold",
+    emptyLifecyclePayloadSchema,
+    async (_data, ctx) => {
+      await runPickupHoldJob({
+        db: deps?.db,
+        clock: ctx.clock,
+        jobQueue: queue,
+        batchSize: deps?.batchSize,
+      });
+    },
+    { timeoutMs: 60_000 },
+  );
+  queue.registerSchedule({
+    name: "orders.pickup_hold",
+    every: "15m",
+  });
+
+  queue.registerHandler(
+    "privacy.purge_cpf",
+    emptyLifecyclePayloadSchema,
+    async (_data, ctx) => {
+      await runPurgeExpiredInvoiceCpfs({
+        db: deps?.db,
+        clock: ctx.clock,
+        batchSize: deps?.batchSize,
+      });
+    },
+    { timeoutMs: 120_000 },
+  );
+  queue.registerSchedule({
+    name: "privacy.purge_cpf",
+    dailyAt: "03:15",
+  });
+
+  queue.registerHandler(
+    "maintenance.cleanup",
+    emptyLifecyclePayloadSchema,
+    async (_data, ctx) => {
+      const db = deps?.db;
+      const [tokens, jobsAndRl, importRows, orphanMedia] = await Promise.all([
+        purgeExpiredOrderAccessTokens({
+          db,
+          clock: ctx.clock,
+          batchSize: deps?.batchSize,
+        }),
+        purgeOldJobsAndRateLimits({
+          db,
+          clock: ctx.clock,
+          batchSize: deps?.batchSize,
+        }),
+        purgeOldImportRows({
+          db,
+          clock: ctx.clock,
+          batchSize: deps?.batchSize,
+        }),
+        cleanupOrphanMediaFiles({
+          db,
+          clock: ctx.clock,
+          uploadsDir: deps?.uploadsDir,
+          batchSize: deps?.batchSize,
+        }),
+      ]);
+
+      logger.info(
+        {
+          jobName: "maintenance.cleanup",
+          deletedAccessTokens: tokens.deletedCount,
+          deletedOldJobs: jobsAndRl.deletedJobsCount,
+          deletedRateLimits: jobsAndRl.deletedRateLimitsCount,
+          deletedImportRows: importRows.deletedCount,
+          deletedOrphanMedia: orphanMedia.deletedCount,
+          scannedOrphanMedia: orphanMedia.scannedCount,
+        },
+        "Daily maintenance cleanup finished",
+      );
+    },
+    { timeoutMs: 120_000 },
+  );
+  queue.registerSchedule({
+    name: "maintenance.cleanup",
+    dailyAt: "03:30",
+  });
+}
+
 /**
  * Registers all application jobs and starts the worker singleton once per Node.js process
  * (HMR-safe, with graceful SIGTERM shutdown).
@@ -146,6 +313,7 @@ export function startJobs(
 
   registerMaintenanceJobs();
   wireOrderEmailHandler();
+  registerLifecycleJobs();
   startWorker();
   state.started = true;
 

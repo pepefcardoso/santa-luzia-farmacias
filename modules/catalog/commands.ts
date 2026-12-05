@@ -1342,3 +1342,9 @@ export {
   uploadImportCsv,
   type ImportCommandDeps,
 } from "./import-commands";
+
+export {
+  cleanupOrphanMediaFiles,
+  purgeOldImportRows,
+  type OrphanMediaCleanupResult,
+} from "./cleanup";

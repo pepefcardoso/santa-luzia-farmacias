@@ -257,12 +257,20 @@ export function registerOrderEmailJobHandler(
       const legalFooter = await deps.getLegalFooterText();
       const totalBrl = formatBrl(cents(ctx.totalCents));
 
-      if (payload.template === "order.staff_new") {
+      if (
+        payload.template === "order.staff_new" ||
+        payload.template === "order.sla_breach" ||
+        payload.template === "order.pickup_hold_paid_alert"
+      ) {
         const recipients = await deps.getUnitNotifyEmails(ctx.unitId);
         if (recipients.length === 0) {
           log.warn(
-            { orderId: ctx.orderId, unitId: ctx.unitId },
-            "orders.notifyEmails is empty for unit; skipping staff_new email",
+            {
+              orderId: ctx.orderId,
+              unitId: ctx.unitId,
+              template: payload.template,
+            },
+            "orders.notifyEmails is empty for unit; skipping internal order email",
           );
           return;
         }
@@ -271,7 +279,7 @@ export function registerOrderEmailJobHandler(
           const sent = await sendEmail(
             {
               to: recipient,
-              template: "order.staff_new",
+              template: payload.template,
               data: {
                 contactName: ctx.unitName,
                 orderNumber: ctx.number,

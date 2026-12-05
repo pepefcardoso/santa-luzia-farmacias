@@ -12,7 +12,7 @@ Handlers registrados em `app/_composition/jobs.ts` (todos idempotentes, com rel�
 - `orders.sla_alerts` (5 min): `PENDING_CONFIRMATION` acima de `orders.confirmationSlaMinutes` úteis → e-mail `order.sla_breach` ao gerente da unidade, **uma vez** por pedido (dedupe por evento `order.sla_breached`).
 - `orders.pickup_hold` (15 min): pedido `READY` após `orders.pickupHoldHours`: se `pay_at_store` (não pago) → `CANCELLED` com motivo `no_show` e devolve estoque; se **pago** → apenas alerta ao gerente (nunca cancela/estorna sozinho).
 - `privacy.purge_cpf` (diário): zera `invoice_cpf_enc` de pedidos finalizados/cancelados há mais de `privacy.cpfRetentionDays`; auditoria com a contagem.
-- `maintenance.cleanup` (diário): tokens de acesso vencidos há > 30 dias, outbox enviado há > 90 dias, janelas antigas do rate limit, `import_row` com mais de 30 dias.
+- `maintenance.cleanup` (diário): tokens de acesso vencidos há > 30 dias, jobs concluídos/falhos há > 90 dias (e-mails usam a fila `job`, sem tabela `email_outbox` — `data-model.md`), janelas antigas do rate limit, `import_row` com mais de 30 dias.
   - **Mídia órfã:** remove de `UPLOADS_DIR` arquivos `{hash}-{320|640|1200}.webp` sem linha em `product_image` e com `mtime` > 7 dias. Percorre em lotes, tolera arquivo ausente e registra a contagem.
 - Tela `/admin/sistema/jobs` mostra a última execução de cada um.
 

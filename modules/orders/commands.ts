@@ -1665,6 +1665,12 @@ export async function expireOrder(
       if (isErr(authz)) return authz;
     }
 
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: deps?.expectedStatus,
+      expectedRevision: deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
     const items = await loadOrderItems(tx, current.id);
 
     // AC-12: idempotent when already EXPIRED
@@ -2753,3 +2759,18 @@ export {
   type MintAccessTokenResult,
   type RedeemedTokenResult,
 } from "./tokens";
+
+export {
+  purgeExpiredOrderAccessTokens,
+  runExpirePendingOrdersJob,
+  runExpireReservationsJob,
+  runPickupHoldJob,
+  runPurgeExpiredInvoiceCpfs,
+  runSlaAlertsJob,
+  type ExpirePendingResult,
+  type ExpireReservationsJobResult,
+  type LifecycleJobDeps,
+  type PickupHoldJobResult,
+  type PurgeCpfResult,
+  type SlaAlertsJobResult,
+} from "./lifecycle";

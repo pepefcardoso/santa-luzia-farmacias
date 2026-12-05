@@ -366,7 +366,9 @@ describe("F1-02: transactional email (transport, templates, env)", () => {
 
     for (const template of ORDER_EMAIL_TEMPLATE_NAMES) {
       const actionPath =
-        template === "order.staff_new"
+        template === "order.staff_new" ||
+        template === "order.sla_breach" ||
+        template === "order.pickup_hold_paid_alert"
           ? "/admin/pedidos/SL-000042"
           : `/acesso/${fakeToken}`;
 
