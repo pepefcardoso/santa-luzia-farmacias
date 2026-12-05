@@ -1,12 +1,12 @@
 import "server-only";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { headers as nextHeaders } from "next/headers";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb } from "@/lib/db/client";
 import type { AppDatabase, DbExecutor } from "@/lib/db/types";
 import { err, isErr, ok, type Result } from "@/lib/result";
 import { systemClock, type Clock } from "@/lib/time";
-import type { PrivacyEraser } from "@/modules/privacy/dto";
+import type { PrivacyEraser, PrivacyExporter } from "@/modules/privacy/dto";
 import {
   getCustomerAuth,
   type CustomerAuthInstance,
@@ -23,7 +23,7 @@ import {
   type CustomerAuthError,
   type CustomerSessionSummaryDto,
 } from "./dto";
-import { authorize, type Actor } from "./policies";
+import { authorize, type Actor, type ForbiddenError } from "./policies";
 import {
   customerAccount,
   customerAddress,
@@ -620,3 +620,110 @@ export const customerIdentityEraser: PrivacyEraser = {
       .where(eq(customerUser.id, customerId));
   },
 };
+
+/**
+ * Identity domain LGPD exporter (F3a-07 AC-3):
+ * Mirrors `customerIdentityEraser`. Called strictly from `app/_composition/privacy.ts`
+ * behind `withStaffAction("privacy.request_process")`.
+ * Returns ONLY subject profile + addresses — never password hashes, sessions, tokens,
+ * 2FA secrets, IP addresses, or user agents.
+ */
+export const customerIdentityExporter: PrivacyExporter = {
+  domain: "identity",
+  async exportCustomerData(db, customerId) {
+    const [userRow] = await db
+      .select({
+        id: customerUser.id,
+        name: customerUser.name,
+        email: customerUser.email,
+        phone: customerUser.phone,
+        emailVerified: customerUser.emailVerified,
+        createdAt: customerUser.createdAt,
+        anonymizedAt: customerUser.anonymizedAt,
+      })
+      .from(customerUser)
+      .where(eq(customerUser.id, customerId))
+      .limit(1);
+
+    const addressRows = await db
+      .select({
+        id: customerAddress.id,
+        label: customerAddress.label,
+        cep: customerAddress.cep,
+        street: customerAddress.street,
+        number: customerAddress.number,
+        complement: customerAddress.complement,
+        neighborhood: customerAddress.neighborhood,
+        city: customerAddress.city,
+        reference: customerAddress.reference,
+        isDefault: customerAddress.isDefault,
+        createdAt: customerAddress.createdAt,
+      })
+      .from(customerAddress)
+      .where(eq(customerAddress.customerId, customerId))
+      .orderBy(desc(customerAddress.isDefault), desc(customerAddress.createdAt));
+
+    return {
+      account: userRow
+        ? {
+            id: userRow.id,
+            name: userRow.name,
+            email: userRow.email,
+            phone: userRow.phone,
+            emailVerified: userRow.emailVerified,
+            createdAt: userRow.createdAt.toISOString(),
+            anonymizedAt: userRow.anonymizedAt
+              ? userRow.anonymizedAt.toISOString()
+              : null,
+          }
+        : null,
+      addresses: addressRows.map((a) => ({
+        id: a.id,
+        label: a.label,
+        cep: a.cep,
+        street: a.street,
+        number: a.number,
+        complement: a.complement,
+        neighborhood: a.neighborhood,
+        city: a.city,
+        reference: a.reference,
+        isDefault: a.isDefault,
+        createdAt: a.createdAt.toISOString(),
+      })),
+    };
+  },
+};
+
+/**
+ * Admin-only lookup of a customer account ID by normalized e-mail for LGPD processing (F3a-07).
+ * Authorized via `privacy.request_process` (admin only); returns ONLY `customerId | null`.
+ */
+export async function findCustomerIdByEmail(
+  actor: Actor,
+  rawEmail: string,
+  deps?: { db?: DbExecutor },
+): Promise<Result<string | null, ForbiddenError>> {
+  const authz = authorize(actor, "privacy.request_process");
+  if (isErr(authz)) {
+    return err(authz.error);
+  }
+
+  const normalized = rawEmail.trim().toLowerCase();
+  if (!normalized) {
+    return ok(null);
+  }
+
+  const db = deps?.db ?? getDb();
+  const [row] = await db
+    .select({ id: customerUser.id })
+    .from(customerUser)
+    .where(
+      and(
+        eq(customerUser.email, normalized),
+        isNull(customerUser.anonymizedAt),
+      ),
+    )
+    .limit(1);
+
+  return ok(row?.id ?? null);
+}

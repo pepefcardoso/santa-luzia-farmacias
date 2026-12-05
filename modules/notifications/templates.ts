@@ -395,5 +395,44 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
         }),
       };
     }
+
+    case "privacy.verify_request": {
+      const d = data as EmailTemplateDataMap["privacy.verify_request"];
+      return {
+        subject: "Confirme sua solicitação de privacidade — Santa Luzia Farmácias",
+        ...renderLayout({
+          title: "Confirme sua solicitação de privacidade",
+          greeting: "Olá,",
+          bodyParagraphs: [
+            `Recebemos uma solicitação de ${d.requestTypeLabel} de dados pessoais (LGPD) associada a este endereço de e-mail.`,
+            "Para confirmar sua identidade e encaminhar a solicitação à nossa equipe, clique no botão abaixo.",
+          ],
+          ctaLabel: "Confirmar solicitação",
+          ctaUrl: actionUrl,
+          footnote: `Este link é de uso único e expira em ${d.expiresInHours} horas. Se você não fez esta solicitação, ignore esta mensagem.`,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "privacy.request_done": {
+      const d = data as EmailTemplateDataMap["privacy.request_done"];
+      return {
+        subject: "Solicitação de privacidade concluída — Santa Luzia Farmácias",
+        ...renderLayout({
+          title: "Solicitação de privacidade concluída",
+          greeting: "Olá,",
+          bodyParagraphs: [
+            `Sua solicitação de ${d.requestTypeLabel} de dados pessoais (LGPD) foi concluída pela nossa equipe.`,
+            "Por segurança, este e-mail não contém anexos nem dados pessoais.",
+          ],
+          ctaLabel: "Consultar Política de Privacidade",
+          ctaUrl: actionUrl,
+          footnote:
+            "Em caso de dúvidas, entre em contato com o nosso canal de privacidade (DPO) informado na Política de Privacidade.",
+          footerText: d.legalFooter,
+        }),
+      };
+    }
   }
 }

@@ -1592,3 +1592,12 @@ export async function getAdminOrderUnitCounters(
 
   return authorizedUnitIds.map((uid) => byUnit.get(uid)!);
 }
+
+export {
+  exportOrderSubjectData,
+  getAdminCustomerDetail,
+  hasOpenOrdersForSubject,
+  listAdminCustomers,
+  type AdminCustomerQueryError,
+  type OrderSubjectRef,
+} from "./customer-queries";

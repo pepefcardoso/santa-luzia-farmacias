@@ -7,11 +7,12 @@ import { err, isErr, ok, type Result } from "@/lib/result";
 import { defaultJobQueue } from "@/modules/jobs/commands";
 import type { JobQueue } from "@/modules/jobs/dto";
 import {
+  emailJobPayloadSchema,
   ORDER_EMAIL_JOB_NAME,
-  orderEmailJobPayloadSchema,
   sendEmailInputSchema,
   type EmailTemplateName,
   type OrderEmailTemplateName,
+  type PrivacyEmailTemplateName,
   type SendEmailError,
   type SendEmailInput,
   type SendEmailSuccess,
@@ -162,13 +163,41 @@ function ensureOrderEmailSchemaRegistered(queue: JobQueue): void {
   }
   queue.registerHandler(
     ORDER_EMAIL_JOB_NAME,
-    orderEmailJobPayloadSchema,
+    emailJobPayloadSchema,
     async () => {
       throw new Error("ORDER_EMAIL_HANDLER_NOT_WIRED");
     },
     { timeoutMs: 30_000 },
   );
   registeredEmailQueues.add(queue);
+}
+
+/**
+ * Enqueues a privacy LGPD e-mail on the Postgres job queue inside the caller's
+ * transaction (F3a-07). Payload contains ONLY `privacyRequestId` and template name —
+ * zero PII and zero tokens (ADR-010, ADR-012).
+ */
+export async function enqueuePrivacyEmail(
+  exec: DbExecutor,
+  input: {
+    template: PrivacyEmailTemplateName;
+    privacyRequestId: string;
+  },
+  queue: JobQueue = defaultJobQueue,
+): Promise<{ id: string | null; deduped: boolean }> {
+  ensureOrderEmailSchemaRegistered(queue);
+  return queue.enqueue(
+    exec,
+    ORDER_EMAIL_JOB_NAME,
+    {
+      template: input.template,
+      privacyRequestId: input.privacyRequestId,
+    },
+    {
+      dedupeKey: `email:${input.template}:${input.privacyRequestId}`,
+      maxAttempts: 6,
+    },
+  );
 }
 
 /**
@@ -215,6 +244,13 @@ export interface OrderEmailHandlerContext {
   reasonLabel: string | null;
 }
 
+export interface PrivacyEmailHandlerContext {
+  privacyRequestId: string;
+  contactEmail: string;
+  type: "export" | "erasure";
+  status: "pending_verification" | "open" | "in_progress" | "done" | "rejected";
+}
+
 export interface OrderEmailHandlerDeps {
   loadOrderEmailContext: (
     orderId: string,
@@ -225,6 +261,12 @@ export interface OrderEmailHandlerDeps {
   ) => Promise<{ rawToken: string }>;
   getLegalFooterText: () => Promise<string>;
   getUnitNotifyEmails: (unitId: string) => Promise<string[]>;
+  loadPrivacyEmailContext?: (
+    privacyRequestId: string,
+  ) => Promise<PrivacyEmailHandlerContext | null>;
+  mintPrivacyVerifyToken?: (
+    privacyRequestId: string,
+  ) => Promise<{ rawToken: string; expiresInHours: number } | null>;
   sendEmailDeps?: SendEmailDeps;
   logger?: Logger;
 }
@@ -243,8 +285,92 @@ export function registerOrderEmailJobHandler(
 
   queue.registerHandler(
     ORDER_EMAIL_JOB_NAME,
-    orderEmailJobPayloadSchema,
+    emailJobPayloadSchema,
     async (payload) => {
+      if ("privacyRequestId" in payload) {
+        if (!deps.loadPrivacyEmailContext) {
+          log.warn(
+            {
+              privacyRequestId: payload.privacyRequestId,
+              template: payload.template,
+            },
+            "Privacy email context loader not configured; skipping",
+          );
+          return;
+        }
+
+        const pCtx = await deps.loadPrivacyEmailContext(
+          payload.privacyRequestId,
+        );
+        if (!pCtx) {
+          log.warn(
+            {
+              privacyRequestId: payload.privacyRequestId,
+              template: payload.template,
+            },
+            "Privacy request not found while sending email; skipping",
+          );
+          return;
+        }
+
+        // Skip if contact email was already pseudonymized (e.g. erasure completed)
+        if (!pCtx.contactEmail.includes("@") || pCtx.contactEmail.startsWith("hmac:")) {
+          return;
+        }
+
+        const legalFooter = await deps.getLegalFooterText();
+        const requestTypeLabel =
+          pCtx.type === "export"
+            ? "exportação"
+            : "exclusão/anonimização";
+
+        if (payload.template === "privacy.verify_request") {
+          if (pCtx.status !== "pending_verification" || !deps.mintPrivacyVerifyToken) {
+            return;
+          }
+          const minted = await deps.mintPrivacyVerifyToken(
+            pCtx.privacyRequestId,
+          );
+          if (!minted) {
+            return;
+          }
+          const sent = await sendEmail(
+            {
+              to: pCtx.contactEmail,
+              template: "privacy.verify_request",
+              data: {
+                requestTypeLabel,
+                actionPath: `/privacidade/solicitacao/confirmar/${minted.rawToken}`,
+                expiresInHours: minted.expiresInHours,
+                legalFooter,
+              },
+            },
+            deps.sendEmailDeps,
+          );
+          if (isErr(sent)) {
+            throw new Error(sent.error.code);
+          }
+          return;
+        }
+
+        const sent = await sendEmail(
+          {
+            to: pCtx.contactEmail,
+            template: "privacy.request_done",
+            data: {
+              requestTypeLabel,
+              actionPath: "/privacidade",
+              legalFooter,
+            },
+          },
+          deps.sendEmailDeps,
+        );
+        if (isErr(sent)) {
+          throw new Error(sent.error.code);
+        }
+        return;
+      }
+
       const ctx = await deps.loadOrderEmailContext(payload.orderId);
       if (!ctx) {
         log.warn(
