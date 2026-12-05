@@ -9,6 +9,8 @@ import {
   getStaffSessionState,
   resolveActiveAdminUnit,
 } from "@/modules/identity/queries";
+import type { ProviderCredentialsStatusDto } from "@/modules/payments/dto";
+import { getPaymentCredentialsSummary } from "@/modules/payments/queries";
 import type {
   SettingRecordDto,
   UnitCheckoutReadinessReport,
@@ -24,6 +26,7 @@ import { AdminShell } from "../AdminShell";
 import {
   SettingsConsole,
   type GlobalOrderSettingsBundle,
+  type PaymentSettingsBundle,
   type StockSettingsBundle,
   type StoreLegalSettingsBundle,
   type UnitOrderSettingsBundle,
@@ -76,6 +79,7 @@ export default async function AdminSettingsPage() {
     allowedUnitIds.some((unitId) =>
       isOk(authorize(actor, "settings.notification_manage", { unitId })),
     );
+  const canManagePayments = isOk(authorize(actor, "settings.payment_manage"));
 
   if (
     !canManageLegal &&
@@ -83,7 +87,8 @@ export default async function AdminSettingsPage() {
     !canManageStoreEnabled &&
     !canManageCheckoutEnabled &&
     !canManageStockSettings &&
-    !canManageOrderPolicy
+    !canManageOrderPolicy &&
+    !canManagePayments
   ) {
     redirect("/admin");
   }
@@ -142,11 +147,31 @@ export default async function AdminSettingsPage() {
     maxItemsPerOrder,
     maxOpenPerCustomer,
     confirmationMode,
+    pixEnabled,
+    cardEnabled,
+    pixProvider,
+    cardProvider,
+    pixTtlMinutes,
   ] = await Promise.all([
     getSettingWithMeta("orders.maxItemsPerOrder", { fresh: true }),
     getSettingWithMeta("orders.maxOpenPerCustomer", { fresh: true }),
     getSettingWithMeta("orders.confirmationMode", { fresh: true }),
+    getSettingWithMeta("payments.pix.enabled", { fresh: true }),
+    getSettingWithMeta("payments.card.enabled", { fresh: true }),
+    getSettingWithMeta("payments.pix.provider", { fresh: true }),
+    getSettingWithMeta("payments.card.provider", { fresh: true }),
+    getSettingWithMeta("payments.pixTtlMinutes", { fresh: true }),
   ]);
+
+  const paymentSettings: PaymentSettingsBundle = {
+    pixEnabled,
+    cardEnabled,
+    pixProvider,
+    cardProvider,
+    pixTtlMinutes,
+  };
+  const paymentCredentials: ProviderCredentialsStatusDto =
+    getPaymentCredentialsSummary();
 
   const checkoutEntries = await Promise.all(
     units.map(
@@ -263,12 +288,15 @@ export default async function AdminSettingsPage() {
         canManageOrderPolicy={canManageOrderPolicy}
         canManageConfirmationMode={canManageConfirmationMode}
         canManageOrderNotifications={canManageOrderNotifications}
+        canManagePayments={canManagePayments}
         isAdmin={actor.isAdmin}
         storeLegal={storeLegal}
         stockSettings={stockSettings}
         globalOrderSettings={globalOrderSettings}
         orderSettingsByUnit={orderSettingsByUnit}
         checkoutReadinessByUnit={checkoutReadinessByUnit}
+        paymentSettings={paymentSettings}
+        paymentCredentials={paymentCredentials}
         storeEnabled={storeEnabled}
         checkoutByUnit={checkoutByUnit}
         units={units}

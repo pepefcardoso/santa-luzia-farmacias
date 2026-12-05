@@ -37,6 +37,11 @@ import {
 } from "@/modules/orders/commands";
 import { ORDER_REASON_LABELS_PT } from "@/modules/orders/dto";
 import { loadOrderEmailContext } from "@/modules/orders/queries";
+import {
+  registerPaymentProcessEventHandler,
+  runExpirePixPaymentsJob,
+} from "@/modules/payments/commands";
+import { EXPIRE_PIX_PAYMENTS_JOB_NAME } from "@/modules/payments/dto";
 import { mintPrivacyVerifyToken } from "@/modules/privacy/commands";
 import { loadPrivacyEmailContext } from "@/modules/privacy/queries";
 import {
@@ -363,6 +368,26 @@ export function registerLifecycleJobs(
   queue.registerSchedule({
     name: "maintenance.cleanup",
     dailyAt: "03:30",
+  });
+
+  // F3b-01: Payment webhook event processor + Pix expiration schedule (ADR-004)
+  registerPaymentProcessEventHandler(queue, { db: deps?.db });
+
+  queue.registerHandler(
+    EXPIRE_PIX_PAYMENTS_JOB_NAME,
+    emptyLifecyclePayloadSchema,
+    async (_data, ctx) => {
+      await runExpirePixPaymentsJob({
+        db: deps?.db,
+        clock: ctx.clock,
+        batchSize: deps?.batchSize,
+      });
+    },
+    { timeoutMs: 60_000 },
+  );
+  queue.registerSchedule({
+    name: EXPIRE_PIX_PAYMENTS_JOB_NAME,
+    every: "1m",
   });
 }
 

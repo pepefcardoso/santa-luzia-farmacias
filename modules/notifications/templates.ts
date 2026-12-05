@@ -375,6 +375,24 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
       };
     }
 
+    case "order.payment_divergence_alert": {
+      const d = data as EmailTemplateDataMap["order.payment_divergence_alert"];
+      return {
+        subject: `Alerta financeiro: divergência de pagamento no pedido ${d.orderNumber} (${d.unitName})`,
+        ...renderLayout({
+          title: `Revisão de pagamento necessária — ${d.orderNumber}`,
+          greeting: `Gerência ${d.unitName},`,
+          bodyParagraphs: [
+            `Foi detectada uma divergência de pagamento no pedido ${d.orderNumber} (valor do pedido: ${d.totalBrl}) na unidade ${d.unitName}.`,
+            "O pedido foi sinalizado para revisão manual ou estorno pendente. Acesse o painel administrativo para verificar e tratar a ocorrência.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
     case "order.cancelled": {
       const d = data as EmailTemplateDataMap["order.cancelled"];
       const reasonText = d.reasonLabel

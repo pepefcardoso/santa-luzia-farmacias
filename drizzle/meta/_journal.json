@@ -127,6 +127,13 @@
       "when": 1796443200000,
       "tag": "0017_f3a_08_push_subscription",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796466479923,
+      "tag": "0018_f3b_01_payments",
+      "breakpoints": true
     }
   ]
 }
