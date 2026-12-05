@@ -6,11 +6,57 @@ import type {
   ProviderCredentialsStatusDto,
 } from "./dto";
 
-export const pagbankEnvSchema = z.object({
-  PAGBANK_API_TOKEN: z.string().min(10),
-  PAGBANK_WEBHOOK_SECRET: z.string().min(16),
-  PAGBANK_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
-});
+function isPagBankSandboxHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "sandbox.api.pagseguro.com" || host.includes("sandbox");
+}
+
+export const pagbankEnvSchema = z
+  .object({
+    PAGBANK_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
+    PAGBANK_BASE_URL: z.url(),
+    PAGBANK_TOKEN: z.string().min(10),
+  })
+  .superRefine((val, ctx) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(val.PAGBANK_BASE_URL);
+    } catch {
+      ctx.addIssue({
+        code: "custom",
+        path: ["PAGBANK_BASE_URL"],
+        message: "PAGBANK_BASE_URL must be a valid URL.",
+      });
+      return;
+    }
+
+    if (parsed.protocol !== "https:") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["PAGBANK_BASE_URL"],
+        message: "PAGBANK_BASE_URL must use https.",
+      });
+      return;
+    }
+
+    const sandboxHost = isPagBankSandboxHost(parsed.hostname);
+    if (val.PAGBANK_ENV === "production" && sandboxHost) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["PAGBANK_BASE_URL"],
+        message:
+          "PAGBANK_BASE_URL cannot point to a sandbox host when PAGBANK_ENV=production.",
+      });
+    }
+    if (val.PAGBANK_ENV === "sandbox" && !sandboxHost) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["PAGBANK_BASE_URL"],
+        message:
+          "PAGBANK_BASE_URL must point to a sandbox host when PAGBANK_ENV=sandbox.",
+      });
+    }
+  });
 
 export type PagBankEnv = z.infer<typeof pagbankEnvSchema>;
 

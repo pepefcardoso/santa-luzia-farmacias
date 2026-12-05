@@ -163,6 +163,7 @@ export type PaymentErrorCode =
   | "PaymentMethodDisabled"
   | "ProviderNotConfigured"
   | "ProviderNotSupported"
+  | "ProviderError"
   | "InvalidSignature"
   | "InvalidPayload"
   | "UnknownProvider"

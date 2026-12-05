@@ -1,5 +1,6 @@
 import "server-only";
 import type { DbExecutor } from "@/lib/db/types";
+import { getEnv } from "@/lib/env";
 import { err, ok, type Result } from "@/lib/result";
 import { systemClock, type Clock } from "@/lib/time";
 import { getSetting } from "@/modules/settings/queries";
@@ -16,6 +17,7 @@ import {
 } from "../env";
 import type { PaymentProvider } from "../provider";
 import { FakePaymentProvider } from "./fake/fake-provider";
+import { PagBankPaymentProvider } from "./pagbank";
 
 export interface ProviderRegistryOptions {
   db?: DbExecutor;
@@ -105,19 +107,25 @@ export function resolveProviderByName(
   }
 
   if (providerName === "pagbank") {
+    let pagbankEnv;
     try {
-      parsePagBankEnv(options?.env);
+      pagbankEnv = parsePagBankEnv(options?.env);
     } catch {
       return err({
         code: "ProviderNotConfigured",
         message: "Credenciais do PagBank não configuradas no ambiente.",
       });
     }
-    return err({
-      code: "ProviderNotSupported",
-      message:
-        "Adapter PagBank será habilitado na etapa F3b-03 (credenciais válidas).",
-    });
+    const appUrl =
+      options?.env?.NEXT_PUBLIC_APP_URL ?? getEnv().NEXT_PUBLIC_APP_URL;
+    return ok(
+      new PagBankPaymentProvider({
+        baseUrl: pagbankEnv.PAGBANK_BASE_URL,
+        token: pagbankEnv.PAGBANK_TOKEN,
+        appUrl,
+        clock: options?.clock,
+      }),
+    );
   }
 
   if (providerName === "cielo") {

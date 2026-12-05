@@ -356,6 +356,14 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
       pagbankInOtherModule.some((m) => m.ruleId === "no-restricted-imports"),
     ).toBe(true);
 
+    const realPagBankDtoOutside = await lintSnippet(
+      'import type { PagBankOrderResponseDto } from "@/modules/payments/providers/pagbank/dto";\nexport type W = PagBankOrderResponseDto;\n',
+      "modules/payments/commands.ts",
+    );
+    expect(
+      realPagBankDtoOutside.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
     const registryInPaymentsCmd = await lintSnippet(
       'import { resolveProviderForMethod } from "./providers/registry";\nexport const fn = resolveProviderForMethod;\n',
       "modules/payments/commands.ts",

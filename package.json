@@ -15,6 +15,7 @@
     "test": "vitest run --project unit",
     "test:int": "vitest run --project integration --no-file-parallelism",
     "test:e2e": "playwright test",
+    "test:sandbox:pagbank": "tsx --conditions=react-server scripts/pagbank-sandbox.ts",
     "db:bootstrap": "tsx scripts/db-bootstrap.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",

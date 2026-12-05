@@ -1,0 +1,14 @@
+{
+  "id": "CHAR_00000000-0000-4000-8000-000000000301",
+  "reference_id": "order:00000000-0000-4000-8000-000000000001:pix:1",
+  "status": "CANCELED",
+  "amount": {
+    "value": 4590,
+    "currency": "BRL",
+    "summary": {
+      "total": 4590,
+      "paid": 4590,
+      "refunded": 4590
+    }
+  }
+}

@@ -3,11 +3,12 @@ import {
   getProviderCredentialsStatus,
   hasProviderCredentials,
   parseFakePaymentEnv,
+  parsePagBankEnv,
 } from "./env";
 import { resolveProviderByName } from "./providers/registry";
 
-describe("F3b-01 payment provider env & registry guards", () => {
-  it("validates credentials lazily per provider without exposing values", () => {
+describe("F3b-01 / F3b-03 payment provider env & registry guards", () => {
+  it("AC-7: validates credentials lazily per provider without exposing values or blocking startup when disabled", () => {
     const emptyEnv = { NODE_ENV: "development" };
     expect(getProviderCredentialsStatus(emptyEnv)).toEqual({
       pagbank: false,
@@ -16,10 +17,16 @@ describe("F3b-01 payment provider env & registry guards", () => {
       isProduction: false,
     });
 
+    // Disabled PagBank without credentials does not prevent resolving fake in dev
+    const fakeRes = resolveProviderByName("fake", { env: emptyEnv });
+    expect(fakeRes.ok).toBe(true);
+
     const pagbankOnly = {
       NODE_ENV: "production",
-      PAGBANK_API_TOKEN: "pb_token_1234567890",
-      PAGBANK_WEBHOOK_SECRET: "pb_webhook_secret_1234567890",
+      PAGBANK_ENV: "production",
+      PAGBANK_BASE_URL: "https://api.pagseguro.com",
+      PAGBANK_TOKEN: "pb_token_1234567890",
+      NEXT_PUBLIC_APP_URL: "https://santaluziafarmacias.com.br",
     };
     expect(getProviderCredentialsStatus(pagbankOnly)).toEqual({
       pagbank: true,
@@ -30,6 +37,50 @@ describe("F3b-01 payment provider env & registry guards", () => {
     expect(hasProviderCredentials("pagbank", pagbankOnly)).toBe(true);
     expect(hasProviderCredentials("cielo", pagbankOnly)).toBe(false);
     expect(hasProviderCredentials("fake", pagbankOnly)).toBe(false);
+
+    const resolvedPagBank = resolveProviderByName("pagbank", {
+      env: pagbankOnly,
+    });
+    expect(resolvedPagBank.ok).toBe(true);
+    if (resolvedPagBank.ok) {
+      expect(resolvedPagBank.value.name).toBe("pagbank");
+    }
+  });
+
+  it("F3b-03: enforces https and prevents sandbox/production host mismatch on PAGBANK_BASE_URL", () => {
+    expect(() =>
+      parsePagBankEnv({
+        PAGBANK_ENV: "sandbox",
+        PAGBANK_BASE_URL: "http://sandbox.api.pagseguro.com",
+        PAGBANK_TOKEN: "pb_token_1234567890",
+      }),
+    ).toThrow(/PAGBANK_BASE_URL/);
+
+    expect(() =>
+      parsePagBankEnv({
+        PAGBANK_ENV: "production",
+        PAGBANK_BASE_URL: "https://sandbox.api.pagseguro.com",
+        PAGBANK_TOKEN: "pb_token_1234567890",
+      }),
+    ).toThrow(/PAGBANK_BASE_URL/);
+
+    expect(() =>
+      parsePagBankEnv({
+        PAGBANK_ENV: "sandbox",
+        PAGBANK_BASE_URL: "https://api.pagseguro.com",
+        PAGBANK_TOKEN: "pb_token_1234567890",
+      }),
+    ).toThrow(/PAGBANK_BASE_URL/);
+
+    const validSandbox = parsePagBankEnv({
+      PAGBANK_ENV: "sandbox",
+      PAGBANK_BASE_URL: "https://sandbox.api.pagseguro.com",
+      PAGBANK_TOKEN: "pb_token_1234567890",
+    });
+    expect(validSandbox.PAGBANK_ENV).toBe("sandbox");
+    expect(validSandbox.PAGBANK_BASE_URL).toBe(
+      "https://sandbox.api.pagseguro.com",
+    );
   });
 
   it("forbids fake provider in production", () => {
