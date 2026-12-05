@@ -39,9 +39,14 @@ import { ORDER_REASON_LABELS_PT } from "@/modules/orders/dto";
 import { loadOrderEmailContext } from "@/modules/orders/queries";
 import {
   registerPaymentProcessEventHandler,
+  registerPaymentProcessRefundHandler,
   runExpirePixPaymentsJob,
+  runReconcilePaymentsJob,
 } from "@/modules/payments/commands";
-import { EXPIRE_PIX_PAYMENTS_JOB_NAME } from "@/modules/payments/dto";
+import {
+  EXPIRE_PIX_PAYMENTS_JOB_NAME,
+  RECONCILE_PAYMENTS_JOB_NAME,
+} from "@/modules/payments/dto";
 import { mintPrivacyVerifyToken } from "@/modules/privacy/commands";
 import { loadPrivacyEmailContext } from "@/modules/privacy/queries";
 import {
@@ -393,8 +398,9 @@ export function registerLifecycleJobs(
     dailyAt: "03:30",
   });
 
-  // F3b-01: Payment webhook event processor + Pix expiration schedule (ADR-004)
+  // F3b-01 & F3b-05: Payment webhook processor, refund processor, Pix expiration (1m), and reconciliation (5m)
   registerPaymentProcessEventHandler(queue, { db: deps?.db });
+  registerPaymentProcessRefundHandler(queue, { db: deps?.db });
 
   queue.registerHandler(
     EXPIRE_PIX_PAYMENTS_JOB_NAME,
@@ -403,6 +409,7 @@ export function registerLifecycleJobs(
       await runExpirePixPaymentsJob({
         db: deps?.db,
         clock: ctx.clock,
+        jobQueue: queue,
         batchSize: deps?.batchSize,
       });
     },
@@ -411,6 +418,24 @@ export function registerLifecycleJobs(
   queue.registerSchedule({
     name: EXPIRE_PIX_PAYMENTS_JOB_NAME,
     every: "1m",
+  });
+
+  queue.registerHandler(
+    RECONCILE_PAYMENTS_JOB_NAME,
+    emptyLifecyclePayloadSchema,
+    async (_data, ctx) => {
+      await runReconcilePaymentsJob({
+        db: deps?.db,
+        clock: ctx.clock,
+        jobQueue: queue,
+        batchSize: deps?.batchSize,
+      });
+    },
+    { timeoutMs: 60_000 },
+  );
+  queue.registerSchedule({
+    name: RECONCILE_PAYMENTS_JOB_NAME,
+    every: "5m",
   });
 }
 

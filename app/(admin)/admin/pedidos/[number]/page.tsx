@@ -1,10 +1,11 @@
 import { notFound, redirect } from "next/navigation";
-import { isErr } from "@/lib/result";
+import { isErr, isOk } from "@/lib/result";
 import {
   getStaffSessionState,
   resolveActiveAdminUnit,
 } from "@/modules/identity/queries";
 import { getStaffOrderDetail } from "@/modules/orders/queries";
+import { getOrderPaymentsForStaff } from "@/modules/payments/queries";
 import { AdminShell } from "../../AdminShell";
 import { OrderDetailClient } from "./OrderDetailClient";
 
@@ -41,9 +42,15 @@ export default async function AdminOrderDetailPage({
     redirect("/admin/pedidos");
   }
 
+  const paymentsRes = await getOrderPaymentsForStaff(actor, detailRes.value.id);
+  const paymentsPanel = isOk(paymentsRes) ? paymentsRes.value : null;
+
   return (
     <AdminShell actor={actor} unitState={unitState} currentPath="/admin/pedidos">
-      <OrderDetailClient order={detailRes.value} />
+      <OrderDetailClient
+        order={detailRes.value}
+        paymentsPanel={paymentsPanel}
+      />
     </AdminShell>
   );
 }

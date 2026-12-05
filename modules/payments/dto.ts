@@ -65,6 +65,8 @@ export const paymentEventMinimalPayloadSchema = z
 
 export const PROCESS_PAYMENT_EVENT_JOB_NAME = "payments.process_event";
 export const EXPIRE_PIX_PAYMENTS_JOB_NAME = "payments.expire_pix";
+export const RECONCILE_PAYMENTS_JOB_NAME = "payments.reconcile";
+export const PROCESS_REFUND_JOB_NAME = "payments.process_refund";
 
 export const processPaymentEventJobPayloadSchema = z
   .object({
@@ -75,6 +77,78 @@ export const processPaymentEventJobPayloadSchema = z
 export type ProcessPaymentEventJobPayload = z.infer<
   typeof processPaymentEventJobPayloadSchema
 >;
+
+export const processRefundJobPayloadSchema = z
+  .object({
+    refundId: z.uuid(),
+  })
+  .strict();
+
+export type ProcessRefundJobPayload = z.infer<
+  typeof processRefundJobPayloadSchema
+>;
+
+export const requestRefundInputSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  amountCents: z
+    .number()
+    .int("O valor do reembolso deve ser um número inteiro em centavos.")
+    .positive("O valor do reembolso deve ser maior que zero."),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Informe o motivo do reembolso (mínimo 3 caracteres).")
+    .max(200, "Motivo do reembolso muito longo."),
+  paymentId: z.uuid("Pagamento inválido.").optional(),
+  idempotencyKey: z.string().trim().min(1).max(160).optional(),
+});
+
+export type RequestRefundInput = z.infer<typeof requestRefundInputSchema>;
+
+export const retryRefundInputSchema = z.object({
+  refundId: z.uuid("Reembolso inválido."),
+});
+
+export type RetryRefundInput = z.infer<typeof retryRefundInputSchema>;
+
+export const listPaymentPendenciesInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida.").optional(),
+});
+
+export type ListPaymentPendenciesInput = z.infer<
+  typeof listPaymentPendenciesInputSchema
+>;
+
+export const PAYMENT_STATUS_LABELS_PT: Readonly<Record<PaymentStatus, string>> = {
+  PENDING: "Aguardando pagamento",
+  IN_REVIEW: "Em análise",
+  PAID: "Pago",
+  FAILED: "Falhou",
+  EXPIRED: "Expirado",
+  CANCELLED: "Cancelado",
+  PARTIALLY_REFUNDED: "Reembolsado parcialmente",
+  REFUNDED: "Reembolsado",
+};
+
+export const REFUND_STATUS_LABELS_PT: Readonly<Record<RefundStatus, string>> = {
+  requested: "Solicitado",
+  pending: "Em processamento",
+  done: "Concluído",
+  failed: "Falhou",
+};
+
+export const PAYMENT_PROVIDER_LABELS_PT: Readonly<
+  Record<PaymentProviderName, string>
+> = {
+  pagbank: "PagBank",
+  cielo: "Cielo",
+  fake: "Simulador (teste)",
+};
+
+export const PAYMENT_METHOD_LABELS_PT: Readonly<Record<PaymentMethod, string>> = {
+  pix: "Pix",
+  credit_card: "Cartão de crédito",
+};
 
 export interface PaymentDto {
   id: string;
@@ -103,10 +177,95 @@ export interface RefundDto {
   amountCents: number;
   status: RefundStatus;
   providerRef: string | null;
+  idempotencyKey: string | null;
+  failureCode: string | null;
+  attempts: number;
   reason: string;
   requestedBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OrderPaymentsPanelDto {
+  orderId: string;
+  payments: PaymentDto[];
+  refunds: Array<
+    RefundDto & {
+      canRetry: boolean;
+    }
+  >;
+  paidTotalCents: number;
+  refundedDoneCents: number;
+  refundPendingCents: number;
+  refundableBalanceCents: number;
+  canRequestRefund: boolean;
+}
+
+export interface PaymentPendencyRefundItemDto {
+  id: string;
+  paymentId: string;
+  orderId: string;
+  orderNumber: string;
+  unitId: string;
+  unitName: string;
+  provider: PaymentProviderName;
+  amountCents: number;
+  status: RefundStatus;
+  reason: string;
+  failureCode: string | null;
+  attempts: number;
+  createdAt: string;
+  updatedAt: string;
+  canRetry: boolean;
+}
+
+export interface PaymentPendencyReviewItemDto {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  unitId: string;
+  unitName: string;
+  provider: PaymentProviderName;
+  method: PaymentMethod;
+  status: PaymentStatus;
+  amountCents: number;
+  reviewReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentPendenciesDto {
+  stuckRequestedRefunds: PaymentPendencyRefundItemDto[];
+  failedRefunds: PaymentPendencyRefundItemDto[];
+  needsReviewPayments: PaymentPendencyReviewItemDto[];
+  generatedAt: string;
+}
+
+export interface ReconcilePaymentsResultDto {
+  checkedCount: number;
+  updatedCount: number;
+  paidCount: number;
+  errorCount: number;
+}
+
+export interface ExpirePixPaymentsResultDto {
+  expiredCount: number;
+  paidCount: number;
+  updatedCount: number;
+  errorCount: number;
+  paymentIds: string[];
+}
+
+export interface ProcessRefundResultDto {
+  refundId: string;
+  outcome:
+    | "not_found"
+    | "already_done"
+    | "already_failed"
+    | "done"
+    | "pending"
+    | "failed";
+  providerRefundRef: string | null;
 }
 
 export interface PaymentStatusDto {
@@ -259,3 +418,14 @@ export {
   computeRemainingSeconds,
   formatCountdown,
 } from "./pix-helpers";
+
+export {
+  computeDoneRefundedCents,
+  computePendingRefundedCents,
+  computeReconcileBackoffMs,
+  computeRefundableBalanceCents,
+  DEFAULT_RECONCILE_MIN_AGE_MS,
+  isPaymentDueForReconcile,
+  selectPaymentsDueForReconcile,
+  STUCK_REFUND_THRESHOLD_MS,
+} from "./refund-helpers";

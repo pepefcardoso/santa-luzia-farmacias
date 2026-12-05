@@ -416,7 +416,8 @@ export function registerOrderEmailJobHandler(
         payload.template === "order.staff_new" ||
         payload.template === "order.sla_breach" ||
         payload.template === "order.pickup_hold_paid_alert" ||
-        payload.template === "order.payment_divergence_alert"
+        payload.template === "order.payment_divergence_alert" ||
+        payload.template === "order.refund_failed_alert"
       ) {
         const recipients = await deps.getUnitNotifyEmails(ctx.unitId);
         if (recipients.length === 0) {
@@ -431,6 +432,11 @@ export function registerOrderEmailJobHandler(
           return;
         }
 
+        const internalActionPath =
+          payload.template === "order.refund_failed_alert"
+            ? "/admin/pagamentos/pendencias"
+            : `/admin/pedidos/${encodeURIComponent(ctx.number)}`;
+
         for (const recipient of recipients) {
           const sent = await sendEmail(
             {
@@ -443,7 +449,7 @@ export function registerOrderEmailJobHandler(
                 unitName: ctx.unitName,
                 unitPhone: ctx.unitPhone,
                 pickupHoldHours: ctx.pickupHoldHours,
-                actionPath: `/admin/pedidos/${encodeURIComponent(ctx.number)}`,
+                actionPath: internalActionPath,
                 legalFooter,
               },
             },

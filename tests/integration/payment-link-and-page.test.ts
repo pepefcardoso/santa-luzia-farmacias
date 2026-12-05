@@ -354,6 +354,7 @@ describe.skipIf(!hasDb)(
       const expiredRun = await runExpirePixPaymentsJob({
         db: ctx.appDb,
         clock,
+        providers: { fake },
       });
       expect(expiredRun.expiredCount).toBe(1);
       expect(expiredRun.paymentIds).toContain(pix1.id);

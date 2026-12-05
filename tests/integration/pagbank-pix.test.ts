@@ -489,6 +489,7 @@ describe.skipIf(!hasDatabase)(
       const expired = await runExpirePixPaymentsJob({
         db: ctx.appDb,
         clock: laterClock,
+        providers: { pagbank: provider },
       });
       expect(expired.expiredCount).toBe(1);
       expect(expired.paymentIds).toContain(created.value.id);

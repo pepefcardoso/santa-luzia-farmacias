@@ -387,6 +387,7 @@ export interface StaffOrderAllowedActionsDto {
   canReopen: boolean;
   canRecordTrier: boolean;
   canResendPaymentLink: boolean;
+  canRefund: boolean;
 }
 
 export interface StaffOrderHistoryEntryDto extends OrderStatusHistoryDto {
