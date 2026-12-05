@@ -39,6 +39,8 @@ const SHARED_CSP_DIRECTIVES = [
   "img-src 'self' data: https://api.qrserver.com",
   "font-src 'self'",
   "connect-src 'self'",
+  "worker-src 'self'",
+  "manifest-src 'self'",
   "frame-src 'none'",
   "object-src 'none'",
   "base-uri 'self'",

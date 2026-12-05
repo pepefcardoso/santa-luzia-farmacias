@@ -29,7 +29,10 @@ import {
 } from "@/modules/inventory/commands";
 import { getAvailabilityMap } from "@/modules/inventory/queries";
 import type { JobQueue } from "@/modules/jobs/dto";
-import { enqueueOrderEmail } from "@/modules/notifications/commands";
+import {
+  enqueueOrderEmail,
+  enqueueOrderPush,
+} from "@/modules/notifications/commands";
 import { recordConsent } from "@/modules/privacy/commands";
 import { getSetting } from "@/modules/settings/queries";
 import {
@@ -70,7 +73,11 @@ import {
   type ReviseOrderInput,
 } from "./dto";
 import { emitOrderEvent } from "./events";
-import { emailsForTransition, toWhatsAppNumber } from "./notifications";
+import {
+  emailsForTransition,
+  shouldEnqueueOrderPush,
+  toWhatsAppNumber,
+} from "./notifications";
 import {
   authorizeStaffOrderAction,
   getOrderActorMeta,
@@ -713,6 +720,15 @@ export async function createOrder(
       await enqueueOrderEmail(
         tx,
         { template, orderId: created.id, revision: 0 },
+        deps?.jobQueue,
+      );
+    }
+
+    // F3a-08: enqueue optional staff Web Push inside the same transaction (no PII in job payload)
+    if (shouldEnqueueOrderPush(null, "PENDING_CONFIRMATION")) {
+      await enqueueOrderPush(
+        tx,
+        { orderId: created.id, unitId: created.unitId },
         deps?.jobQueue,
       );
     }

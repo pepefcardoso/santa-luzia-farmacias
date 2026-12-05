@@ -120,6 +120,13 @@
       "when": 1796439600000,
       "tag": "0016_f3a_06_order_access_token_delete_grant",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796443200000,
+      "tag": "0017_f3a_08_push_subscription",
+      "breakpoints": true
     }
   ]
 }

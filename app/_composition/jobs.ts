@@ -4,11 +4,13 @@ import { getDb, type AppDatabase } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
 import { getEnv, type AppEnv } from "@/lib/env";
 import { logger } from "@/lib/logger";
+import { isOk } from "@/lib/result";
 import type { Clock } from "@/lib/time";
 import {
   cleanupOrphanMediaFiles,
   purgeOldImportRows,
 } from "@/modules/catalog/commands";
+import { listStaffTeam } from "@/modules/identity/queries";
 import {
   defaultJobQueue,
   purgeOldJobsAndRateLimits,
@@ -19,6 +21,8 @@ import {
 import type { JobQueue } from "@/modules/jobs/dto";
 import {
   registerOrderEmailJobHandler,
+  registerOrderPushJobHandler,
+  type PushTransport,
   type SendEmailDeps,
 } from "@/modules/notifications/commands";
 import {
@@ -143,6 +147,68 @@ export function wireOrderEmailHandler(
     mintPrivacyVerifyToken: async (privacyRequestId) =>
       mintPrivacyVerifyToken(privacyRequestId, { db: getExec() }),
     sendEmailDeps: deps?.sendEmailDeps,
+  });
+}
+
+const SYSTEM_PUSH_RESOLVER_ACTOR = {
+  realm: "staff",
+  id: "system:push-dispatcher",
+  name: "Sistema",
+  email: "system@localhost.localdomain",
+  role: "admin",
+  unitIds: [],
+  isAdmin: true,
+} as const;
+
+/**
+ * Wires the `notifications.send_push` handler on a `JobQueue` with cross-module callbacks
+ * (so `modules/notifications` never imports `modules/orders` or `modules/identity/schema`, F3a-08).
+ * Recipients: active staff assigned to the order's unit in `staff_unit`, plus active `admin`s
+ * (per `docs/security/permissions.md` and `docs/design/data-model.md`).
+ */
+export function wireOrderPushHandler(
+  queue: JobQueue = defaultJobQueue,
+  deps?: {
+    db?: DbExecutor;
+    clock?: Clock;
+    transport?: PushTransport;
+    env?: Record<string, string | undefined>;
+    rateLimit?: { limit: number; windowSeconds: number };
+  },
+): void {
+  const getExec = () => deps?.db ?? getDb();
+
+  registerOrderPushJobHandler(queue, {
+    loadOrderPushContext: async (orderId) => {
+      const ctx = await loadOrderEmailContext(orderId, { db: getExec() });
+      if (!ctx) return null;
+      return {
+        orderId: ctx.orderId,
+        number: ctx.number,
+        unitId: ctx.unitId,
+        unitName: ctx.unitName,
+      };
+    },
+    resolveUnitStaffIds: async (unitId) => {
+      const teamRes = await listStaffTeam(SYSTEM_PUSH_RESOLVER_ACTOR, {
+        db: getExec(),
+        clock: deps?.clock,
+      });
+      if (!isOk(teamRes)) {
+        return [];
+      }
+      return teamRes.value.members
+        .filter(
+          (member) =>
+            member.active &&
+            (member.role === "admin" || member.unitIds.includes(unitId)),
+        )
+        .map((member) => member.id);
+    },
+    db: deps?.db,
+    transport: deps?.transport,
+    env: deps?.env,
+    rateLimit: deps?.rateLimit,
   });
 }
 
@@ -319,6 +385,7 @@ export function startJobs(
 
   registerMaintenanceJobs();
   wireOrderEmailHandler();
+  wireOrderPushHandler();
   registerLifecycleJobs();
   startWorker();
   state.started = true;

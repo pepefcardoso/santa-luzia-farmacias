@@ -2,13 +2,19 @@
 
 import { useActionState } from "react";
 import { Button, FormField, Input, Toast } from "@/app/_ui";
+import type { StaffPushStatusDto } from "@/modules/notifications/dto";
 import {
   changeOwnPasswordAction,
   regenerateBackupCodesAction,
   revokeOtherSessionsAction,
 } from "./actions";
+import { PushAlertsSection } from "./PushAlertsSection";
 
-export function AccountSecurityForms() {
+export function AccountSecurityForms({
+  pushStatus,
+}: {
+  pushStatus?: StaffPushStatusDto;
+}) {
   const [pwdState, pwdAction, isChangingPwd] = useActionState(
     changeOwnPasswordAction,
     null,
@@ -156,6 +162,10 @@ export function AccountSecurityForms() {
           </Button>
         </form>
       </section>
+
+      {pushStatus?.configured ? (
+        <PushAlertsSection pushStatus={pushStatus} />
+      ) : null}
     </div>
   );
 }
