@@ -96,6 +96,17 @@ export function emailsForTransition(
 }
 
 /**
+ * Returns true when an order transition triggers the optional staff Web Push job
+ * (`notifications.send_push`), reusing the exact same point as `order.staff_new` (F3a-08).
+ */
+export function shouldEnqueueOrderPush(
+  from: OrderStatus | null,
+  to: OrderStatus,
+): boolean {
+  return from === null && to === "PENDING_CONFIRMATION";
+}
+
+/**
  * Normalizes a Brazilian phone number to `55 + DDD + digits` for `https://wa.me/...` links (F3a-02 AC-14).
  * Accepts 10–11 local digits (or 12–13 digits already prefixed with `55`).
  */

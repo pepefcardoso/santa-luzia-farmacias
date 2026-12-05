@@ -15,6 +15,11 @@ import {
   regenerateBackupCodesSchema,
   selectAdminUnitSchema,
 } from "@/modules/identity/dto";
+import { subscribePush, unsubscribePush } from "@/modules/notifications/commands";
+import {
+  pushSubscriptionInputSchema,
+  unsubscribePushInputSchema,
+} from "@/modules/notifications/dto";
 
 const emptySchema = z.object({});
 
@@ -49,5 +54,31 @@ export const revokeOtherSessionsAction = withStaffAction(
   "catalog.view_public",
   emptySchema,
   async ({ actor }) => revokeOtherOwnStaffSessions(actor),
+  { audit: false },
+);
+
+export const subscribePushAction = withStaffAction(
+  "catalog.view_public",
+  pushSubscriptionInputSchema,
+  async ({ actor, input }) => {
+    const result = await subscribePush(actor, input);
+    if (isOk(result)) {
+      revalidatePath("/admin/conta");
+    }
+    return result;
+  },
+  { audit: false },
+);
+
+export const unsubscribePushAction = withStaffAction(
+  "catalog.view_public",
+  unsubscribePushInputSchema,
+  async ({ actor, input }) => {
+    const result = await unsubscribePush(actor, input);
+    if (isOk(result)) {
+      revalidatePath("/admin/conta");
+    }
+    return result;
+  },
   { audit: false },
 );

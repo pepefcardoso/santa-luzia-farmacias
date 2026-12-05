@@ -288,4 +288,30 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
       insideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
     ).toBe(false);
   });
+
+  it("F3a-08: restricts web-push imports to modules/notifications/**", async () => {
+    const outsideMsgs = await lintSnippet(
+      'import { sendNotification } from "web-push";\nexport const x = sendNotification;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(
+      outsideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const appOutsideMsgs = await lintSnippet(
+      'import { sendNotification } from "web-push";\nexport const x = sendNotification;\n',
+      "app/bad-push.ts",
+    );
+    expect(
+      appOutsideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const insideMsgs = await lintSnippet(
+      'import { sendNotification } from "web-push";\nexport const x = sendNotification;\n',
+      "modules/notifications/push.ts",
+    );
+    expect(
+      insideMsgs.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(false);
+  });
 });

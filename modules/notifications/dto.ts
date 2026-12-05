@@ -299,3 +299,156 @@ export interface SendEmailError {
   code: "INVALID_INPUT" | "CONFIG_ERROR" | "DELIVERY_FAILED";
   message: string;
 }
+
+// ---------------------------------------------------------------------------
+// Optional Staff Web Push (F3a-08)
+// ---------------------------------------------------------------------------
+
+export const ORDER_PUSH_JOB_NAME = "notifications.send_push";
+
+export const MAX_PUSH_SUBSCRIPTIONS_PER_STAFF = 5;
+
+const BASE64_URL_OR_STD_REGEX = /^[A-Za-z0-9+/_=-]+$/;
+
+/**
+ * Job payload for `notifications.send_push` (F3a-08).
+ * Strictly contains ONLY IDs — zero PII, zero endpoints, zero keys.
+ */
+export const orderPushJobPayloadSchema = z
+  .object({
+    orderId: z.uuid(),
+    unitId: z.uuid(),
+  })
+  .strict();
+
+export type OrderPushJobPayload = z.infer<typeof orderPushJobPayloadSchema>;
+
+/**
+ * Validated browser PushSubscription input for `subscribePush` (F3a-08).
+ * Endpoint MUST be https and within safe size limits.
+ */
+export const pushSubscriptionInputSchema = z.object({
+  endpoint: z
+    .string()
+    .trim()
+    .min(1, "Endpoint da assinatura push é obrigatório.")
+    .max(2048, "Endpoint da assinatura push excede o limite permitido.")
+    .refine((value) => NO_CRLF_REGEX.test(value), {
+      message: "Endpoint inválido.",
+    })
+    .refine(
+      (value) => {
+        try {
+          const parsed = new URL(value);
+          return parsed.protocol === "https:" && parsed.hostname.length > 0;
+        } catch {
+          return false;
+        }
+      },
+      { message: "Endpoint da assinatura push deve usar HTTPS." },
+    ),
+  keys: z.object({
+    p256dh: z
+      .string()
+      .trim()
+      .min(16, "Chave p256dh inválida.")
+      .max(512, "Chave p256dh excede o limite permitido.")
+      .refine((value) => BASE64_URL_OR_STD_REGEX.test(value), {
+        message: "Chave p256dh em formato inválido.",
+      }),
+    auth: z
+      .string()
+      .trim()
+      .min(8, "Chave auth inválida.")
+      .max(256, "Chave auth excede o limite permitido.")
+      .refine((value) => BASE64_URL_OR_STD_REGEX.test(value), {
+        message: "Chave auth em formato inválido.",
+      }),
+  }),
+});
+
+export type PushSubscriptionInput = z.infer<typeof pushSubscriptionInputSchema>;
+
+export const unsubscribePushInputSchema = z.object({
+  endpoint: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2048)
+    .refine(
+      (value) => {
+        try {
+          const parsed = new URL(value);
+          return parsed.protocol === "https:";
+        } catch {
+          return false;
+        }
+      },
+      { message: "Endpoint inválido." },
+    )
+    .optional(),
+});
+
+export type UnsubscribePushInput = z.infer<typeof unsubscribePushInputSchema>;
+
+/**
+ * Exact shape sent over Web Push to the service worker (F3a-08 AC-2).
+ * Strictly contains ONLY "Novo pedido <número>", unit name, and `/admin/pedidos` URL.
+ * Zero customer name, email, phone, items, or order total.
+ */
+export const pushNotificationPayloadSchema = z
+  .object({
+    title: safeSingleLineString(80),
+    body: safeSingleLineString(160),
+    url: z.literal("/admin/pedidos"),
+  })
+  .strict();
+
+export type PushNotificationPayload = z.infer<
+  typeof pushNotificationPayloadSchema
+>;
+
+/**
+ * Pure builder for the new-order push notification payload (F3a-08 AC-2).
+ * Guarantees no PII, order total, or item details can ever enter the payload.
+ */
+export function buildNewOrderPushPayload(input: {
+  orderNumber: string;
+  unitName: string;
+}): PushNotificationPayload {
+  const cleanOrderNumber = input.orderNumber.replace(/[\r\n]+/g, " ").trim();
+  const cleanUnitName = input.unitName.replace(/[\r\n]+/g, " ").trim();
+  return pushNotificationPayloadSchema.parse({
+    title: `Novo pedido ${cleanOrderNumber}`,
+    body: cleanUnitName,
+    url: "/admin/pedidos",
+  });
+}
+
+/**
+ * Pure eviction helper enforcing the per-staff subscription limit (default 5):
+ * given existing subscriptions ordered newest-first or arbitrary order, returns
+ * the IDs of the oldest rows to delete so at most `maxCount` remain.
+ */
+export function selectSubscriptionsToEvict(
+  subscriptions: ReadonlyArray<{ id: string; createdAt: Date }>,
+  maxCount: number = MAX_PUSH_SUBSCRIPTIONS_PER_STAFF,
+): string[] {
+  if (subscriptions.length <= maxCount) {
+    return [];
+  }
+  const sortedOldestFirst = [...subscriptions].sort((a, b) => {
+    const diff = a.createdAt.getTime() - b.createdAt.getTime();
+    if (diff !== 0) return diff;
+    return a.id.localeCompare(b.id);
+  });
+  const excessCount = subscriptions.length - maxCount;
+  return sortedOldestFirst.slice(0, excessCount).map((s) => s.id);
+}
+
+export interface StaffPushStatusDto {
+  configured: boolean;
+  vapidPublicKey: string | null;
+  activeSubscriptionsCount: number;
+  maxSubscriptions: number;
+}

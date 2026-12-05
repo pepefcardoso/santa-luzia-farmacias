@@ -12,6 +12,7 @@ import boundaries from "eslint-plugin-boundaries";
  */
 export const ENCAPSULATED_LIBRARIES = [
   { pkg: "nodemailer", ownerGlobs: ["modules/notifications/**"] },
+  { pkg: "web-push", ownerGlobs: ["modules/notifications/**"] },
   { pkg: "better-auth", ownerGlobs: ["modules/identity/**"] },
   { pkg: "sharp", ownerGlobs: ["modules/catalog/**"] },
   { pkg: "csv-parse", ownerGlobs: ["modules/catalog/**"] },

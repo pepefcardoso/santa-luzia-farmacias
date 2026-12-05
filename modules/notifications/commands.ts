@@ -1,23 +1,45 @@
 import "server-only";
+import { and, count, eq, inArray } from "drizzle-orm";
 import type { Logger } from "pino";
+import { recordAudit } from "@/lib/db/audit";
+import { getDb, type AppDatabase } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
 import { logger as defaultLogger } from "@/lib/logger";
 import { cents, formatBrl } from "@/lib/money";
+import { consume, type RateLimitOptions } from "@/lib/rate-limit";
 import { err, isErr, ok, type Result } from "@/lib/result";
+import { systemClock, type Clock } from "@/lib/time";
+import type { Actor } from "@/modules/identity/queries";
 import { defaultJobQueue } from "@/modules/jobs/commands";
 import type { JobQueue } from "@/modules/jobs/dto";
 import {
+  buildNewOrderPushPayload,
   emailJobPayloadSchema,
+  MAX_PUSH_SUBSCRIPTIONS_PER_STAFF,
   ORDER_EMAIL_JOB_NAME,
+  ORDER_PUSH_JOB_NAME,
+  orderPushJobPayloadSchema,
+  pushSubscriptionInputSchema,
+  selectSubscriptionsToEvict,
   sendEmailInputSchema,
+  unsubscribePushInputSchema,
   type EmailTemplateName,
   type OrderEmailTemplateName,
   type PrivacyEmailTemplateName,
+  type PushSubscriptionInput,
   type SendEmailError,
   type SendEmailInput,
   type SendEmailSuccess,
+  type UnsubscribePushInput,
 } from "./dto";
-import { parseMailEnv } from "./env";
+import { parseMailEnv, parseVapidEnv } from "./env";
+import {
+  getPushErrorStatusCode,
+  isSubscriptionGoneError,
+  webPushTransport,
+  type PushTransport,
+} from "./push";
+import { pushSubscription } from "./schema";
 import { renderEmailTemplate } from "./templates";
 import {
   createTransportFromConfig,
@@ -459,3 +481,414 @@ export function registerOrderEmailJobHandler(
     { timeoutMs: 30_000 },
   );
 }
+
+// ---------------------------------------------------------------------------
+// Optional Staff Web Push (F3a-08)
+// ---------------------------------------------------------------------------
+
+export interface PushCommandError {
+  code: "Forbidden" | "ValidationError" | "NotConfigured";
+  message: string;
+}
+
+export interface SubscribePushSuccess {
+  activeSubscriptionsCount: number;
+  message: string;
+}
+
+export interface UnsubscribePushSuccess {
+  removedCount: number;
+  activeSubscriptionsCount: number;
+  message: string;
+}
+
+export interface PushSubscriptionCommandDeps {
+  db?: AppDatabase;
+  clock?: Clock;
+  env?: Record<string, string | undefined>;
+}
+
+/**
+ * Registers or updates a browser Web Push subscription for the authenticated staff member (F3a-08).
+ * - Upserts by `endpoint` (HTTPS validated via Zod).
+ * - Enforces a maximum of 5 subscriptions per staff member by evicting the oldest entries.
+ * - Records `audit_log` strictly without endpoint/p256dh/auth secrets.
+ */
+export async function subscribePush(
+  actor: Actor,
+  rawInput: PushSubscriptionInput,
+  deps?: PushSubscriptionCommandDeps,
+): Promise<Result<SubscribePushSuccess, PushCommandError>> {
+  if (actor.realm !== "staff") {
+    return err({
+      code: "Forbidden",
+      message: "Apenas membros da equipe podem ativar alertas push.",
+    });
+  }
+
+  const vapid = parseVapidEnv(deps?.env);
+  if (!vapid) {
+    return err({
+      code: "NotConfigured",
+      message: "Alertas push não estão configurados neste ambiente.",
+    });
+  }
+
+  const parsed = pushSubscriptionInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ?? "Dados da assinatura push inválidos.",
+    });
+  }
+
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+
+  const { activeSubscriptionsCount } = await db.transaction(async (tx) => {
+    const [upserted] = await tx
+      .insert(pushSubscription)
+      .values({
+        staffId: actor.id,
+        endpoint: parsed.data.endpoint,
+        p256dh: parsed.data.keys.p256dh,
+        auth: parsed.data.keys.auth,
+        createdAt: now,
+      })
+      .onConflictDoUpdate({
+        target: pushSubscription.endpoint,
+        set: {
+          staffId: actor.id,
+          p256dh: parsed.data.keys.p256dh,
+          auth: parsed.data.keys.auth,
+          createdAt: now,
+        },
+      })
+      .returning({ id: pushSubscription.id });
+
+    const allRows = await tx
+      .select({
+        id: pushSubscription.id,
+        createdAt: pushSubscription.createdAt,
+      })
+      .from(pushSubscription)
+      .where(eq(pushSubscription.staffId, actor.id));
+
+    const toEvict = selectSubscriptionsToEvict(
+      allRows,
+      MAX_PUSH_SUBSCRIPTIONS_PER_STAFF,
+    );
+    if (toEvict.length > 0) {
+      await tx
+        .delete(pushSubscription)
+        .where(
+          and(
+            eq(pushSubscription.staffId, actor.id),
+            inArray(pushSubscription.id, toEvict),
+          ),
+        );
+    }
+
+    const activeCount = allRows.length - toEvict.length;
+
+    await recordAudit(tx, {
+      actor: { id: actor.id, role: actor.role },
+      action: "notifications.push_subscribed",
+      entityType: "push_subscription",
+      entityId: upserted?.id ?? null,
+      payload: {
+        activeCount,
+        evictedCount: toEvict.length,
+      },
+    });
+
+    return { activeSubscriptionsCount: activeCount };
+  });
+
+  return ok({
+    activeSubscriptionsCount,
+    message: "Alertas push ativados neste dispositivo.",
+  });
+}
+
+/**
+ * Removes a specific push subscription (by endpoint) or all subscriptions owned by the
+ * authenticated staff member (F3a-08 AC-5).
+ * Records `audit_log` strictly without endpoint/p256dh/auth secrets.
+ */
+export async function unsubscribePush(
+  actor: Actor,
+  rawInput: UnsubscribePushInput = {},
+  deps?: PushSubscriptionCommandDeps,
+): Promise<Result<UnsubscribePushSuccess, PushCommandError>> {
+  if (actor.realm !== "staff") {
+    return err({
+      code: "Forbidden",
+      message: "Apenas membros da equipe podem desativar alertas push.",
+    });
+  }
+
+  const parsed = unsubscribePushInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ?? "Dados para desativação inválidos.",
+    });
+  }
+
+  const db = deps?.db ?? getDb();
+
+  const { removedCount, activeSubscriptionsCount } = await db.transaction(
+    async (tx) => {
+      const deleted = parsed.data.endpoint
+        ? await tx
+            .delete(pushSubscription)
+            .where(
+              and(
+                eq(pushSubscription.staffId, actor.id),
+                eq(pushSubscription.endpoint, parsed.data.endpoint),
+              ),
+            )
+            .returning({ id: pushSubscription.id })
+        : await tx
+            .delete(pushSubscription)
+            .where(eq(pushSubscription.staffId, actor.id))
+            .returning({ id: pushSubscription.id });
+
+      const [remaining] = await tx
+        .select({ total: count() })
+        .from(pushSubscription)
+        .where(eq(pushSubscription.staffId, actor.id));
+
+      const remainingCount = Number(remaining?.total ?? 0);
+
+      await recordAudit(tx, {
+        actor: { id: actor.id, role: actor.role },
+        action: "notifications.push_unsubscribed",
+        entityType: "push_subscription",
+        payload: {
+          removedCount: deleted.length,
+          scope: parsed.data.endpoint ? "single" : "all",
+        },
+      });
+
+      return {
+        removedCount: deleted.length,
+        activeSubscriptionsCount: remainingCount,
+      };
+    },
+  );
+
+  return ok({
+    removedCount,
+    activeSubscriptionsCount,
+    message: "Alertas push desativados.",
+  });
+}
+
+const registeredPushQueues = new WeakSet<JobQueue>();
+
+function ensureOrderPushSchemaRegistered(queue: JobQueue): void {
+  if (registeredPushQueues.has(queue)) {
+    return;
+  }
+  queue.registerHandler(
+    ORDER_PUSH_JOB_NAME,
+    orderPushJobPayloadSchema,
+    async () => {
+      throw new Error("ORDER_PUSH_HANDLER_NOT_WIRED");
+    },
+    { timeoutMs: 30_000 },
+  );
+  registeredPushQueues.add(queue);
+}
+
+/**
+ * Enqueues a `notifications.send_push` job inside the caller's transaction (F3a-08).
+ * Payload contains ONLY `orderId` and `unitId` — zero PII, zero endpoints, zero keys.
+ */
+export async function enqueueOrderPush(
+  exec: DbExecutor,
+  input: {
+    orderId: string;
+    unitId: string;
+  },
+  queue: JobQueue = defaultJobQueue,
+): Promise<{ id: string | null; deduped: boolean }> {
+  ensureOrderPushSchemaRegistered(queue);
+  return queue.enqueue(
+    exec,
+    ORDER_PUSH_JOB_NAME,
+    {
+      orderId: input.orderId,
+      unitId: input.unitId,
+    },
+    {
+      dedupeKey: `push:order.created:${input.orderId}`,
+      maxAttempts: 5,
+    },
+  );
+}
+
+export interface OrderPushHandlerContext {
+  orderId: string;
+  number: string;
+  unitId: string;
+  unitName: string;
+}
+
+export interface OrderPushHandlerDeps {
+  loadOrderPushContext: (
+    orderId: string,
+  ) => Promise<OrderPushHandlerContext | null>;
+  resolveUnitStaffIds: (unitId: string) => Promise<string[]>;
+  db?: DbExecutor;
+  transport?: PushTransport;
+  env?: Record<string, string | undefined>;
+  rateLimit?: RateLimitOptions;
+  logger?: Logger;
+}
+
+const DEFAULT_PUSH_RATE_LIMIT: RateLimitOptions = {
+  limit: 10,
+  windowSeconds: 60,
+};
+
+/**
+ * Registers the `notifications.send_push` job handler (F3a-08).
+ * - When VAPID env vars are not configured, becomes a clean no-op without error (AC-4).
+ * - Resolves eligible active staff for the order's unit (AC-1).
+ * - Sends PII-free payload (`Novo pedido <número>` + unit name) (AC-2).
+ * - Deletes expired subscriptions returning HTTP 404 or 410 (AC-3).
+ * - Isolates per-subscription failures and rate-limits per subscription ID.
+ * - Throws on transient failures so the job queue retries with backoff.
+ */
+export function registerOrderPushJobHandler(
+  queue: JobQueue,
+  deps: OrderPushHandlerDeps,
+): void {
+  const log = deps.logger ?? defaultLogger;
+  const transport = deps.transport ?? webPushTransport;
+  const rateLimitOpts = deps.rateLimit ?? DEFAULT_PUSH_RATE_LIMIT;
+  registeredPushQueues.add(queue);
+
+  queue.registerHandler(
+    ORDER_PUSH_JOB_NAME,
+    orderPushJobPayloadSchema,
+    async (payload, ctx) => {
+      const vapid = parseVapidEnv(deps.env);
+      if (!vapid) {
+        log.debug(
+          { orderId: payload.orderId },
+          "VAPID not configured; skipping staff push notification",
+        );
+        return;
+      }
+
+      const orderCtx = await deps.loadOrderPushContext(payload.orderId);
+      if (!orderCtx) {
+        log.warn(
+          { orderId: payload.orderId },
+          "Order not found while sending push notification; skipping",
+        );
+        return;
+      }
+
+      const staffIds = await deps.resolveUnitStaffIds(orderCtx.unitId);
+      if (staffIds.length === 0) {
+        return;
+      }
+
+      const db = deps.db ?? getDb();
+      const subscriptions = await db
+        .select({
+          id: pushSubscription.id,
+          staffId: pushSubscription.staffId,
+          endpoint: pushSubscription.endpoint,
+          p256dh: pushSubscription.p256dh,
+          auth: pushSubscription.auth,
+        })
+        .from(pushSubscription)
+        .where(inArray(pushSubscription.staffId, staffIds));
+
+      if (subscriptions.length === 0) {
+        return;
+      }
+
+      const pushPayload = buildNewOrderPushPayload({
+        orderNumber: orderCtx.number,
+        unitName: orderCtx.unitName,
+      });
+      const serializedPayload = JSON.stringify(pushPayload);
+
+      let transientFailures = 0;
+
+      for (const sub of subscriptions) {
+        const rl = await consume(`push:sub:${sub.id}`, rateLimitOpts, {
+          db,
+          clock: ctx.clock,
+        });
+        if (!rl.allowed) {
+          log.warn(
+            {
+              orderId: orderCtx.orderId,
+              subscriptionId: sub.id,
+            },
+            "Push notification skipped due to per-subscription rate limit",
+          );
+          continue;
+        }
+
+        try {
+          await transport.send(
+            {
+              endpoint: sub.endpoint,
+              keys: {
+                p256dh: sub.p256dh,
+                auth: sub.auth,
+              },
+            },
+            serializedPayload,
+            vapid,
+          );
+        } catch (sendError) {
+          const statusCode = getPushErrorStatusCode(sendError);
+          if (isSubscriptionGoneError(sendError)) {
+            await db
+              .delete(pushSubscription)
+              .where(eq(pushSubscription.id, sub.id));
+            log.info(
+              {
+                orderId: orderCtx.orderId,
+                subscriptionId: sub.id,
+                statusCode,
+              },
+              "Removed expired push subscription (404/410)",
+            );
+            continue;
+          }
+
+          transientFailures += 1;
+          log.warn(
+            {
+              orderId: orderCtx.orderId,
+              subscriptionId: sub.id,
+              statusCode,
+            },
+            "Transient failure delivering push notification to subscription",
+          );
+        }
+      }
+
+      if (transientFailures > 0) {
+        throw new Error("PUSH_DELIVERY_TRANSIENT_FAILURE");
+      }
+    },
+    { timeoutMs: 30_000 },
+  );
+}
+
+export type { PushTransport };

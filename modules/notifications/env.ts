@@ -78,3 +78,68 @@ export function parseMailEnv(
       "Santa Luzia Farmácias <nao-responda@localhost.localdomain>",
   };
 }
+
+const URL_SAFE_BASE64_REGEX = /^[A-Za-z0-9_-]+$/;
+const NO_CRLF_REGEX = /^[^\r\n]+$/;
+
+function decodeBase64UrlLength(value: string): number {
+  if (!URL_SAFE_BASE64_REGEX.test(value)) return -1;
+  try {
+    return Buffer.from(value, "base64url").length;
+  } catch {
+    return -1;
+  }
+}
+
+export const vapidEnvSchema = z.object({
+  VAPID_PUBLIC_KEY: z
+    .string()
+    .min(1)
+    .refine(
+      (val) => decodeBase64UrlLength(val) === 65,
+      "VAPID_PUBLIC_KEY must be a URL-safe base64 65-byte P-256 public key",
+    ),
+  VAPID_PRIVATE_KEY: z
+    .string()
+    .min(1)
+    .refine(
+      (val) => decodeBase64UrlLength(val) === 32,
+      "VAPID_PRIVATE_KEY must be a URL-safe base64 32-byte private key",
+    ),
+  VAPID_SUBJECT: z
+    .string()
+    .min(1)
+    .max(256)
+    .refine(
+      (val) =>
+        NO_CRLF_REGEX.test(val) &&
+        (val.startsWith("mailto:") || val.startsWith("https://")),
+      "VAPID_SUBJECT must start with mailto: or https://",
+    ),
+});
+
+export interface VapidConfig {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+}
+
+/**
+ * Lazily validates Web Push VAPID environment variables (F3a-08 AC-4).
+ * Returns `null` when any variable is absent or invalid — push is optional and
+ * must never fail boot or requests when unconfigured.
+ */
+export function parseVapidEnv(
+  source?: Record<string, string | undefined>,
+): VapidConfig | null {
+  try {
+    const parsed = parseRequiredEnv(vapidEnvSchema, source);
+    return {
+      publicKey: parsed.VAPID_PUBLIC_KEY,
+      privateKey: parsed.VAPID_PRIVATE_KEY,
+      subject: parsed.VAPID_SUBJECT,
+    };
+  } catch {
+    return null;
+  }
+}
