@@ -9,7 +9,10 @@ export const ORDER_EMAIL_TEMPLATES = [
   "order.rejected",
   "order.ready",
   "order.expired",
+  "order.reservation_expired",
   "order.cancelled",
+  "order.sla_breach",
+  "order.pickup_hold_paid_alert",
 ] as const;
 
 export type OrderEmailTemplate = (typeof ORDER_EMAIL_TEMPLATES)[number];
@@ -19,6 +22,7 @@ export const ORDER_REASON_LABELS_PT: Readonly<Record<OrderReasonCode, string>> =
     out_of_stock: "Indisponibilidade de estoque na unidade",
     damaged: "Produto avariado na conferência",
     customer_request: "Solicitação do cliente",
+    no_show: "Pedido não retirado dentro do prazo de guarda",
     other: "Motivo operacional da unidade",
   };
 
@@ -58,10 +62,10 @@ export const ORDER_TRANSITION_EMAIL_MAP: Readonly<
   "PENDING_CONFIRMATION->CANCELLED": ["order.cancelled"],
   "PENDING_CONFIRMATION->EXPIRED": ["order.expired"],
   "AWAITING_PAYMENT->PAID": [], // payment receipt email added in F3b
-  "AWAITING_PAYMENT->EXPIRED": ["order.expired"],
+  "AWAITING_PAYMENT->EXPIRED": ["order.reservation_expired"],
   "AWAITING_PAYMENT->CANCELLED": ["order.cancelled"],
   "CONFIRMED_PAY_AT_STORE->PREPARING": [],
-  "CONFIRMED_PAY_AT_STORE->EXPIRED": ["order.expired"],
+  "CONFIRMED_PAY_AT_STORE->EXPIRED": ["order.reservation_expired"],
   "CONFIRMED_PAY_AT_STORE->CANCELLED": ["order.cancelled"],
   "PAID->PREPARING": [],
   "PAID->CANCELLED": ["order.cancelled"],

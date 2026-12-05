@@ -32,6 +32,7 @@ export const ORDER_REASON_CODES = [
   "out_of_stock",
   "damaged",
   "customer_request",
+  "no_show",
   "other",
 ] as const;
 

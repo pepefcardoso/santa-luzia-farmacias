@@ -911,14 +911,21 @@ export async function getCheckoutPageData(deps?: {
   const db = deps?.db ?? getDb();
   const now = (deps?.clock ?? systemClock).now();
 
-  const [storeEnabled, termsVersion, privacyVersion, profiles, customer] =
-    await Promise.all([
-      getSetting("store.enabled", { fresh: true, db }),
-      getSetting("legal.termsVersion", { fresh: true, db }),
-      getSetting("legal.privacyVersion", { fresh: true, db }),
-      listUnitProfiles({ db }),
-      getCustomerActor({ db, headers: deps?.headers }),
-    ]);
+  const [
+    storeEnabled,
+    termsVersion,
+    privacyVersion,
+    cpfRetentionDays,
+    profiles,
+    customer,
+  ] = await Promise.all([
+    getSetting("store.enabled", { fresh: true, db }),
+    getSetting("legal.termsVersion", { fresh: true, db }),
+    getSetting("legal.privacyVersion", { fresh: true, db }),
+    getSetting("privacy.cpfRetentionDays", { fresh: true, db }),
+    listUnitProfiles({ db }),
+    getCustomerActor({ db, headers: deps?.headers }),
+  ]);
 
   let prefill: CheckoutPageDataDto["prefill"] = null;
   if (customer) {
@@ -998,7 +1005,7 @@ export async function getCheckoutPageData(deps?: {
       termsVersion,
       privacyVersion,
     },
-    cpfRetentionDays: 30,
+    cpfRetentionDays,
   };
 }
 

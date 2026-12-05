@@ -92,6 +92,23 @@ export type OrderDomainEvent =
       };
     }
   | {
+      type: "order.sla_breached";
+      orderId: string;
+      payload: {
+        unitId: string;
+        businessMinutes: number;
+        slaMinutes: number;
+      };
+    }
+  | {
+      type: "order.pickup_hold_alerted";
+      orderId: string;
+      payload: {
+        unitId: string;
+        pickupHoldHours: number;
+      };
+    }
+  | {
       type: "order.fiscal_updated";
       orderId: string;
       payload: {

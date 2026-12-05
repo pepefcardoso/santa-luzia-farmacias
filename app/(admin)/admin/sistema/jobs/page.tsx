@@ -6,10 +6,47 @@ import {
   getStaffSessionState,
   resolveActiveAdminUnit,
 } from "@/modules/identity/queries";
+import type { JobNameStatDto } from "@/modules/jobs/dto";
 import { getAdminJobsOverview } from "@/modules/jobs/queries";
 import { AdminShell } from "../../AdminShell";
 
 export const dynamic = "force-dynamic";
+
+const SCHEDULED_JOB_CADENCE: Readonly<Record<string, string>> = {
+  "orders.expire_pending": "A cada 1 min",
+  "orders.expire_reservations": "A cada 1 min",
+  "orders.sla_alerts": "A cada 5 min",
+  "orders.pickup_hold": "A cada 15 min",
+  "privacy.purge_cpf": "Diário (03:15)",
+  "maintenance.cleanup": "Diário (03:30)",
+  "maintenance.heartbeat": "A cada 1 min",
+  "maintenance.rate_limit_cleanup": "A cada 1 h",
+  "maintenance.job_cleanup": "Diário (03:00)",
+};
+
+function mergeScheduledJobs(byName: readonly JobNameStatDto[]): JobNameStatDto[] {
+  const byNameMap = new Map<string, JobNameStatDto>(
+    byName.map((row) => [row.name, row]),
+  );
+
+  for (const jobName of Object.keys(SCHEDULED_JOB_CADENCE)) {
+    if (!byNameMap.has(jobName)) {
+      byNameMap.set(jobName, {
+        name: jobName,
+        pending: 0,
+        running: 0,
+        done: 0,
+        failed: 0,
+        lastFinishedAt: null,
+        lastStatus: null,
+      });
+    }
+  }
+
+  return Array.from(byNameMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+}
 
 export default async function AdminSystemJobsPage() {
   const state = await getStaffSessionState();
@@ -28,6 +65,7 @@ export default async function AdminSystemJobsPage() {
 
   const unitState = await resolveActiveAdminUnit(actor);
   const stats = overviewRes.value;
+  const rowsByName = mergeScheduledJobs(stats.byName);
 
   return (
     <AdminShell
@@ -90,7 +128,7 @@ export default async function AdminSystemJobsPage() {
           <h2 className="font-display text-base font-bold text-ink">
             Status por tipo de job
           </h2>
-          {stats.byName.length === 0 ? (
+          {rowsByName.length === 0 ? (
             <p className="text-sm text-ink-muted">
               Nenhum job registrado até o momento.
             </p>
@@ -100,6 +138,7 @@ export default async function AdminSystemJobsPage() {
                 <thead className="border-b border-brand-200 text-xs uppercase text-ink-muted">
                   <tr>
                     <th className="py-2 pr-4">Job</th>
+                    <th className="py-2 pr-4">Agenda</th>
                     <th className="py-2 pr-4">Pendentes</th>
                     <th className="py-2 pr-4">Rodando</th>
                     <th className="py-2 pr-4">Concluídos</th>
@@ -108,10 +147,13 @@ export default async function AdminSystemJobsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-brand-100">
-                  {stats.byName.map((row) => (
+                  {rowsByName.map((row) => (
                     <tr key={row.name}>
                       <td className="py-2 pr-4 font-mono text-xs text-ink">
                         {row.name}
+                      </td>
+                      <td className="py-2 pr-4 text-xs text-ink-muted">
+                        {SCHEDULED_JOB_CADENCE[row.name] ?? "Sob demanda"}
                       </td>
                       <td className="py-2 pr-4">{row.pending}</td>
                       <td className="py-2 pr-4">{row.running}</td>
@@ -124,9 +166,20 @@ export default async function AdminSystemJobsPage() {
                         )}
                       </td>
                       <td className="py-2 text-xs text-ink-muted">
-                        {row.lastFinishedAt
-                          ? formatDateTimeBr(new Date(row.lastFinishedAt))
-                          : "—"}
+                        {row.lastFinishedAt ? (
+                          <span className="inline-flex items-center gap-2">
+                            <span>
+                              {formatDateTimeBr(new Date(row.lastFinishedAt))}
+                            </span>
+                            {row.lastStatus === "failed" ? (
+                              <Badge tone="danger">falhou</Badge>
+                            ) : (
+                              <Badge tone="brand">ok</Badge>
+                            )}
+                          </span>
+                        ) : (
+                          "Nunca executado"
+                        )}
                       </td>
                     </tr>
                   ))}

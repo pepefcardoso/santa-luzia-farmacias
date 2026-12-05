@@ -321,6 +321,60 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
       };
     }
 
+    case "order.reservation_expired": {
+      const d = data as EmailTemplateDataMap["order.reservation_expired"];
+      return {
+        subject: `Reserva do pedido ${d.orderNumber} expirada — Santa Luzia Farmácias`,
+        ...renderLayout({
+          title: `Reserva do pedido ${d.orderNumber} expirada`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `O prazo da reserva do seu pedido ${d.orderNumber} na unidade ${d.unitName} encerrou e os itens foram liberados de volta ao estoque.`,
+            "Caso ainda deseje adquirir os itens, você pode realizar um novo pedido na loja online ou falar com a unidade.",
+          ],
+          ctaLabel: "Ver pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.sla_breach": {
+      const d = data as EmailTemplateDataMap["order.sla_breach"];
+      return {
+        subject: `Alerta de SLA: pedido ${d.orderNumber} aguardando confirmação (${d.unitName})`,
+        ...renderLayout({
+          title: `SLA de confirmação estourado — ${d.orderNumber}`,
+          greeting: `Gerência ${d.unitName},`,
+          bodyParagraphs: [
+            `O pedido ${d.orderNumber} (${d.totalBrl}) ultrapassou o prazo de SLA em minutos úteis para confirmação na unidade ${d.unitName}.`,
+            "Acesse o painel administrativo para revisar o pedido e confirmar ou recusar o quanto antes.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.pickup_hold_paid_alert": {
+      const d = data as EmailTemplateDataMap["order.pickup_hold_paid_alert"];
+      return {
+        subject: `Alerta: pedido pago ${d.orderNumber} excedeu o prazo de retirada (${d.unitName})`,
+        ...renderLayout({
+          title: `Pedido pago aguardando retirada — ${d.orderNumber}`,
+          greeting: `Gerência ${d.unitName},`,
+          bodyParagraphs: [
+            `O pedido pago ${d.orderNumber} (${d.totalBrl}) permanece pronto para retirada há mais de ${d.pickupHoldHours} horas na unidade ${d.unitName}.`,
+            "Pedidos pagos nunca são cancelados ou estornados automaticamente. Entre em contato com o cliente ou avalie a tratativa manualmente no painel.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
     case "order.cancelled": {
       const d = data as EmailTemplateDataMap["order.cancelled"];
       const reasonText = d.reasonLabel
