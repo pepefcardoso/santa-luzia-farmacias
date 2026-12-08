@@ -1,0 +1,170 @@
+import { z } from "zod";
+import type { Cents } from "@/lib/money";
+
+const hhmmSchema = z
+  .string()
+  .trim()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use o formato HH:MM (ex.: 08:30).");
+
+export const deliveryFeeBandItemSchema = z.object({
+  maxDistanceM: z
+    .number()
+    .int("A distância máxima da faixa deve ser um número inteiro em metros.")
+    .positive("A distância máxima da faixa deve ser maior que zero.")
+    .max(100_000, "A distância máxima da faixa não pode exceder 100.000 m."),
+  feeCents: z
+    .number()
+    .int("O valor do frete deve ser inteiro em centavos.")
+    .min(0, "O valor do frete não pode ser negativo.")
+    .max(1_000_000, "O valor do frete excede o limite permitido."),
+  sort: z.number().int().min(0).optional(),
+});
+
+export type DeliveryFeeBandItemInput = z.infer<typeof deliveryFeeBandItemSchema>;
+
+export const replaceDeliveryFeeBandsInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  bands: z
+    .array(deliveryFeeBandItemSchema)
+    .max(50, "Cadastre no máximo 50 faixas de frete por unidade."),
+  maxDistanceM: z.number().int().min(0).max(100_000).optional(),
+});
+
+export type ReplaceDeliveryFeeBandsInput = z.infer<
+  typeof replaceDeliveryFeeBandsInputSchema
+>;
+
+export const deliverySlotRuleItemSchema = z.object({
+  weekday: z
+    .number()
+    .int("Dia da semana inválido.")
+    .min(0, "Dia da semana deve estar entre 0 (domingo) e 6 (sábado).")
+    .max(6, "Dia da semana deve estar entre 0 (domingo) e 6 (sábado)."),
+  starts: hhmmSchema,
+  ends: hhmmSchema,
+  slotMinutes: z
+    .number()
+    .int("A duração do slot deve ser um número inteiro em minutos.")
+    .min(1, "A duração do slot deve ser de pelo menos 1 minuto.")
+    .max(720, "A duração do slot não pode exceder 720 minutos."),
+  capacity: z
+    .number()
+    .int("A capacidade deve ser um número inteiro.")
+    .min(1, "A capacidade deve ser pelo menos 1.")
+    .max(500, "A capacidade não pode exceder 500 entregas por slot."),
+});
+
+export type DeliverySlotRuleItemInput = z.infer<
+  typeof deliverySlotRuleItemSchema
+>;
+
+export const replaceDeliverySlotRulesInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  rules: z
+    .array(deliverySlotRuleItemSchema)
+    .max(100, "Cadastre no máximo 100 regras de janela por unidade."),
+});
+
+export type ReplaceDeliverySlotRulesInput = z.infer<
+  typeof replaceDeliverySlotRulesInputSchema
+>;
+
+export interface DeliveryFeeBandDto {
+  readonly id: string;
+  readonly unitId: string;
+  readonly maxDistanceM: number;
+  readonly feeCents: number;
+  readonly sort: number;
+}
+
+export interface DeliverySlotRuleDto {
+  readonly id: string;
+  readonly unitId: string;
+  readonly weekday: number;
+  readonly starts: string;
+  readonly ends: string;
+  readonly slotMinutes: number;
+  readonly capacity: number;
+}
+
+export interface ReplaceDeliverySlotRulesOutputDto {
+  readonly rules: DeliverySlotRuleDto[];
+  readonly warnings: string[];
+}
+
+export interface UnitDeliveryConfigDto {
+  readonly bands: DeliveryFeeBandDto[];
+  readonly rules: DeliverySlotRuleDto[];
+}
+
+export type FulfillmentErrorCode =
+  | "FORBIDDEN"
+  | "UNAUTHENTICATED"
+  | "VALIDATION_ERROR"
+  | "NOT_FOUND";
+
+export interface FulfillmentError {
+  readonly code: FulfillmentErrorCode;
+  readonly message: string;
+  readonly fieldErrors?: Record<string, string[]>;
+}
+
+export interface DeliveryFeeBandInput {
+  readonly maxDistanceM: number;
+  readonly feeCents: number;
+  readonly sort?: number;
+}
+
+export interface DeliveryFeePricingSettings {
+  readonly maxDistanceM: number;
+  readonly minFeeCents: number;
+  readonly freeAboveCents: number | null;
+}
+
+export type DeliveryFeeIneligibleReason =
+  | "INVALID_DISTANCE"
+  | "OUT_OF_RANGE"
+  | "NO_BAND_COVERING_DISTANCE";
+
+export type FeeForDistanceResult =
+  | {
+      readonly eligible: true;
+      readonly feeCents: Cents;
+      readonly freeDelivery: boolean;
+      readonly matchedBandMaxDistanceM: number;
+    }
+  | {
+      readonly eligible: false;
+      readonly reason: DeliveryFeeIneligibleReason;
+    };
+
+export type DeliverySlotBookingStatus = "tentative" | "confirmed" | "released";
+
+export interface DeliverySlotBookingInput {
+  /** Local date in America/Sao_Paulo as "YYYY-MM-DD" */
+  readonly slotDate: string;
+  /** "HH:MM" or "HH:MM:SS" */
+  readonly starts: string;
+  /** "HH:MM" or "HH:MM:SS" */
+  readonly ends: string;
+  readonly status: DeliverySlotBookingStatus;
+}
+
+export interface DeliverySlotRuleInput {
+  readonly weekday: number;
+  readonly starts: string;
+  readonly ends: string;
+  readonly slotMinutes: number;
+  readonly capacity: number;
+}
+
+export interface GeneratedDeliverySlot {
+  readonly date: string;
+  readonly starts: string;
+  readonly ends: string;
+  readonly startsAt: Date;
+  readonly endsAt: Date;
+  readonly capacity: number;
+  readonly bookedCount: number;
+  readonly remainingCapacity: number;
+}

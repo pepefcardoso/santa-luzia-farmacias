@@ -4,6 +4,8 @@ import {
   getUnitCheckoutReadinessReport,
 } from "@/app/_composition/readiness";
 import { isOk } from "@/lib/result";
+import type { UnitDeliveryConfigDto } from "@/modules/fulfillment/dto";
+import { getUnitDeliveryConfig } from "@/modules/fulfillment/queries";
 import {
   authorize,
   getStaffSessionState,
@@ -23,6 +25,7 @@ import {
   listUnitProfiles,
 } from "@/modules/settings/queries";
 import { AdminShell } from "../AdminShell";
+import type { UnitDeliverySettingsBundle } from "./DeliverySettingsTab";
 import {
   SettingsConsole,
   type GlobalOrderSettingsBundle,
@@ -80,6 +83,11 @@ export default async function AdminSettingsPage() {
       isOk(authorize(actor, "settings.notification_manage", { unitId })),
     );
   const canManagePayments = isOk(authorize(actor, "settings.payment_manage"));
+  const canManageDelivery =
+    actor.isAdmin ||
+    allowedUnitIds.some((unitId) =>
+      isOk(authorize(actor, "settings.delivery_manage", { unitId })),
+    );
 
   if (
     !canManageLegal &&
@@ -88,7 +96,8 @@ export default async function AdminSettingsPage() {
     !canManageCheckoutEnabled &&
     !canManageStockSettings &&
     !canManageOrderPolicy &&
-    !canManagePayments
+    !canManagePayments &&
+    !canManageDelivery
   ) {
     redirect("/admin");
   }
@@ -261,6 +270,72 @@ export default async function AdminSettingsPage() {
     confirmationMode,
   };
 
+  const deliveryAllowedIbgeCodes = await getSettingWithMeta(
+    "delivery.allowedIbgeCodes",
+    { fresh: true },
+  );
+
+  const deliveryEntries = await Promise.all(
+    units.map(async (u) => {
+      const [
+        enabled,
+        maxDistanceM,
+        minFeeCents,
+        freeAboveCents,
+        leadTimeMinutes,
+        cutoffMinutes,
+      ] = await Promise.all([
+        getSettingWithMeta("delivery.enabled", { unitId: u.unitId, fresh: true }),
+        getSettingWithMeta("delivery.maxDistanceM", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("delivery.minFeeCents", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("delivery.freeAboveCents", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("delivery.leadTimeMinutes", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("delivery.cutoffMinutes", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+      ]);
+      const bundle: UnitDeliverySettingsBundle = {
+        enabled,
+        maxDistanceM,
+        minFeeCents,
+        freeAboveCents,
+        leadTimeMinutes,
+        cutoffMinutes,
+      };
+      return [u.unitId, bundle] as const;
+    }),
+  );
+  const deliverySettingsByUnit: Record<string, UnitDeliverySettingsBundle> =
+    Object.fromEntries(deliveryEntries);
+
+  const deliveryConfigEntries = await Promise.all(
+    units.map(async (u) => {
+      if (!canManageDelivery) {
+        return [u.unitId, { bands: [], rules: [] } as UnitDeliveryConfigDto] as const;
+      }
+      const res = await getUnitDeliveryConfig(actor, u.unitId);
+      return [
+        u.unitId,
+        isOk(res) ? res.value : ({ bands: [], rules: [] } as UnitDeliveryConfigDto),
+      ] as const;
+    }),
+  );
+  const deliveryConfigByUnit: Record<string, UnitDeliveryConfigDto> =
+    Object.fromEntries(deliveryConfigEntries);
+
   const storeLegal: StoreLegalSettingsBundle = {
     noticeBanner,
     legalName,
@@ -298,6 +373,7 @@ export default async function AdminSettingsPage() {
         canManageConfirmationMode={canManageConfirmationMode}
         canManageOrderNotifications={canManageOrderNotifications}
         canManagePayments={canManagePayments}
+        canManageDelivery={canManageDelivery}
         isAdmin={actor.isAdmin}
         storeLegal={storeLegal}
         stockSettings={stockSettings}
@@ -306,6 +382,9 @@ export default async function AdminSettingsPage() {
         checkoutReadinessByUnit={checkoutReadinessByUnit}
         paymentSettings={paymentSettings}
         paymentCredentials={paymentCredentials}
+        deliveryAllowedIbgeCodes={deliveryAllowedIbgeCodes}
+        deliverySettingsByUnit={deliverySettingsByUnit}
+        deliveryConfigByUnit={deliveryConfigByUnit}
         storeEnabled={storeEnabled}
         checkoutByUnit={checkoutByUnit}
         units={units}

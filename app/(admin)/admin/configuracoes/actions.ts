@@ -7,6 +7,10 @@ import {
   buildStoreReadinessProbes,
 } from "@/app/_composition/readiness";
 import { err, isErr, isOk, ok } from "@/lib/result";
+import {
+  replaceDeliveryFeeBands,
+  replaceDeliverySlotRules,
+} from "@/modules/fulfillment/commands";
 import { withStaffAction } from "@/modules/identity/commands";
 import {
   getPaymentCredentialsSummary,
@@ -17,6 +21,7 @@ import {
   deleteUnitClosure,
   replaceUnitHours,
   setSetting,
+  setSettingsBatch,
   updateUnitProfile,
 } from "@/modules/settings/commands";
 import type { SettingKey } from "@/modules/settings/dto";
@@ -661,4 +666,227 @@ export const savePaymentSettingsAction = withStaffAction(
     return ok({ saved: true });
   },
   { entityType: "app_setting", audit: false },
+);
+
+const optionalNonNegativeIntFromForm = z
+  .string()
+  .trim()
+  .optional()
+  .default("")
+  .transform((raw, ctx): number | null => {
+    if (raw === "") return null;
+    if (!/^\d+$/.test(raw)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Informe um número inteiro não negativo em centavos.",
+      });
+      return z.NEVER;
+    }
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Valor inválido em centavos.",
+      });
+      return z.NEVER;
+    }
+    return parsed;
+  });
+
+const saveDeliverySettingsFormSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  enabled: boolFromForm,
+  enabledVersion: versionFromForm,
+  maxDistanceM: z.coerce
+    .number()
+    .int("Distância máxima deve ser um inteiro em metros.")
+    .min(0, "Distância máxima não pode ser negativa.")
+    .max(100_000, "Distância máxima não pode exceder 100.000 m."),
+  maxDistanceMVersion: versionFromForm,
+  minFeeCents: z.coerce
+    .number()
+    .int("Frete mínimo deve ser inteiro em centavos.")
+    .min(0, "Frete mínimo não pode ser negativo.")
+    .max(1_000_000, "Frete mínimo excede o limite permitido."),
+  minFeeCentsVersion: versionFromForm,
+  freeAboveCents: optionalNonNegativeIntFromForm,
+  freeAboveCentsVersion: versionFromForm,
+  leadTimeMinutes: z.coerce
+    .number()
+    .int("Tempo de preparo deve ser inteiro em minutos.")
+    .min(0, "Tempo de preparo não pode ser negativo.")
+    .max(1440, "Tempo de preparo não pode exceder 1440 minutos."),
+  leadTimeMinutesVersion: versionFromForm,
+  cutoffMinutes: z.coerce
+    .number()
+    .int("Tempo de corte deve ser inteiro em minutos.")
+    .min(0, "Tempo de corte não pode ser negativo.")
+    .max(1440, "Tempo de corte não pode exceder 1440 minutos."),
+  cutoffMinutesVersion: versionFromForm,
+});
+
+export const saveDeliverySettingsAction = withStaffAction(
+  "settings.delivery_manage",
+  saveDeliverySettingsFormSchema,
+  async ({ actor, input }) => {
+    const res = await setSettingsBatch(actor, [
+      {
+        key: "delivery.enabled",
+        value: input.enabled,
+        unitId: input.unitId,
+        expectedVersion: input.enabledVersion,
+      },
+      {
+        key: "delivery.maxDistanceM",
+        value: input.maxDistanceM,
+        unitId: input.unitId,
+        expectedVersion: input.maxDistanceMVersion,
+      },
+      {
+        key: "delivery.minFeeCents",
+        value: input.minFeeCents,
+        unitId: input.unitId,
+        expectedVersion: input.minFeeCentsVersion,
+      },
+      {
+        key: "delivery.freeAboveCents",
+        value: input.freeAboveCents,
+        unitId: input.unitId,
+        expectedVersion: input.freeAboveCentsVersion,
+      },
+      {
+        key: "delivery.leadTimeMinutes",
+        value: input.leadTimeMinutes,
+        unitId: input.unitId,
+        expectedVersion: input.leadTimeMinutesVersion,
+      },
+      {
+        key: "delivery.cutoffMinutes",
+        value: input.cutoffMinutes,
+        unitId: input.unitId,
+        expectedVersion: input.cutoffMinutesVersion,
+      },
+    ]);
+
+    if (isErr(res)) {
+      return res;
+    }
+
+    revalidatePath("/admin/configuracoes");
+    return ok({ saved: true });
+  },
+  {
+    entityType: "app_setting",
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+const saveDeliveryAllowedIbgeFormSchema = z.object({
+  codesText: z.string().trim().min(1, "Informe ao menos um código IBGE."),
+  expectedVersion: versionFromForm,
+});
+
+export const saveDeliveryAllowedIbgeAction = withStaffAction(
+  "settings.legal_manage",
+  saveDeliveryAllowedIbgeFormSchema,
+  async ({ actor, input }) => {
+    const codes = input.codesText
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+
+    const res = await setSetting(actor, "delivery.allowedIbgeCodes", codes, {
+      expectedVersion: input.expectedVersion,
+    });
+    if (isOk(res)) {
+      revalidatePath("/admin/configuracoes");
+    }
+    return res;
+  },
+  { entityType: "app_setting", audit: false },
+);
+
+const saveDeliveryFeeBandsFormSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  bandsJson: z.string().min(2),
+});
+
+export const saveDeliveryFeeBandsAction = withStaffAction(
+  "settings.delivery_manage",
+  saveDeliveryFeeBandsFormSchema,
+  async ({ actor, input }) => {
+    let parsedBands: unknown;
+    try {
+      parsedBands = JSON.parse(input.bandsJson);
+    } catch {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: "Formato das faixas de frete inválido.",
+      });
+    }
+
+    if (!Array.isArray(parsedBands)) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: "Lista de faixas de frete inválida.",
+      });
+    }
+
+    const res = await replaceDeliveryFeeBands(actor, {
+      unitId: input.unitId,
+      bands: parsedBands,
+    });
+    if (isOk(res)) {
+      revalidatePath("/admin/configuracoes");
+    }
+    return res;
+  },
+  {
+    entityType: "delivery_fee_band",
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+const saveDeliverySlotRulesFormSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  rulesJson: z.string().min(2),
+});
+
+export const saveDeliverySlotRulesAction = withStaffAction(
+  "settings.delivery_manage",
+  saveDeliverySlotRulesFormSchema,
+  async ({ actor, input }) => {
+    let parsedRules: unknown;
+    try {
+      parsedRules = JSON.parse(input.rulesJson);
+    } catch {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: "Formato das regras de janela inválido.",
+      });
+    }
+
+    if (!Array.isArray(parsedRules)) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: "Lista de regras de janela inválida.",
+      });
+    }
+
+    const res = await replaceDeliverySlotRules(actor, {
+      unitId: input.unitId,
+      rules: parsedRules,
+    });
+    if (isOk(res)) {
+      revalidatePath("/admin/configuracoes");
+    }
+    return res;
+  },
+  {
+    entityType: "delivery_slot_rule",
+    getUnitId: (input) => input.unitId,
+    audit: false,
+  },
 );

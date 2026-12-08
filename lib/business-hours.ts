@@ -19,12 +19,12 @@ export interface ClosureOverride {
   reason?: string | null;
 }
 
-interface MinuteInterval {
+export interface MinuteInterval {
   opensMin: number;
   closesMin: number;
 }
 
-interface SaoPauloParts {
+export interface SaoPauloParts {
   year: number;
   month: number;
   day: number;
@@ -152,7 +152,7 @@ export function validateNoOverlappingHours(
   return { valid: true };
 }
 
-function getSaoPauloParts(date: Date): SaoPauloParts {
+export function getSaoPauloParts(date: Date): SaoPauloParts {
   const parts = spFormatter.formatToParts(date);
   let year = 0;
   let month = 0;
@@ -192,7 +192,7 @@ function getSaoPauloParts(date: Date): SaoPauloParts {
   return { year, month, day, weekday, hour, minute, second, dateStr };
 }
 
-function saoPauloLocalToUtcMs(
+export function saoPauloLocalToUtcMs(
   year: number,
   month: number,
   day: number,
@@ -231,7 +231,7 @@ function formatYmd(year: number, month: number, day: number): string {
   return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-function addCalendarDays(
+export function addCalendarDays(
   year: number,
   month: number,
   day: number,
@@ -250,7 +250,7 @@ function addCalendarDays(
   };
 }
 
-function getEffectiveIntervalsForDay(
+export function getEffectiveIntervalsForDay(
   hours: readonly WeeklyHourInterval[],
   closures: readonly ClosureOverride[],
   dateStr: string,

@@ -12,6 +12,7 @@ import {
   Toast,
 } from "@/app/_ui";
 import type { Result } from "@/lib/result";
+import type { UnitDeliveryConfigDto } from "@/modules/fulfillment/dto";
 import type {
   PaymentProviderName,
   ProviderCredentialsStatusDto,
@@ -24,6 +25,10 @@ import type {
   UnitHourIntervalDto,
   UnitProfileDto,
 } from "@/modules/settings/dto";
+import {
+  DeliverySettingsTab,
+  type UnitDeliverySettingsBundle,
+} from "./DeliverySettingsTab";
 import {
   addUnitClosureAction,
   removeUnitClosureAction,
@@ -108,6 +113,7 @@ export interface SettingsConsoleProps {
   canManageConfirmationMode: boolean;
   canManageOrderNotifications: boolean;
   canManagePayments: boolean;
+  canManageDelivery: boolean;
   isAdmin: boolean;
   storeLegal: StoreLegalSettingsBundle;
   stockSettings: StockSettingsBundle;
@@ -116,6 +122,9 @@ export interface SettingsConsoleProps {
   checkoutReadinessByUnit: Record<string, UnitCheckoutReadinessReport>;
   paymentSettings: PaymentSettingsBundle;
   paymentCredentials: ProviderCredentialsStatusDto;
+  deliveryAllowedIbgeCodes: SettingRecordDto<string[]>;
+  deliverySettingsByUnit: Record<string, UnitDeliverySettingsBundle>;
+  deliveryConfigByUnit: Record<string, UnitDeliveryConfigDto>;
   storeEnabled: SettingRecordDto<boolean>;
   checkoutByUnit: Record<string, SettingRecordDto<boolean>>;
   units: UnitProfileDto[];
@@ -132,6 +141,7 @@ type TabId =
   | "estoque"
   | "pedidos"
   | "pagamentos"
+  | "entrega"
   | "flags";
 
 export function SettingsConsole({
@@ -144,6 +154,7 @@ export function SettingsConsole({
   canManageConfirmationMode,
   canManageOrderNotifications,
   canManagePayments,
+  canManageDelivery,
   isAdmin,
   storeLegal,
   stockSettings,
@@ -152,6 +163,9 @@ export function SettingsConsole({
   checkoutReadinessByUnit,
   paymentSettings,
   paymentCredentials,
+  deliveryAllowedIbgeCodes,
+  deliverySettingsByUnit,
+  deliveryConfigByUnit,
   storeEnabled,
   checkoutByUnit,
   units,
@@ -170,6 +184,9 @@ export function SettingsConsole({
   }
   if (canManagePayments) {
     availableTabs.push({ id: "pagamentos", label: "Pagamentos" });
+  }
+  if (canManageDelivery) {
+    availableTabs.push({ id: "entrega", label: "Entrega" });
   }
   if (canManageStoreEnabled || canManageCheckoutEnabled) {
     availableTabs.push({ id: "flags", label: "Flags" });
@@ -278,6 +295,24 @@ export function SettingsConsole({
         <PaymentsSettingsTab
           paymentSettings={paymentSettings}
           paymentCredentials={paymentCredentials}
+        />
+      )}
+
+      {activeTab === "entrega" && canManageDelivery && selectedUnit && (
+        <DeliverySettingsTab
+          key={selectedUnit.unitId}
+          units={units}
+          selectedUnit={selectedUnit}
+          onSelectUnit={setSelectedUnitId}
+          isAdmin={isAdmin}
+          allowedIbgeCodes={deliveryAllowedIbgeCodes}
+          unitSettings={deliverySettingsByUnit[selectedUnit.unitId]!}
+          initialConfig={
+            deliveryConfigByUnit[selectedUnit.unitId] ?? {
+              bands: [],
+              rules: [],
+            }
+          }
         />
       )}
 
