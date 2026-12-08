@@ -21,6 +21,7 @@ import {
   deleteUnitClosure,
   replaceUnitHours,
   setSetting,
+  setSettingsBatch,
   updateUnitProfile,
 } from "@/modules/settings/commands";
 import type { SettingKey } from "@/modules/settings/dto";
@@ -728,51 +729,47 @@ export const saveDeliverySettingsAction = withStaffAction(
   "settings.delivery_manage",
   saveDeliverySettingsFormSchema,
   async ({ actor, input }) => {
-    const entries: Array<{
-      key: SettingKey;
-      value: boolean | number | null;
-      expectedVersion: number;
-    }> = [
+    const res = await setSettingsBatch(actor, [
       {
         key: "delivery.enabled",
         value: input.enabled,
+        unitId: input.unitId,
         expectedVersion: input.enabledVersion,
       },
       {
         key: "delivery.maxDistanceM",
         value: input.maxDistanceM,
+        unitId: input.unitId,
         expectedVersion: input.maxDistanceMVersion,
       },
       {
         key: "delivery.minFeeCents",
         value: input.minFeeCents,
+        unitId: input.unitId,
         expectedVersion: input.minFeeCentsVersion,
       },
       {
         key: "delivery.freeAboveCents",
         value: input.freeAboveCents,
+        unitId: input.unitId,
         expectedVersion: input.freeAboveCentsVersion,
       },
       {
         key: "delivery.leadTimeMinutes",
         value: input.leadTimeMinutes,
+        unitId: input.unitId,
         expectedVersion: input.leadTimeMinutesVersion,
       },
       {
         key: "delivery.cutoffMinutes",
         value: input.cutoffMinutes,
+        unitId: input.unitId,
         expectedVersion: input.cutoffMinutesVersion,
       },
-    ];
+    ]);
 
-    for (const item of entries) {
-      const res = await setSetting(actor, item.key, item.value, {
-        unitId: input.unitId,
-        expectedVersion: item.expectedVersion,
-      });
-      if (isErr(res)) {
-        return res;
-      }
+    if (isErr(res)) {
+      return res;
     }
 
     revalidatePath("/admin/configuracoes");

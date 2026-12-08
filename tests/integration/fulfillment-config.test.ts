@@ -12,7 +12,7 @@ import {
   listDeliverySlotRules,
 } from "@/modules/fulfillment/queries";
 import type { Actor } from "@/modules/identity/queries";
-import { setSetting } from "@/modules/settings/commands";
+import { setSetting, setSettingsBatch } from "@/modules/settings/commands";
 import { getSetting } from "@/modules/settings/queries";
 import { getSeededUnit, resetDatabase } from "./helpers";
 import { expectForbidden } from "./idor";
@@ -429,6 +429,76 @@ describe.skipIf(!hasDatabase)(
       expect(slotPayload.before).toHaveLength(0);
       expect(slotPayload.after).toHaveLength(2);
       expect(slotPayload.warningCount).toBe(1);
+    });
+
+    it("F3d-01: setSettingsBatch rolls back all delivery settings atomically on version conflict", async () => {
+      const km60 = await getSeededUnit(ctx, "km60");
+      const manager = makeStaffActor("manager", [km60.id], "mgr-batch");
+
+      // Another actor updates delivery.cutoffMinutes to version 1 after form load
+      expect(
+        isOk(
+          await setSetting(manager, "delivery.cutoffMinutes", 45, {
+            unitId: km60.id,
+            expectedVersion: 0,
+            db: ctx.appDb,
+          }),
+        ),
+      ).toBe(true);
+
+      // Batch tries to flip delivery.enabled = true and set other keys, but has stale version 0 for cutoffMinutes
+      const batchRes = await setSettingsBatch(
+        manager,
+        [
+          {
+            key: "delivery.enabled",
+            value: true,
+            unitId: km60.id,
+            expectedVersion: 0,
+          },
+          {
+            key: "delivery.maxDistanceM",
+            value: 5000,
+            unitId: km60.id,
+            expectedVersion: 0,
+          },
+          {
+            key: "delivery.cutoffMinutes",
+            value: 60,
+            unitId: km60.id,
+            expectedVersion: 0, // stale!
+          },
+        ],
+        { db: ctx.appDb },
+      );
+
+      expect(isErr(batchRes)).toBe(true);
+      if (isErr(batchRes)) {
+        expect(batchRes.error.code).toBe("VERSION_CONFLICT");
+      }
+
+      // Earlier settings in the batch MUST NOT have committed
+      expect(
+        await getSetting("delivery.enabled", {
+          unitId: km60.id,
+          db: ctx.appDb,
+          fresh: true,
+        }),
+      ).toBe(false);
+      expect(
+        await getSetting("delivery.maxDistanceM", {
+          unitId: km60.id,
+          db: ctx.appDb,
+          fresh: true,
+        }),
+      ).toBe(0);
+      expect(
+        await getSetting("delivery.cutoffMinutes", {
+          unitId: km60.id,
+          db: ctx.appDb,
+          fresh: true,
+        }),
+      ).toBe(45);
     });
   },
 );

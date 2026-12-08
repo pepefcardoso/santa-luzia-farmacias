@@ -5,6 +5,7 @@ import { invalidateTags } from "@/lib/cache-tags";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import { unit } from "@/lib/db/schema";
+import type { DbExecutor } from "@/lib/db/types";
 import { getEnv } from "@/lib/env";
 import type {
   LegalDocumentKey,
@@ -55,7 +56,9 @@ import {
 export interface SetSettingOptions {
   unitId?: string;
   expectedVersion?: number;
-  db?: AppDatabase;
+  db?: DbExecutor;
+  /** Internal flag used by `setSettingsBatch` so cache tags are invalidated only after the outer transaction commits. */
+  skipCacheInvalidation?: boolean;
   /** Cross-module probes injected by app composition when toggling `store.enabled` to true (F2-08). */
   readinessProbes?: Partial<StoreReadinessProbes>;
   /** Cross-module probes injected by app composition when toggling `checkout.enabled` to true (F3a-04). */
@@ -342,11 +345,75 @@ export async function setSetting(
     return txResult;
   }
 
-  invalidateTags(
-    settingCacheTags(key, targetScope === "unit" ? targetScopeId : undefined),
-  );
+  if (!options?.skipCacheInvalidation) {
+    invalidateTags(
+      settingCacheTags(key, targetScope === "unit" ? targetScopeId : undefined),
+    );
+  }
 
   return txResult;
+}
+
+class SettingBatchAbortError extends Error {
+  readonly settingError: SettingError;
+  constructor(settingError: SettingError) {
+    super(settingError.message);
+    this.settingError = settingError;
+  }
+}
+
+export interface SettingBatchEntry {
+  readonly key: SettingKey;
+  readonly value: unknown;
+  readonly unitId?: string;
+  readonly expectedVersion?: number;
+}
+
+/**
+ * Applies multiple `app_setting` updates in a single atomic transaction (all succeed or none commit).
+ */
+export async function setSettingsBatch(
+  actor: Actor,
+  entries: readonly SettingBatchEntry[],
+  options?: { db?: AppDatabase },
+): Promise<Result<SettingRecordDto<unknown>[], SettingError>> {
+  const db = options?.db ?? getDb();
+
+  try {
+    const records = await db.transaction(async (tx) => {
+      const saved: SettingRecordDto<unknown>[] = [];
+      for (const item of entries) {
+        const res = await setSetting(actor, item.key, item.value, {
+          unitId: item.unitId,
+          expectedVersion: item.expectedVersion,
+          db: tx,
+          skipCacheInvalidation: true,
+        });
+        if (isErr(res)) {
+          throw new SettingBatchAbortError(res.error);
+        }
+        saved.push(res.value);
+      }
+      return saved;
+    });
+
+    const tags = new Set<string>();
+    for (const item of entries) {
+      for (const tag of settingCacheTags(item.key, item.unitId)) {
+        tags.add(tag);
+      }
+    }
+    if (tags.size > 0) {
+      invalidateTags([...tags]);
+    }
+
+    return ok(records);
+  } catch (error) {
+    if (error instanceof SettingBatchAbortError) {
+      return err(error.settingError);
+    }
+    throw error;
+  }
 }
 
 export async function updateUnitProfile(
