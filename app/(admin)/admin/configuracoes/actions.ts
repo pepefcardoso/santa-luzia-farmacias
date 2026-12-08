@@ -553,6 +553,22 @@ const savePaymentSettingsFormSchema = z.object({
   cardProviderVersion: versionFromForm,
   pixTtlMinutes: z.coerce.number().int().min(5).max(1440),
   pixTtlMinutesVersion: versionFromForm,
+  cardMaxInstallments: z.coerce.number().int().min(1).max(12).default(3),
+  cardMaxInstallmentsVersion: versionFromForm.default(0),
+  cardMinInstallmentCents: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(100_000)
+    .default(2000),
+  cardMinInstallmentCentsVersion: versionFromForm.default(0),
+  cardStatementDescriptor: z
+    .string()
+    .trim()
+    .min(1, "Informe a descrição na fatura.")
+    .max(13, "Descrição na fatura deve ter no máximo 13 caracteres.")
+    .default("SANTA LUZIA"),
+  cardStatementDescriptorVersion: versionFromForm.default(0),
 });
 
 export const savePaymentSettingsAction = withStaffAction(
@@ -587,7 +603,7 @@ export const savePaymentSettingsAction = withStaffAction(
 
     const entries: Array<{
       key: SettingKey;
-      value: boolean | number | "pagbank" | "cielo" | "fake";
+      value: boolean | number | string;
       expectedVersion: number;
     }> = [
       {
@@ -604,6 +620,21 @@ export const savePaymentSettingsAction = withStaffAction(
         key: "payments.pixTtlMinutes",
         value: input.pixTtlMinutes,
         expectedVersion: input.pixTtlMinutesVersion,
+      },
+      {
+        key: "payments.card.maxInstallments",
+        value: input.cardMaxInstallments,
+        expectedVersion: input.cardMaxInstallmentsVersion,
+      },
+      {
+        key: "payments.card.minInstallmentCents",
+        value: input.cardMinInstallmentCents,
+        expectedVersion: input.cardMinInstallmentCentsVersion,
+      },
+      {
+        key: "payments.card.statementDescriptor",
+        value: input.cardStatementDescriptor,
+        expectedVersion: input.cardStatementDescriptorVersion,
       },
       {
         key: "payments.pix.enabled",

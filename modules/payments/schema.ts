@@ -83,6 +83,7 @@ export const payment = pgTable(
       withTimezone: true,
     }),
     idempotencyKey: text("idempotency_key").notNull().unique(),
+    tokenHash: text("token_hash"),
     paidAt: timestamp("paid_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -106,6 +107,12 @@ export const payment = pgTable(
     index("payment_reconcile_due_idx")
       .on(table.updatedAt)
       .where(sql`${table.status} IN ('PENDING', 'IN_REVIEW')`),
+    uniqueIndex("payment_token_hash_uidx")
+      .on(table.tokenHash)
+      .where(sql`${table.tokenHash} IS NOT NULL`),
+    index("payment_card_failed_window_idx")
+      .on(table.orderId, table.createdAt)
+      .where(sql`${table.method} = 'credit_card' AND ${table.status} = 'FAILED'`),
     check("payment_amount_nonneg_chk", sql`${table.amountCents} >= 0`),
     check("payment_installments_pos_chk", sql`${table.installments} >= 1`),
     check(

@@ -9,18 +9,28 @@ import { isOk } from "@/lib/result";
 import { formatDateTimeBr } from "@/lib/time";
 import type { PayPageOrderDto } from "@/modules/orders/dto";
 import {
+  CARD_DECLINED_GENERIC_MESSAGE,
   computeEffectivePixExpiresAt,
   computeRemainingSeconds,
   formatCountdown,
+  type CardCaptureTokenResult,
+  type CardPaymentConfigDto,
+  type PaymentMethod,
   type PaymentStatus,
 } from "@/modules/payments/dto";
-import { pollPixPaymentStatusAction, startPixPaymentAction } from "../actions";
+import {
+  pollPixPaymentStatusAction,
+  startCardPaymentAction,
+  startPixPaymentAction,
+} from "../actions";
+import { CardCapture } from "./CardCapture";
 
 const POLL_INTERVAL_MS = 3_000;
 const REDIRECT_AFTER_PAID_MS = 1_500;
 
-export interface InitialPixPayment {
+export interface InitialPaymentState {
   paymentId: string;
+  method: PaymentMethod;
   status: PaymentStatus;
   amountCents: number;
   pixEmv: string | null;
@@ -32,17 +42,41 @@ export interface InitialPixPayment {
 export function PayOrderClient({
   order,
   initialPayment,
+  pixAvailable = true,
+  cardConfig,
   serverNowIso,
 }: {
   order: PayPageOrderDto;
-  initialPayment: InitialPixPayment | null;
+  initialPayment: InitialPaymentState | null;
+  pixAvailable?: boolean;
+  cardConfig: CardPaymentConfigDto;
   serverNowIso: string;
 }) {
   const router = useRouter();
-  const [payment, setPayment] = useState<InitialPixPayment | null>(
+  const [payment, setPayment] = useState<InitialPaymentState | null>(
     initialPayment,
   );
+  const [activeTab, setActiveTab] = useState<PaymentMethod>(() => {
+    if (
+      initialPayment?.method === "credit_card" &&
+      (initialPayment.status === "IN_REVIEW" ||
+        initialPayment.status === "PAID")
+    ) {
+      return "credit_card";
+    }
+    if (!pixAvailable && cardConfig.enabled) {
+      return "credit_card";
+    }
+    return "pix";
+  });
   const [starting, setStarting] = useState(false);
+  const [cardSubmitting, setCardSubmitting] = useState(false);
+  const [selectedInstallments, setSelectedInstallments] = useState<number>(
+    cardConfig.installments[0]?.count ?? 1,
+  );
+  const [cardLockedUntilIso, setCardLockedUntilIso] = useState<string | null>(
+    cardConfig.lockedUntilIso,
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.parse(serverNowIso));
@@ -51,9 +85,13 @@ export function PayOrderClient({
   const attemptKeyRef = useRef<string | null>(null);
   const orderExpiresAtMs = Date.parse(order.expiresAt);
   const isLinkValid = !linkExpiredClient && nowMs < orderExpiresAtMs;
+  const isCardLocked =
+    cardLockedUntilIso !== null && Date.parse(cardLockedUntilIso) > nowMs;
 
   const effectivePixExpiresAt =
-    payment?.pixExpiresAt && payment.status === "PENDING"
+    payment?.method === "pix" &&
+    payment.pixExpiresAt &&
+    payment.status === "PENDING"
       ? computeEffectivePixExpiresAt(
           new Date(payment.pixExpiresAt),
           new Date(order.expiresAt),
@@ -93,6 +131,13 @@ export function PayOrderClient({
       const next = res.value;
       setPayment((prev) => {
         if (!prev || prev.paymentId !== next.paymentId) return prev;
+        if (
+          prev.method === "credit_card" &&
+          prev.status === "IN_REVIEW" &&
+          next.status === "FAILED"
+        ) {
+          setErrorMessage(CARD_DECLINED_GENERIC_MESSAGE);
+        }
         return {
           ...prev,
           status: next.status,
@@ -108,9 +153,14 @@ export function PayOrderClient({
     [order.publicId],
   );
 
-  // Poll authoritative status every 3s ONLY while tab is visible and Pix is PENDING (F3b-02)
+  // Poll authoritative status every 3s ONLY while tab is visible and payment is PENDING or IN_REVIEW (F3b-02, F3c-01)
   useEffect(() => {
-    if (!payment || payment.status !== "PENDING") return;
+    if (
+      !payment ||
+      (payment.status !== "PENDING" && payment.status !== "IN_REVIEW")
+    ) {
+      return;
+    }
 
     const paymentId = payment.paymentId;
     const id = window.setInterval(() => {
@@ -156,6 +206,7 @@ export function PayOrderClient({
       attemptKeyRef.current = null;
       setPayment({
         paymentId: res.value.paymentId,
+        method: "pix",
         status: res.value.status,
         amountCents: res.value.amountCents,
         pixEmv: res.value.pixEmv,
@@ -172,6 +223,75 @@ export function PayOrderClient({
     setStarting(false);
   }
 
+  async function handleCardTokenReady(tokenResult: CardCaptureTokenResult) {
+    if (cardSubmitting || !isLinkValid || isCardLocked) return;
+    setErrorMessage(null);
+    setCardSubmitting(true);
+
+    const attemptId = window.crypto.randomUUID();
+
+    // AC-2: Server Action receives ONLY publicId, opaque token, installments, and attemptId
+    const res = await startCardPaymentAction({
+      publicId: order.publicId,
+      token: tokenResult.token,
+      installments: selectedInstallments,
+      attemptId,
+    });
+
+    if (!isOk(res)) {
+      setErrorMessage(res.error.message);
+      setCardSubmitting(false);
+      return;
+    }
+
+    const data = res.value;
+    if (data.outcome === "paid" && data.paymentId) {
+      setPayment({
+        paymentId: data.paymentId,
+        method: "credit_card",
+        status: "PAID",
+        amountCents: data.amountCents ?? order.totalCents,
+        pixEmv: null,
+        qrDataUrl: null,
+        pixExpiresAt: null,
+        paidAt: data.paidAt,
+      });
+      setCardSubmitting(false);
+      return;
+    }
+
+    if (data.outcome === "in_review" && data.paymentId) {
+      setPayment({
+        paymentId: data.paymentId,
+        method: "credit_card",
+        status: "IN_REVIEW",
+        amountCents: data.amountCents ?? order.totalCents,
+        pixEmv: null,
+        qrDataUrl: null,
+        pixExpiresAt: null,
+        paidAt: null,
+      });
+      setCardSubmitting(false);
+      return;
+    }
+
+    if (data.outcome === "locked") {
+      setCardLockedUntilIso(data.lockedUntilIso);
+      setErrorMessage(
+        data.message ?? CARD_DECLINED_GENERIC_MESSAGE,
+      );
+      setCardSubmitting(false);
+      return;
+    }
+
+    // Declined / FAILED
+    if (data.lockedUntilIso) {
+      setCardLockedUntilIso(data.lockedUntilIso);
+    }
+    setErrorMessage(data.message ?? CARD_DECLINED_GENERIC_MESSAGE);
+    setCardSubmitting(false);
+  }
+
   async function handleCopyEmv() {
     if (!payment?.pixEmv) return;
     try {
@@ -185,23 +305,42 @@ export function PayOrderClient({
   }
 
   const isPixCountdownExpired =
-    payment?.status === "PENDING" && remainingSeconds === 0;
-  const isExpiredState =
-    payment?.status === "EXPIRED" ||
-    payment?.status === "FAILED" ||
-    payment?.status === "CANCELLED" ||
-    isPixCountdownExpired;
+    payment?.method === "pix" &&
+    payment.status === "PENDING" &&
+    remainingSeconds === 0;
+  const isPixExpiredState =
+    payment?.method === "pix" &&
+    (payment.status === "EXPIRED" ||
+      payment.status === "FAILED" ||
+      payment.status === "CANCELLED" ||
+      isPixCountdownExpired);
+  const isCardInReview =
+    payment?.method === "credit_card" && payment.status === "IN_REVIEW";
+  const showMethodTabs =
+    pixAvailable &&
+    cardConfig.enabled &&
+    payment?.status !== "PAID" &&
+    !isCardInReview &&
+    isLinkValid;
 
   const statusAnnouncement =
     payment?.status === "PAID"
       ? "Pagamento confirmado! Redirecionando para o acompanhamento do pedido."
       : !isLinkValid
         ? "O prazo deste link de pagamento expirou."
-        : isExpiredState
-          ? "Este código Pix expirou. Você pode gerar um novo código Pix enquanto o link do pedido estiver válido."
-          : payment?.status === "PENDING"
-            ? "Código Pix gerado. Escaneie o QR Code ou copie o código para pagar."
-            : "Pronto para iniciar o pagamento via Pix.";
+        : isCardInReview
+          ? "Pagamento com cartão em análise. Aguarde a confirmação automática."
+          : cardSubmitting
+            ? "Processando pagamento com cartão de crédito."
+            : isCardLocked && activeTab === "credit_card"
+              ? "Tentativas de cartão temporariamente bloqueadas para este pedido."
+              : isPixExpiredState
+                ? "Este código Pix expirou. Você pode gerar um novo código Pix enquanto o link do pedido estiver válido."
+                : payment?.method === "pix" && payment.status === "PENDING"
+                  ? "Código Pix gerado. Escaneie o QR Code ou copie o código para pagar."
+                  : activeTab === "credit_card"
+                    ? "Pronto para pagar com cartão de crédito."
+                    : "Pronto para iniciar o pagamento via Pix.";
 
   return (
     <div className="mx-auto max-w-2xl space-y-5">
@@ -215,7 +354,9 @@ export function PayOrderClient({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-              Pagamento online (Pix)
+              {cardConfig.enabled
+                ? "Pagamento online (Pix ou Cartão)"
+                : "Pagamento online (Pix)"}
             </p>
             <h1 className="font-display text-2xl font-bold text-ink">
               Pedido {order.number}
@@ -225,7 +366,7 @@ export function PayOrderClient({
             tone={
               payment?.status === "PAID"
                 ? "brand"
-                : !isLinkValid || isExpiredState
+                : !isLinkValid || isPixExpiredState
                   ? "danger"
                   : "warning"
             }
@@ -234,7 +375,9 @@ export function PayOrderClient({
               ? "Pago"
               : !isLinkValid
                 ? "Link expirado"
-                : "Aguardando pagamento"}
+                : isCardInReview
+                  ? "Em análise"
+                  : "Aguardando pagamento"}
           </Badge>
         </div>
 
@@ -327,33 +470,199 @@ export function PayOrderClient({
         </section>
       )}
 
-      {/* State 3: Initial (no Pix yet) */}
-      {payment === null && isLinkValid && (
-        <section className="space-y-4 rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
-          <h2 className="font-display text-lg font-bold text-ink">
-            Pagar com Pix
-          </h2>
-          <p className="text-sm text-ink-muted">
-            Clique no botão abaixo para gerar o QR Code e o código copia e cola
-            do Pix no valor exato de{" "}
-            <strong className="text-ink">
-              {formatBrl(cents(order.totalCents))}
-            </strong>
-            .
-          </p>
-          <Button
+      {/* Method tabs (Pix | Cartão de crédito) when both are enabled */}
+      {showMethodTabs && (
+        <div
+          role="tablist"
+          aria-label="Forma de pagamento"
+          className="grid grid-cols-2 gap-2 rounded-xl border border-brand-200 bg-white p-1.5 shadow-sm"
+        >
+          <button
             type="button"
-            className="w-full min-h-[44px] sm:w-auto"
-            disabled={starting}
-            onClick={handleStartPix}
+            role="tab"
+            id="tab-pix"
+            aria-selected={activeTab === "pix"}
+            aria-controls={activeTab === "pix" ? "panel-pix" : undefined}
+            onClick={() => {
+              setActiveTab("pix");
+              setErrorMessage(null);
+            }}
+            className={`min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-800 ${
+              activeTab === "pix"
+                ? "bg-brand-800 text-white"
+                : "text-ink hover:bg-brand-50"
+            }`}
           >
-            {starting ? "Gerando Pix..." : "Gerar Pix"}
-          </Button>
+            Pix
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-card"
+            aria-selected={activeTab === "credit_card"}
+            aria-controls={activeTab === "credit_card" ? "panel-card" : undefined}
+            onClick={() => {
+              setActiveTab("credit_card");
+              setErrorMessage(null);
+            }}
+            className={`min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-800 ${
+              activeTab === "credit_card"
+                ? "bg-brand-800 text-white"
+                : "text-ink hover:bg-brand-50"
+            }`}
+          >
+            Cartão de crédito
+          </button>
+        </div>
+      )}
+
+      {/* Card IN_REVIEW state (takes priority when card is under antifraud review) */}
+      {isCardInReview && isLinkValid && (
+        <section
+          aria-live="polite"
+          data-testid="card-in-review"
+          className="space-y-3 rounded-xl border-2 border-brand-300 bg-brand-50 p-5 shadow-sm"
+        >
+          <h2 className="font-display text-lg font-bold text-brand-900">
+            Pagamento em análise
+          </h2>
+          <p className="text-sm text-ink">
+            Recebemos os dados do pagamento de{" "}
+            <strong>{formatBrl(cents(payment.amountCents))}</strong> e a
+            operadora está realizando uma verificação de segurança.
+          </p>
+          <p className="text-xs text-ink-muted">
+            Esta página atualiza automaticamente assim que a análise for
+            concluída. Você também receberá a confirmação por e-mail.
+          </p>
         </section>
       )}
 
-      {/* State 4: Active PENDING Pix with QR + Copy-and-Paste + Countdown */}
-      {payment?.status === "PENDING" && !isPixCountdownExpired && isLinkValid && (
+      {/* Credit Card Tab Panel */}
+      {activeTab === "credit_card" &&
+        cardConfig.enabled &&
+        cardConfig.provider &&
+        payment?.status !== "PAID" &&
+        !isCardInReview &&
+        isLinkValid && (
+          <section
+            id="panel-card"
+            role={showMethodTabs ? "tabpanel" : undefined}
+            aria-labelledby={showMethodTabs ? "tab-card" : undefined}
+            className="space-y-5 rounded-xl border border-brand-200 bg-white p-5 shadow-sm"
+          >
+            <div>
+              <h2 className="font-display text-lg font-bold text-ink">
+                Pagar com cartão de crédito
+              </h2>
+              <p className="mt-1 text-sm text-ink-muted">
+                Escolha o parcelamento sem juros para o valor exato de{" "}
+                <strong className="text-ink">
+                  {formatBrl(cents(order.totalCents))}
+                </strong>
+                .
+              </p>
+            </div>
+
+            {isCardLocked ? (
+              <div
+                role="alert"
+                data-testid="card-lockout-banner"
+                className="space-y-2 rounded-lg border border-accent-700/30 bg-accent-50 p-4 text-sm text-accent-900"
+              >
+                <p className="font-semibold">
+                  Tentativas de pagamento com cartão temporariamente bloqueadas
+                </p>
+                <p>
+                  Por segurança, novas tentativas com cartão para este pedido
+                  estarão disponíveis a partir de{" "}
+                  <strong>
+                    {formatDateTimeBr(new Date(cardLockedUntilIso!))}
+                  </strong>
+                  .
+                  {pixAvailable
+                    ? " Se preferir, você pode concluir o pagamento via Pix."
+                    : ""}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="card-installments-select"
+                    className="block text-sm font-semibold text-ink"
+                  >
+                    Parcelamento
+                  </label>
+                  <select
+                    id="card-installments-select"
+                    data-testid="card-installments-select"
+                    value={selectedInstallments}
+                    disabled={cardSubmitting}
+                    onChange={(e) =>
+                      setSelectedInstallments(Number(e.target.value))
+                    }
+                    className="min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
+                  >
+                    {cardConfig.installments.map((opt) => (
+                      <option key={opt.count} value={opt.count}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <CardCapture
+                  provider={cardConfig.provider}
+                  disabled={!isLinkValid || isCardLocked}
+                  submitting={cardSubmitting}
+                  onTokenReady={handleCardTokenReady}
+                  onError={(msg) => setErrorMessage(msg)}
+                />
+              </>
+            )}
+          </section>
+        )}
+
+      {/* Pix Tab Panel (wraps initial, PENDING, and EXPIRED states so #panel-pix always exists) */}
+      {activeTab === "pix" &&
+        payment?.status !== "PAID" &&
+        !isCardInReview &&
+        isLinkValid && (
+          <div
+            id="panel-pix"
+            role={showMethodTabs ? "tabpanel" : undefined}
+            aria-labelledby={showMethodTabs ? "tab-pix" : undefined}
+          >
+            {/* State 3: Initial Pix (no active Pix yet) */}
+            {(payment === null || payment.method !== "pix") && (
+              <section className="space-y-4 rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
+                <h2 className="font-display text-lg font-bold text-ink">
+                  Pagar com Pix
+                </h2>
+                <p className="text-sm text-ink-muted">
+                  Clique no botão abaixo para gerar o QR Code e o código copia e
+                  cola do Pix no valor exato de{" "}
+                  <strong className="text-ink">
+                    {formatBrl(cents(order.totalCents))}
+                  </strong>
+                  .
+                </p>
+                <Button
+                  type="button"
+                  className="w-full min-h-[44px] sm:w-auto"
+                  disabled={starting}
+                  onClick={handleStartPix}
+                >
+                  {starting ? "Gerando Pix..." : "Gerar Pix"}
+                </Button>
+              </section>
+            )}
+
+            {/* State 4: Active PENDING Pix with QR + Copy-and-Paste + Countdown */}
+            {payment?.method === "pix" &&
+              payment.status === "PENDING" &&
+              !isPixCountdownExpired && (
         <section className="space-y-5 rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-lg font-bold text-ink">
@@ -431,31 +740,33 @@ export function PayOrderClient({
         </section>
       )}
 
-      {/* State 5: Pix EXPIRED / FAILED while link is still valid */}
-      {payment !== null &&
-        payment.status !== "PAID" &&
-        isExpiredState &&
-        isLinkValid && (
-          <section
-            aria-live="polite"
-            className="space-y-4 rounded-xl border border-brand-200 bg-white p-5 shadow-sm"
-          >
-            <h2 className="font-display text-lg font-bold text-ink">
-              Código Pix expirado
-            </h2>
-            <p className="text-sm text-ink-muted">
-              O tempo deste código Pix terminou, mas o link do seu pedido ainda
-              está válido. Gere um novo código Pix para concluir o pagamento.
-            </p>
-            <Button
-              type="button"
-              className="w-full min-h-[44px] sm:w-auto"
-              disabled={starting}
-              onClick={handleStartPix}
-            >
-              {starting ? "Gerando novo Pix..." : "Gerar novo Pix"}
-            </Button>
-          </section>
+            {/* State 5: Pix EXPIRED / FAILED while link is still valid */}
+            {payment !== null &&
+              payment.method === "pix" &&
+              isPixExpiredState && (
+                <section
+                  aria-live="polite"
+                  className="space-y-4 rounded-xl border border-brand-200 bg-white p-5 shadow-sm"
+                >
+                  <h2 className="font-display text-lg font-bold text-ink">
+                    Código Pix expirado
+                  </h2>
+                  <p className="text-sm text-ink-muted">
+                    O tempo deste código Pix terminou, mas o link do seu pedido
+                    ainda está válido. Gere um novo código Pix para concluir o
+                    pagamento.
+                  </p>
+                  <Button
+                    type="button"
+                    className="w-full min-h-[44px] sm:w-auto"
+                    disabled={starting}
+                    onClick={handleStartPix}
+                  >
+                    {starting ? "Gerando novo Pix..." : "Gerar novo Pix"}
+                  </Button>
+                </section>
+              )}
+          </div>
         )}
     </div>
   );

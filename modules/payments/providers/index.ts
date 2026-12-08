@@ -1,4 +1,5 @@
 export {
+  getProviderCspOrigins,
   resetDefaultFakeProviderForTests,
   resolveProviderByName,
   resolveProviderForMethod,

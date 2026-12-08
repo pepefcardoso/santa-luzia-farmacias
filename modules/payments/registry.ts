@@ -1,6 +1,7 @@
 import "server-only";
 
 export {
+  getProviderCspOrigins,
   resetDefaultFakeProviderForTests,
   resolveProviderByName,
   resolveProviderForMethod,

@@ -1,8 +1,9 @@
 import "server-only";
-import { and, desc, eq, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lte } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
 import { err, isErr, isOk, ok, type Result } from "@/lib/result";
+import { EMPTY_CSP_ORIGINS, type CspExtraOrigins } from "@/lib/security-headers";
 import { systemClock, type Clock } from "@/lib/time";
 import {
   getOrderBasicMetaMap,
@@ -10,11 +11,15 @@ import {
 } from "@/modules/orders/queries";
 import { getSetting } from "@/modules/settings/queries";
 import {
+  CARD_LOCKOUT_WINDOW_MS,
+  CARD_MAX_FAILED_ATTEMPTS,
   computeDoneRefundedCents,
+  computeInstallments,
   computePendingRefundedCents,
   computeRefundableBalanceCents,
   listPaymentPendenciesInputSchema,
   STUCK_REFUND_THRESHOLD_MS,
+  type CardPaymentConfigDto,
   type ListPaymentPendenciesInput,
   type OrderPaymentsPanelDto,
   type PaymentDto,
@@ -22,6 +27,7 @@ import {
   type PaymentPendenciesDto,
   type PaymentPendencyRefundItemDto,
   type PaymentPendencyReviewItemDto,
+  type PaymentProviderName,
   type PaymentStatusDto,
   type ProviderCredentialsStatusDto,
   type RefundDto,
@@ -32,7 +38,10 @@ import {
   authorizeStaffPaymentAction,
   type PaymentActor,
 } from "./policies";
-import { resolveProviderForMethod } from "./providers/registry";
+import {
+  getProviderCspOrigins,
+  resolveProviderForMethod,
+} from "./providers/registry";
 import { generatePixQrDataUrl } from "./qr";
 import { payment, refund, type PaymentRow, type RefundRow } from "./schema";
 
@@ -172,6 +181,158 @@ export async function isOnlinePixAvailable(deps?: {
     env: deps?.env,
   });
   return isOk(resolved);
+}
+
+/**
+ * Returns true iff online credit card is enabled in `app_setting` (`fresh: true`) AND
+ * the configured card provider resolves cleanly and supports `creditCard`.
+ */
+export async function isOnlineCardAvailable(deps?: {
+  db?: DbExecutor;
+  clock?: Clock;
+  env?: Record<string, string | undefined>;
+}): Promise<boolean> {
+  const cardEnabled = await getSetting("payments.card.enabled", {
+    db: deps?.db,
+    fresh: true,
+  });
+  if (!cardEnabled) {
+    return false;
+  }
+  const resolved = await resolveProviderForMethod("credit_card", {
+    db: deps?.db,
+    clock: deps?.clock,
+    env: deps?.env,
+  });
+  return isOk(resolved) && resolved.value.capabilities.creditCard;
+}
+
+/**
+ * Computes whether an order is currently locked out of card attempts (3 failures in 30 min)
+ * without exposing any internal attempt counter (F3c-01 AC-4).
+ */
+export async function getCardLockoutState(
+  orderId: string,
+  deps?: { db?: DbExecutor; clock?: Clock },
+): Promise<{ locked: boolean; retryAfterIso: string | null }> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+  const windowStart = new Date(now.getTime() - CARD_LOCKOUT_WINDOW_MS);
+
+  const recentFailures = await db
+    .select({ createdAt: payment.createdAt })
+    .from(payment)
+    .where(
+      and(
+        eq(payment.orderId, orderId),
+        eq(payment.method, "credit_card"),
+        eq(payment.status, "FAILED"),
+        gt(payment.createdAt, windowStart),
+      ),
+    )
+    .orderBy(desc(payment.createdAt))
+    .limit(CARD_MAX_FAILED_ATTEMPTS);
+
+  if (recentFailures.length >= CARD_MAX_FAILED_ATTEMPTS) {
+    return {
+      locked: true,
+      retryAfterIso: new Date(
+        recentFailures[0]!.createdAt.getTime() + CARD_LOCKOUT_WINDOW_MS,
+      ).toISOString(),
+    };
+  }
+  return { locked: false, retryAfterIso: null };
+}
+
+/**
+ * Returns CSP extra origins ONLY for the currently active card provider when `payments.card.enabled`
+ * is true; returns empty origins otherwise (F3c-01 AC-6).
+ */
+export async function getActiveCardCspOrigins(deps?: {
+  db?: DbExecutor;
+  cspOverrides?: Partial<Record<PaymentProviderName, CspExtraOrigins>>;
+}): Promise<CspExtraOrigins> {
+  const cardEnabled = await getSetting("payments.card.enabled", {
+    db: deps?.db,
+    fresh: true,
+  });
+  if (!cardEnabled) {
+    return EMPTY_CSP_ORIGINS;
+  }
+  const providerName = await getSetting("payments.card.provider", {
+    db: deps?.db,
+    fresh: true,
+  });
+  return getProviderCspOrigins(providerName, deps?.cspOverrides);
+}
+
+/**
+ * Loads server-computed credit card configuration, installment options, and lockout state
+ * for `/pagar/[publicId]` (F3c-01).
+ */
+export async function getCardPaymentConfigForOrder(
+  orderTotalCents: number,
+  orderId: string,
+  deps?: {
+    db?: DbExecutor;
+    clock?: Clock;
+    env?: Record<string, string | undefined>;
+  },
+): Promise<CardPaymentConfigDto> {
+  const db = deps?.db ?? getDb();
+  const [cardEnabled, maxInstallmentsSetting, minInstallmentCents, lockout] =
+    await Promise.all([
+      getSetting("payments.card.enabled", { db, fresh: true }),
+      getSetting("payments.card.maxInstallments", { db, fresh: true }),
+      getSetting("payments.card.minInstallmentCents", { db, fresh: true }),
+      getCardLockoutState(orderId, { db, clock: deps?.clock }),
+    ]);
+
+  if (!cardEnabled) {
+    return {
+      enabled: false,
+      provider: null,
+      maxInstallments: maxInstallmentsSetting,
+      minInstallmentCents,
+      installments: [],
+      lockedUntilIso: null,
+    };
+  }
+
+  const resolved = await resolveProviderForMethod("credit_card", {
+    db,
+    clock: deps?.clock,
+    env: deps?.env,
+  });
+  if (isErr(resolved) || !resolved.value.capabilities.creditCard) {
+    return {
+      enabled: false,
+      provider: null,
+      maxInstallments: maxInstallmentsSetting,
+      minInstallmentCents,
+      installments: [],
+      lockedUntilIso: null,
+    };
+  }
+
+  const effectiveMax = Math.min(
+    maxInstallmentsSetting,
+    resolved.value.capabilities.maxInstallments,
+  );
+  const installments = computeInstallments(
+    orderTotalCents,
+    effectiveMax,
+    minInstallmentCents,
+  );
+
+  return {
+    enabled: true,
+    provider: resolved.value.name,
+    maxInstallments: effectiveMax,
+    minInstallmentCents,
+    installments,
+    lockedUntilIso: lockout.retryAfterIso,
+  };
 }
 
 function mapPaymentRow(row: PaymentRow): PaymentDto {

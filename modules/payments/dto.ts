@@ -52,6 +52,72 @@ export const createPixPaymentInputSchema = z.object({
 
 export type CreatePixPaymentInput = z.infer<typeof createPixPaymentInputSchema>;
 
+/** Generic customer-facing card decline message (F3c-01 AC-3: never expose issuer/acquirer reason). */
+export const CARD_DECLINED_GENERIC_MESSAGE =
+  "Pagamento não autorizado. Confira os dados ou use outro cartão";
+
+export const CARD_MAX_FAILED_ATTEMPTS = 3;
+export const CARD_LOCKOUT_WINDOW_MS = 30 * 60_000;
+
+/**
+ * Strict input schema for `startCardPayment` (F3c-01 AC-2, AC-5, AC-7).
+ * `.strict()` rejects any unexpected keys (e.g. PAN, CVV, expiry, holderName, tampered amountCents).
+ */
+export const startCardPaymentInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    token: z
+      .string()
+      .trim()
+      .min(8, "Token de cartão inválido.")
+      .max(256, "Token de cartão inválido."),
+    installments: z
+      .number()
+      .int("Número de parcelas inválido.")
+      .min(1, "Selecione pelo menos 1 parcela.")
+      .max(12, "Número de parcelas excede o limite permitido."),
+    attemptId: z
+      .uuid("Identificador da tentativa inválido.")
+      .optional(),
+  })
+  .strict();
+
+export type StartCardPaymentInput = z.infer<typeof startCardPaymentInputSchema>;
+
+/**
+ * Result returned by client-side `CardCapture` components (F3c-01 0.4b).
+ * Contains ONLY an opaque provider token and optional non-sensitive display metadata.
+ */
+export interface CardCaptureTokenResult {
+  readonly token: string;
+  readonly brand?: string;
+  readonly last4?: string;
+}
+
+export interface CardCaptureProps {
+  readonly disabled?: boolean;
+  readonly submitting?: boolean;
+  readonly onTokenReady: (result: CardCaptureTokenResult) => void;
+  readonly onError?: (message: string) => void;
+}
+
+export interface StartCardPaymentResultDto {
+  payment: PaymentDto;
+  /** Generic customer-facing message when FAILED, or null otherwise. */
+  customerMessage: string | null;
+  /** Set when this attempt triggered the 30-min lockout (never exposes internal count). */
+  lockedUntilIso: string | null;
+}
+
+export interface CardPaymentConfigDto {
+  enabled: boolean;
+  provider: PaymentProviderName | null;
+  maxInstallments: number;
+  minInstallmentCents: number;
+  installments: import("./installments").InstallmentOption[];
+  lockedUntilIso: string | null;
+}
+
 export const paymentEventMinimalPayloadSchema = z
   .object({
     eventId: z.string().trim().min(1).max(160),
@@ -327,12 +393,16 @@ export type PaymentErrorCode =
   | "InvalidPayload"
   | "UnknownProvider"
   | "PayloadTooLarge"
-  | "Conflict";
+  | "Conflict"
+  | "CardAttemptsLocked"
+  | "TokenReused"
+  | "InvalidInstallments";
 
 export interface PaymentError {
   code: PaymentErrorCode;
   message: string;
   httpStatus?: number;
+  retryAfterIso?: string;
 }
 
 const FORBIDDEN_PAYMENT_SECRET_KEY_TOKENS = new Set([
@@ -412,6 +482,12 @@ export function assertNoPaymentSensitiveData(
     assertNoPaymentSensitiveData(v, `${path}.${k}`, depth + 1);
   }
 }
+
+export {
+  computeInstallments,
+  isValidInstallmentCount,
+  type InstallmentOption,
+} from "./installments";
 
 export {
   computeEffectivePixExpiresAt,

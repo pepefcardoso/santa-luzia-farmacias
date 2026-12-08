@@ -2,6 +2,7 @@ import "server-only";
 import type { DbExecutor } from "@/lib/db/types";
 import { getEnv } from "@/lib/env";
 import { err, ok, type Result } from "@/lib/result";
+import { EMPTY_CSP_ORIGINS, type CspExtraOrigins } from "@/lib/security-headers";
 import { systemClock, type Clock } from "@/lib/time";
 import { getSetting } from "@/modules/settings/queries";
 import type {
@@ -17,8 +18,11 @@ import {
 } from "../env";
 import type { PaymentProvider } from "../provider";
 import { CieloPaymentProvider } from "./cielo";
+import { CIELO_PROVIDER_CSP_ORIGINS } from "./cielo/csp";
+import { FAKE_PROVIDER_CSP_ORIGINS } from "./fake/csp";
 import { FakePaymentProvider } from "./fake/fake-provider";
 import { PagBankPaymentProvider } from "./pagbank";
+import { PAGBANK_PROVIDER_CSP_ORIGINS } from "./pagbank/csp";
 
 export interface ProviderRegistryOptions {
   db?: DbExecutor;
@@ -173,4 +177,22 @@ export async function resolveProviderForMethod(
   });
 
   return resolveProviderByName(providerName, options);
+}
+
+const PROVIDER_CSP_MAP: Readonly<Record<PaymentProviderName, CspExtraOrigins>> =
+  {
+    fake: FAKE_PROVIDER_CSP_ORIGINS,
+    pagbank: PAGBANK_PROVIDER_CSP_ORIGINS,
+    cielo: CIELO_PROVIDER_CSP_ORIGINS,
+  };
+
+/**
+ * Returns the CSP origins required ONLY by the given payment provider on `/pagar/*` (F3c-01 AC-6).
+ * Optional `overrides` allows tests to inject synthetic origins without hardcoding unhomologated URLs.
+ */
+export function getProviderCspOrigins(
+  providerName: PaymentProviderName,
+  overrides?: Partial<Record<PaymentProviderName, CspExtraOrigins>>,
+): CspExtraOrigins {
+  return overrides?.[providerName] ?? PROVIDER_CSP_MAP[providerName] ?? EMPTY_CSP_ORIGINS;
 }

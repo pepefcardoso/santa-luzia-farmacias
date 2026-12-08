@@ -152,6 +152,9 @@ export default async function AdminSettingsPage() {
     pixProvider,
     cardProvider,
     pixTtlMinutes,
+    cardMaxInstallments,
+    cardMinInstallmentCents,
+    cardStatementDescriptor,
   ] = await Promise.all([
     getSettingWithMeta("orders.maxItemsPerOrder", { fresh: true }),
     getSettingWithMeta("orders.maxOpenPerCustomer", { fresh: true }),
@@ -161,6 +164,9 @@ export default async function AdminSettingsPage() {
     getSettingWithMeta("payments.pix.provider", { fresh: true }),
     getSettingWithMeta("payments.card.provider", { fresh: true }),
     getSettingWithMeta("payments.pixTtlMinutes", { fresh: true }),
+    getSettingWithMeta("payments.card.maxInstallments", { fresh: true }),
+    getSettingWithMeta("payments.card.minInstallmentCents", { fresh: true }),
+    getSettingWithMeta("payments.card.statementDescriptor", { fresh: true }),
   ]);
 
   const paymentSettings: PaymentSettingsBundle = {
@@ -169,6 +175,9 @@ export default async function AdminSettingsPage() {
     pixProvider,
     cardProvider,
     pixTtlMinutes,
+    cardMaxInstallments,
+    cardMinInstallmentCents,
+    cardStatementDescriptor,
   };
   const paymentCredentials: ProviderCredentialsStatusDto =
     getPaymentCredentialsSummary();

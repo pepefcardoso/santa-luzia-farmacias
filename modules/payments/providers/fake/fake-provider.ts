@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { systemClock, type Clock } from "@/lib/time";
 import {
@@ -6,21 +6,47 @@ import {
   type PaymentEventMinimalPayload,
   type PaymentStatus,
 } from "../../dto";
-import {
-  ProviderMethodNotSupportedError,
-  type CreateCardChargeInput,
-  type CreateCardChargeResult,
-  type CreatePixInput,
-  type CreatePixResult,
-  type PaymentProvider,
-  type PaymentProviderCapabilities,
-  type ProviderPaymentSnapshot,
-  type ProviderRefundInput,
-  type ProviderRefundResult,
-  type WebhookHeaders,
+import type {
+  CreateCardChargeInput,
+  CreateCardChargeResult,
+  CreatePixInput,
+  CreatePixResult,
+  PaymentProvider,
+  PaymentProviderCapabilities,
+  ProviderPaymentSnapshot,
+  ProviderRefundInput,
+  ProviderRefundResult,
+  WebhookHeaders,
 } from "../../provider";
 
 export const FAKE_WEBHOOK_SIGNATURE_HEADER = "x-fake-payment-signature";
+
+export type FakeCardOutcome =
+  | "approve"
+  | "decline"
+  | "in_review"
+  | "requires_3ds";
+
+export class FakeCardTokenReusedError extends Error {
+  readonly code = "TokenReused" as const;
+
+  constructor() {
+    super("Token de cartão já utilizado em outra cobrança.");
+    this.name = "FakeCardTokenReusedError";
+  }
+}
+
+function hashCardToken(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+function inferOutcomeFromToken(token: string): FakeCardOutcome {
+  const lower = token.toLowerCase();
+  if (lower.startsWith("tok_fake_decline")) return "decline";
+  if (lower.startsWith("tok_fake_review")) return "in_review";
+  if (lower.startsWith("tok_fake_3ds")) return "requires_3ds";
+  return "approve";
+}
 
 /**
  * External-like wire DTO kept strictly inside `modules/payments/providers/fake/` (AC-9).
@@ -91,8 +117,8 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly name = "fake" as const;
   readonly capabilities: PaymentProviderCapabilities = Object.freeze({
     pix: true,
-    creditCard: false,
-    maxInstallments: 1,
+    creditCard: true,
+    maxInstallments: 12,
     supportsPartialRefund: true,
   });
 
@@ -100,7 +126,10 @@ export class FakePaymentProvider implements PaymentProvider {
   private readonly clock: Clock;
   private readonly paymentsByRef = new Map<string, FakeStoredPayment>();
   private readonly refByIdempotencyKey = new Map<string, string>();
+  private readonly keyByTokenHash = new Map<string, string>();
   private readonly refundsByKey = new Map<string, ProviderRefundResult>();
+  private readonly tokenOutcomes = new Map<string, FakeCardOutcome>();
+  private nextCardOutcome: FakeCardOutcome | null = null;
   private seq = 0;
 
   constructor(options?: FakePaymentProviderOptions) {
@@ -156,10 +185,86 @@ export class FakePaymentProvider implements PaymentProvider {
   }
 
   async createCardCharge(
-    _input: CreateCardChargeInput,
+    input: CreateCardChargeInput,
   ): Promise<CreateCardChargeResult> {
-    void _input;
-    throw new ProviderMethodNotSupportedError("fake", "createCardCharge");
+    const existingRef = this.refByIdempotencyKey.get(input.idempotencyKey);
+    if (existingRef) {
+      const existing = this.paymentsByRef.get(existingRef)!;
+      return {
+        providerRef: existing.providerRef,
+        status: existing.status,
+        amountCents: existing.amountCents,
+        failureCode: existing.failureCode,
+      };
+    }
+
+    const tokenHash = hashCardToken(input.cardToken);
+    const existingKeyForToken = this.keyByTokenHash.get(tokenHash);
+    if (existingKeyForToken && existingKeyForToken !== input.idempotencyKey) {
+      throw new FakeCardTokenReusedError();
+    }
+
+    const outcome =
+      this.tokenOutcomes.get(tokenHash) ??
+      this.nextCardOutcome ??
+      inferOutcomeFromToken(input.cardToken);
+    this.nextCardOutcome = null;
+
+    let status: PaymentStatus;
+    let failureCode: string | null = null;
+    let paidAt: Date | null = null;
+
+    if (outcome === "approve") {
+      status = "PAID";
+      paidAt = this.clock.now();
+    } else if (outcome === "in_review") {
+      status = "IN_REVIEW";
+    } else if (outcome === "requires_3ds") {
+      status = "FAILED";
+      failureCode = "authentication_required";
+    } else {
+      status = "FAILED";
+      failureCode = "card_declined";
+    }
+
+    this.seq += 1;
+    const providerRef = `fake_card_${randomBytes(6).toString("hex")}_${String(this.seq).padStart(6, "0")}`;
+    const now = this.clock.now();
+
+    const stored: FakeStoredPayment = {
+      providerRef,
+      orderId: input.orderId,
+      idempotencyKey: input.idempotencyKey,
+      status,
+      amountCents: input.amountCents,
+      currency: "BRL",
+      pixEmv: "",
+      pixExpiresAt: now,
+      paidAt,
+      failureCode,
+      refundedCents: 0,
+    };
+
+    this.paymentsByRef.set(providerRef, stored);
+    this.refByIdempotencyKey.set(input.idempotencyKey, providerRef);
+    this.keyByTokenHash.set(tokenHash, input.idempotencyKey);
+
+    return {
+      providerRef: stored.providerRef,
+      status: stored.status,
+      amountCents: stored.amountCents,
+      failureCode: stored.failureCode,
+    };
+  }
+
+  /** Programmatically overrides the next card charge outcome (for tests). */
+  setNextCardOutcome(outcome: FakeCardOutcome | null): void {
+    this.nextCardOutcome = outcome;
+  }
+
+  /** Programmatically binds a specific card token to an outcome (for tests). */
+  configureCardTokenOutcome(token: string, outcome: FakeCardOutcome): void {
+    this.tokenOutcomes.set(hashCardToken(token), outcome);
   }
 
   async getPayment(providerRef: string): Promise<ProviderPaymentSnapshot> {
@@ -356,7 +461,10 @@ export class FakePaymentProvider implements PaymentProvider {
   reset(): void {
     this.paymentsByRef.clear();
     this.refByIdempotencyKey.clear();
+    this.keyByTokenHash.clear();
     this.refundsByKey.clear();
+    this.tokenOutcomes.clear();
+    this.nextCardOutcome = null;
     this.seq = 0;
   }
 }

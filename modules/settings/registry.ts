@@ -465,6 +465,40 @@ export const SETTINGS_REGISTRY = {
     pii: false,
     description: "Provedor ativo para pagamentos com cartão (fake apenas fora de produção).",
   }),
+  "payments.card.maxInstallments": defineSetting({
+    key: "payments.card.maxInstallments",
+    schema: z.number().int().min(1).max(12),
+    defaultValue: 3,
+    scope: "global",
+    action: "settings.payment_manage",
+    sensitive: false,
+    pii: false,
+    description: "Número máximo de parcelas sem juros no cartão de crédito.",
+  }),
+  "payments.card.minInstallmentCents": defineSetting({
+    key: "payments.card.minInstallmentCents",
+    schema: z.number().int().min(100).max(100_000),
+    defaultValue: 2000,
+    scope: "global",
+    action: "settings.payment_manage",
+    sensitive: false,
+    pii: false,
+    description: "Valor mínimo por parcela (em centavos) para parcelamento no cartão.",
+  }),
+  "payments.card.statementDescriptor": defineSetting({
+    key: "payments.card.statementDescriptor",
+    schema: z
+      .string()
+      .trim()
+      .min(1, "Informe a descrição na fatura.")
+      .max(13, "Descrição na fatura deve ter no máximo 13 caracteres."),
+    defaultValue: "SANTA LUZIA",
+    scope: "global",
+    action: "settings.payment_manage",
+    sensitive: false,
+    pii: false,
+    description: "Texto exibido na fatura do cartão do cliente (máx. 13 caracteres).",
+  }),
   "payments.pixTtlMinutes": defineSetting({
     key: "payments.pixTtlMinutes",
     schema: z.number().int().min(5).max(1440),

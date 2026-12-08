@@ -93,6 +93,9 @@ export interface PaymentSettingsBundle {
   pixProvider: SettingRecordDto<PaymentProviderName>;
   cardProvider: SettingRecordDto<PaymentProviderName>;
   pixTtlMinutes: SettingRecordDto<number>;
+  cardMaxInstallments: SettingRecordDto<number>;
+  cardMinInstallmentCents: SettingRecordDto<number>;
+  cardStatementDescriptor: SettingRecordDto<string>;
 }
 
 export interface SettingsConsoleProps {
@@ -1849,6 +1852,21 @@ function PaymentsSettingsTab({
           name="pixTtlMinutesVersion"
           value={paymentSettings.pixTtlMinutes.version}
         />
+        <input
+          type="hidden"
+          name="cardMaxInstallmentsVersion"
+          value={paymentSettings.cardMaxInstallments.version}
+        />
+        <input
+          type="hidden"
+          name="cardMinInstallmentCentsVersion"
+          value={paymentSettings.cardMinInstallmentCents.version}
+        />
+        <input
+          type="hidden"
+          name="cardStatementDescriptorVersion"
+          value={paymentSettings.cardStatementDescriptor.version}
+        />
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-3 rounded-lg border border-brand-100 p-4">
@@ -1929,6 +1947,50 @@ function PaymentsSettingsTab({
                   </option>
                 ))}
               </Select>
+            </FormField>
+
+            <FormField
+              id="payments-card-max-installments"
+              label="Máximo de parcelas sem juros (payments.card.maxInstallments)"
+            >
+              <Input
+                id="payments-card-max-installments"
+                name="cardMaxInstallments"
+                type="number"
+                min={1}
+                max={12}
+                defaultValue={paymentSettings.cardMaxInstallments.value}
+                required
+              />
+            </FormField>
+
+            <FormField
+              id="payments-card-min-installment-cents"
+              label="Parcela mínima em centavos (payments.card.minInstallmentCents)"
+            >
+              <Input
+                id="payments-card-min-installment-cents"
+                name="cardMinInstallmentCents"
+                type="number"
+                min={100}
+                max={100000}
+                defaultValue={paymentSettings.cardMinInstallmentCents.value}
+                required
+              />
+            </FormField>
+
+            <FormField
+              id="payments-card-statement-descriptor"
+              label="Descrição na fatura (máx. 13 chars, payments.card.statementDescriptor)"
+            >
+              <Input
+                id="payments-card-statement-descriptor"
+                name="cardStatementDescriptor"
+                type="text"
+                maxLength={13}
+                defaultValue={paymentSettings.cardStatementDescriptor.value}
+                required
+              />
             </FormField>
           </div>
         </div>

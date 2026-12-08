@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { refreshActiveCardCspOrigins } from "@/app/_composition/payments-csp";
 import { isErr } from "@/lib/result";
 import { PUBLIC_ORDER_ID_REGEX } from "@/modules/orders/dto";
 import {
@@ -8,9 +9,11 @@ import {
 } from "@/modules/orders/queries";
 import {
   generatePixQrDataUrl,
+  getCardPaymentConfigForOrder,
   getLatestOrderPaymentStatus,
+  isOnlinePixAvailable,
 } from "@/modules/payments/queries";
-import { PayOrderClient, type InitialPixPayment } from "./PayOrderClient";
+import { PayOrderClient, type InitialPaymentState } from "./PayOrderClient";
 
 export const dynamic = "force-dynamic";
 
@@ -41,26 +44,35 @@ export default async function PagarPedidoPage({
   }
 
   const order = orderRes.value;
-  let initialPayment: InitialPixPayment | null = null;
+  let initialPayment: InitialPaymentState | null = null;
 
-  const latestRes = await getLatestOrderPaymentStatus(
-    ctx.actor,
-    order.orderId,
-    { allowAccessLink: ctx.allowAccessLink },
-  );
+  // Keep the proxy's CSP snapshot of the active card provider warm (F3c-01 AC-6)
+  void refreshActiveCardCspOrigins();
+
+  const [latestRes, pixAvailable, cardConfig] = await Promise.all([
+    getLatestOrderPaymentStatus(ctx.actor, order.orderId, {
+      allowAccessLink: ctx.allowAccessLink,
+    }),
+    isOnlinePixAvailable(),
+    getCardPaymentConfigForOrder(order.totalCents, order.orderId),
+  ]);
 
   if (!isErr(latestRes) && latestRes.value) {
     const latest = latestRes.value;
     const qrDataUrl =
-      latest.status === "PENDING" && latest.pixEmv
+      latest.method === "pix" && latest.status === "PENDING" && latest.pixEmv
         ? await generatePixQrDataUrl(latest.pixEmv)
         : null;
 
     initialPayment = {
       paymentId: latest.paymentId,
+      method: latest.method,
       status: latest.status,
       amountCents: latest.amountCents,
-      pixEmv: latest.status === "PENDING" ? latest.pixEmv : null,
+      pixEmv:
+        latest.method === "pix" && latest.status === "PENDING"
+          ? latest.pixEmv
+          : null,
       qrDataUrl,
       pixExpiresAt: latest.pixExpiresAt,
       paidAt: latest.paidAt,
@@ -71,6 +83,8 @@ export default async function PagarPedidoPage({
     <PayOrderClient
       order={order}
       initialPayment={initialPayment}
+      pixAvailable={pixAvailable}
+      cardConfig={cardConfig}
       serverNowIso={new Date().toISOString()}
     />
   );

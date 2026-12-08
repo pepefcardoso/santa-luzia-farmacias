@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getActiveCardProviderCspOriginsSync } from "@/app/_composition/payments-csp";
 import {
   CUSTOMER_SESSION_COOKIE_NAMES,
   INTERNAL_CLIENT_IP_HEADER,
@@ -114,7 +115,13 @@ export function proxy(request: NextRequest): NextResponse {
 
   if (sensitive) {
     const nonce = generateNonce();
-    const cspValue = buildNonceCsp(nonce);
+    const isPagarRoute =
+      pathname === "/pagar" || pathname.startsWith("/pagar/");
+    // F3c-01 AC-6: active card provider origins ONLY on /pagar/* (fail-closed snapshot)
+    const extraOrigins = isPagarRoute
+      ? getActiveCardProviderCspOriginsSync()
+      : undefined;
+    const cspValue = buildNonceCsp(nonce, extraOrigins);
     requestHeaders.set("x-nonce", nonce);
     requestHeaders.set(cspHeaderName, cspValue);
 

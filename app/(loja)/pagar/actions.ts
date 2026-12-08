@@ -6,8 +6,11 @@ import { err, isErr, ok } from "@/lib/result";
 import { withPublicAction } from "@/modules/identity/commands";
 import { PUBLIC_ORDER_ID_REGEX } from "@/modules/orders/dto";
 import { resolvePaymentViewerContext } from "@/modules/orders/queries";
-import { createPixPayment } from "@/modules/payments/commands";
-import type { PaymentStatus } from "@/modules/payments/dto";
+import { createPixPayment, startCardPayment } from "@/modules/payments/commands";
+import {
+  CARD_DECLINED_GENERIC_MESSAGE,
+  type PaymentStatus,
+} from "@/modules/payments/dto";
 import {
   generatePixQrDataUrl,
   getLatestOrderPaymentStatus,
@@ -183,5 +186,130 @@ export const pollPixPaymentStatusAction = withPublicAction(
       pixExpiresAt: statusRes.value.pixExpiresAt,
       paidAt: statusRes.value.paidAt,
     });
+  },
+);
+
+/**
+ * Strict card payment action schema (F3c-01 AC-2, AC-5, AC-7).
+ * Accepts ONLY `publicId`, opaque `token`, `installments`, and client-generated `attemptId`.
+ * Rejects any extra fields (PAN, CVV, expiry, holder name, tampered total).
+ */
+const startCardPaymentActionSchema = z
+  .object({
+    publicId: z
+      .string()
+      .trim()
+      .regex(PUBLIC_ORDER_ID_REGEX, "Link de pagamento inválido."),
+    token: z.string().trim().min(8, "Token de cartão inválido.").max(256),
+    installments: z.number().int().min(1).max(12),
+    attemptId: z.uuid("Identificador da tentativa inválido."),
+  })
+  .strict();
+
+export interface StartCardPaymentActionDto {
+  outcome: "paid" | "in_review" | "failed" | "locked";
+  paymentId: string | null;
+  status: PaymentStatus | null;
+  amountCents: number | null;
+  installments: number | null;
+  paidAt: string | null;
+  /** Generic customer-facing message (never contains issuer/acquirer code or PII). */
+  message: string | null;
+  /** Present when locked out after 3 failures in 30 min (never exposes internal count). */
+  lockedUntilIso: string | null;
+}
+
+/**
+ * Initiates a credit card payment for an `AWAITING_PAYMENT` order (F3c-01).
+ * - Enforces `pay` scope via `resolvePaymentViewerContext` (never reads cookies directly).
+ * - Never receives PAN/CVV/expiry/holder name (strict Zod schema).
+ * - Amount and installment eligibility are validated exclusively on the server.
+ */
+export const startCardPaymentAction = withPublicAction(
+  startCardPaymentActionSchema,
+  async ({ input }) => {
+    const ctx = await resolvePaymentViewerContext(input.publicId);
+    if (!ctx || !ctx.viewer.scopes.includes("pay")) {
+      return err({
+        code: "NOT_FOUND",
+        message: "Link de pagamento indisponível ou expirado.",
+      });
+    }
+
+    const res = await startCardPayment(
+      ctx.actor,
+      {
+        orderId: ctx.viewer.orderId,
+        token: input.token,
+        installments: input.installments,
+        attemptId: input.attemptId,
+      },
+      { allowAccessLink: ctx.allowAccessLink },
+    );
+
+    if (isErr(res)) {
+      if (res.error.code === "CardAttemptsLocked") {
+        return ok<StartCardPaymentActionDto>({
+          outcome: "locked",
+          paymentId: null,
+          status: null,
+          amountCents: null,
+          installments: null,
+          paidAt: null,
+          message: res.error.message,
+          lockedUntilIso: res.error.retryAfterIso ?? null,
+        });
+      }
+      return err({
+        code: res.error.code,
+        message: res.error.message,
+      });
+    }
+
+    const { payment, customerMessage, lockedUntilIso } = res.value;
+
+    if (payment.status === "PAID") {
+      return ok<StartCardPaymentActionDto>({
+        outcome: "paid",
+        paymentId: payment.id,
+        status: payment.status,
+        amountCents: payment.amountCents,
+        installments: payment.installments,
+        paidAt: payment.paidAt,
+        message: null,
+        lockedUntilIso: null,
+      });
+    }
+
+    if (payment.status === "IN_REVIEW") {
+      return ok<StartCardPaymentActionDto>({
+        outcome: "in_review",
+        paymentId: payment.id,
+        status: payment.status,
+        amountCents: payment.amountCents,
+        installments: payment.installments,
+        paidAt: null,
+        message: null,
+        lockedUntilIso: null,
+      });
+    }
+
+    return ok<StartCardPaymentActionDto>({
+      outcome: lockedUntilIso ? "locked" : "failed",
+      paymentId: payment.id,
+      status: payment.status,
+      amountCents: payment.amountCents,
+      installments: payment.installments,
+      paidAt: null,
+      message: customerMessage ?? CARD_DECLINED_GENERIC_MESSAGE,
+      lockedUntilIso,
+    });
+  },
+  {
+    rateLimit: {
+      key: ({ input }) => `pay:start_card:${input.publicId}`,
+      limit: 10,
+      windowSeconds: 600,
+    },
   },
 );
