@@ -528,6 +528,140 @@ export const SETTINGS_REGISTRY = {
     pii: false,
     description: "Endpoint interno opcional para alertas operacionais (mascarado na auditoria).",
   }),
+  "delivery.enabled": defineSetting({
+    key: "delivery.enabled",
+    schema: z.boolean(),
+    defaultValue: false,
+    scope: "unit",
+    fallbackToGlobal: true,
+    action: "settings.delivery_manage",
+    sensitive: false,
+    pii: false,
+    description: "Habilita entrega em domicílio na unidade.",
+  }),
+  "delivery.allowedIbgeCodes": defineSetting({
+    key: "delivery.allowedIbgeCodes",
+    schema: z
+      .array(
+        z
+          .string()
+          .trim()
+          .regex(/^\d{7}$/, "Código IBGE deve conter exatamente 7 dígitos."),
+      )
+      .min(1, "Informe ao menos um código IBGE permitido.")
+      .max(20, "Informe no máximo 20 códigos IBGE."),
+    defaultValue: ["4218707"] as string[],
+    scope: "global",
+    action: "settings.legal_manage",
+    sensitive: false,
+    pii: false,
+    description:
+      "Códigos IBGE de municípios atendidos pela entrega (Tubarão: 4218707 — confirmar).",
+  }),
+  "delivery.maxDistanceM": defineSetting({
+    key: "delivery.maxDistanceM",
+    schema: z
+      .number()
+      .int("Distância máxima deve ser um número inteiro em metros.")
+      .min(0, "Distância máxima não pode ser negativa.")
+      .max(100_000, "Distância máxima não pode exceder 100.000 m."),
+    defaultValue: 0,
+    scope: "unit",
+    fallbackToGlobal: true,
+    action: "settings.delivery_manage",
+    sensitive: false,
+    pii: false,
+    description: "Raio máximo de entrega em metros para a unidade.",
+  }),
+  "delivery.freeAboveCents": defineSetting({
+    key: "delivery.freeAboveCents",
+    schema: z
+      .number()
+      .int("Valor para frete grátis deve ser inteiro em centavos.")
+      .min(0, "Valor para frete grátis não pode ser negativo.")
+      .max(10_000_000, "Valor para frete grátis excede o limite permitido.")
+      .nullable(),
+    defaultValue: null as number | null,
+    scope: "unit",
+    fallbackToGlobal: true,
+    action: "settings.delivery_manage",
+    sensitive: false,
+    pii: false,
+    description:
+      "Subtotal mínimo (em centavos) para frete grátis. Nulo desativa frete grátis.",
+  }),
+  "delivery.minFeeCents": defineSetting({
+    key: "delivery.minFeeCents",
+    schema: z
+      .number()
+      .int("Frete mínimo deve ser um número inteiro em centavos.")
+      .min(0, "Frete mínimo não pode ser negativo.")
+      .max(1_000_000, "Frete mínimo excede o limite permitido."),
+    defaultValue: 0,
+    scope: "unit",
+    fallbackToGlobal: true,
+    action: "settings.delivery_manage",
+    sensitive: false,
+    pii: false,
+    description: "Valor mínimo de frete em centavos (piso para entregas cobradas).",
+  }),
+  "delivery.leadTimeMinutes": defineSetting({
+    key: "delivery.leadTimeMinutes",
+    schema: z
+      .number()
+      .int("Tempo de preparo deve ser um número inteiro em minutos.")
+      .min(0, "Tempo de preparo não pode ser negativo.")
+      .max(1440, "Tempo de preparo não pode exceder 1440 minutos."),
+    defaultValue: 90,
+    scope: "unit",
+    fallbackToGlobal: true,
+    action: "settings.delivery_manage",
+    sensitive: false,
+    pii: false,
+    description:
+      "Antecedência mínima em minutos entre o pedido e o início da janela de entrega.",
+  }),
+  "delivery.cutoffMinutes": defineSetting({
+    key: "delivery.cutoffMinutes",
+    schema: z
+      .number()
+      .int("Tempo de corte deve ser um número inteiro em minutos.")
+      .min(0, "Tempo de corte não pode ser negativo.")
+      .max(1440, "Tempo de corte não pode exceder 1440 minutos."),
+    defaultValue: 30,
+    scope: "unit",
+    fallbackToGlobal: true,
+    action: "settings.delivery_manage",
+    sensitive: false,
+    pii: false,
+    description:
+      "Minutos antes do fim do expediente do dia após os quais não há janelas para o mesmo dia.",
+  }),
+  "delivery.distanceProvider": defineSetting({
+    key: "delivery.distanceProvider",
+    schema: z.enum(["ors", "google"]),
+    defaultValue: "ors" as "ors" | "google",
+    scope: "global",
+    action: "settings.legal_manage",
+    sensitive: false,
+    pii: false,
+    description: "Provedor de geocodificação e distância de rota (F3d-02).",
+  }),
+  "delivery.approxMarginM": defineSetting({
+    key: "delivery.approxMarginM",
+    schema: z
+      .number()
+      .int("Margem aproximada deve ser um número inteiro em metros.")
+      .min(0, "Margem aproximada não pode ser negativa.")
+      .max(10_000, "Margem aproximada não pode exceder 10.000 m."),
+    defaultValue: 500,
+    scope: "global",
+    action: "settings.delivery_manage",
+    sensitive: false,
+    pii: false,
+    description:
+      "Margem adicional em metros aplicada quando a distância é aproximada (F3d-02).",
+  }),
 } as const;
 
 export type SettingKey = keyof typeof SETTINGS_REGISTRY;

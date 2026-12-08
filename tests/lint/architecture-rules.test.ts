@@ -396,4 +396,30 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
       ),
     ).toBe(false);
   });
+
+  it("forbids modules outside modules/fulfillment from importing fulfillment internals (F3d-01)", async () => {
+    const schemaMsgs = await lintSnippet(
+      'import { deliveryFeeBand } from "@/modules/fulfillment/schema";\nexport const x = deliveryFeeBand;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(schemaMsgs.some((m) => m.ruleId === "boundaries/dependencies")).toBe(
+      true,
+    );
+
+    const pricingMsgs = await lintSnippet(
+      'import { feeForDistance } from "@/modules/fulfillment/pricing";\nexport const x = feeForDistance;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(pricingMsgs.some((m) => m.ruleId === "boundaries/dependencies")).toBe(
+      true,
+    );
+
+    const slotsMsgs = await lintSnippet(
+      'import { generateSlots } from "@/modules/fulfillment/slots";\nexport const x = generateSlots;\n',
+      "app/bad-delivery.tsx",
+    );
+    expect(slotsMsgs.some((m) => m.ruleId === "boundaries/dependencies")).toBe(
+      true,
+    );
+  });
 });

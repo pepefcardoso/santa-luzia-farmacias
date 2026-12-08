@@ -65,4 +65,46 @@ describe("F2-01 AC-1: settings registry completeness and safety", () => {
     expect(SETTINGS_REGISTRY["orders.notifyEmails"].pii).toBe(true);
     expect(SETTINGS_REGISTRY["store.legal.dpoEmail"].pii).toBe(true);
   });
+
+  it("registers all 9 delivery.* settings with catalog defaults, scopes, and validation bounds (F3d-01)", () => {
+    const expectedDeliveryKeys = [
+      "delivery.enabled",
+      "delivery.allowedIbgeCodes",
+      "delivery.maxDistanceM",
+      "delivery.freeAboveCents",
+      "delivery.minFeeCents",
+      "delivery.leadTimeMinutes",
+      "delivery.cutoffMinutes",
+      "delivery.distanceProvider",
+      "delivery.approxMarginM",
+    ] as const;
+
+    for (const key of expectedDeliveryKeys) {
+      expect(isSettingKey(key)).toBe(true);
+    }
+
+    expect(SETTINGS_REGISTRY["delivery.enabled"].defaultValue).toBe(false);
+    expect(SETTINGS_REGISTRY["delivery.enabled"].scope).toBe("unit");
+    expect(SETTINGS_REGISTRY["delivery.allowedIbgeCodes"].defaultValue).toEqual(["4218707"]);
+    expect(SETTINGS_REGISTRY["delivery.allowedIbgeCodes"].scope).toBe("global");
+    expect(SETTINGS_REGISTRY["delivery.allowedIbgeCodes"].action).toBe("settings.legal_manage");
+    expect(SETTINGS_REGISTRY["delivery.maxDistanceM"].defaultValue).toBe(0);
+    expect(SETTINGS_REGISTRY["delivery.minFeeCents"].defaultValue).toBe(0);
+    expect(SETTINGS_REGISTRY["delivery.freeAboveCents"].defaultValue).toBeNull();
+    expect(SETTINGS_REGISTRY["delivery.leadTimeMinutes"].defaultValue).toBe(90);
+    expect(SETTINGS_REGISTRY["delivery.cutoffMinutes"].defaultValue).toBe(30);
+    expect(SETTINGS_REGISTRY["delivery.distanceProvider"].defaultValue).toBe("ors");
+    expect(SETTINGS_REGISTRY["delivery.distanceProvider"].action).toBe("settings.legal_manage");
+    expect(SETTINGS_REGISTRY["delivery.approxMarginM"].defaultValue).toBe(500);
+
+    // Schema bounds checks
+    expect(SETTINGS_REGISTRY["delivery.allowedIbgeCodes"].schema.safeParse(["123"]).success).toBe(false);
+    expect(SETTINGS_REGISTRY["delivery.allowedIbgeCodes"].schema.safeParse([]).success).toBe(false);
+    expect(SETTINGS_REGISTRY["delivery.maxDistanceM"].schema.safeParse(-1).success).toBe(false);
+    expect(SETTINGS_REGISTRY["delivery.maxDistanceM"].schema.safeParse(12.5).success).toBe(false);
+    expect(SETTINGS_REGISTRY["delivery.minFeeCents"].schema.safeParse(-10).success).toBe(false);
+    expect(SETTINGS_REGISTRY["delivery.freeAboveCents"].schema.safeParse(null).success).toBe(true);
+    expect(SETTINGS_REGISTRY["delivery.freeAboveCents"].schema.safeParse(-1).success).toBe(false);
+    expect(SETTINGS_REGISTRY["delivery.distanceProvider"].schema.safeParse("invalid").success).toBe(false);
+  });
 });
