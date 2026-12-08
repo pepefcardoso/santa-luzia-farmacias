@@ -422,4 +422,50 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
       true,
     );
   });
+
+  it("F3d-02: forbids importing fulfillment provider internals outside modules/fulfillment/providers/**, while allowing providers/index and providers/registry inside modules/fulfillment", async () => {
+    const orsInQuote = await lintSnippet(
+      'import { OpenRouteServiceProvider } from "./providers/ors";\nexport const x = OpenRouteServiceProvider;\n',
+      "modules/fulfillment/quote.ts",
+    );
+    expect(
+      orsInQuote.some((m) => m.ruleId === "no-restricted-imports"),
+    ).toBe(true);
+
+    const viaCepInOtherModule = await lintSnippet(
+      'import { ViaCepProvider } from "@/modules/fulfillment/providers/viacep";\nexport const x = ViaCepProvider;\n',
+      "modules/_lint_b/commands.ts",
+    );
+    expect(
+      viaCepInOtherModule.some(
+        (m) =>
+          m.ruleId === "no-restricted-imports" ||
+          m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(true);
+
+    const brasilApiInApp = await lintSnippet(
+      'import { BrasilApiCepProvider } from "@/modules/fulfillment/providers/brasilapi";\nexport const x = BrasilApiCepProvider;\n',
+      "app/bad-delivery.tsx",
+    );
+    expect(
+      brasilApiInApp.some(
+        (m) =>
+          m.ruleId === "no-restricted-imports" ||
+          m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(true);
+
+    const indexInQuote = await lintSnippet(
+      'import { resolveDistanceProviders } from "./providers/index";\nexport const fn = resolveDistanceProviders;\n',
+      "modules/fulfillment/quote.ts",
+    );
+    expect(
+      indexInQuote.some(
+        (m) =>
+          m.ruleId === "no-restricted-imports" ||
+          m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(false);
+  });
 });

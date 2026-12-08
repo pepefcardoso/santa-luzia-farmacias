@@ -3,8 +3,11 @@ import {
   check,
   index,
   integer,
+  numeric,
   pgTable,
+  text,
   time,
+  timestamp,
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -78,5 +81,78 @@ export const deliverySlotRule = pgTable(
   ],
 );
 
+export const geocodeCache = pgTable(
+  "geocode_cache",
+  {
+    keyHash: text("key_hash").primaryKey(),
+    lat: numeric("lat", { precision: 9, scale: 6 }).notNull(),
+    lng: numeric("lng", { precision: 9, scale: 6 }).notNull(),
+    provider: text("provider").notNull(),
+    precision: text("precision").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("geocode_cache_expires_at_idx").on(table.expiresAt),
+    check(
+      "geocode_cache_key_hash_len_chk",
+      sql`length(${table.keyHash}) = 64`,
+    ),
+    check(
+      "geocode_cache_lat_range_chk",
+      sql`${table.lat} >= -90 AND ${table.lat} <= 90`,
+    ),
+    check(
+      "geocode_cache_lng_range_chk",
+      sql`${table.lng} >= -180 AND ${table.lng} <= 180`,
+    ),
+    check(
+      "geocode_cache_precision_chk",
+      sql`${table.precision} IN ('address', 'cep')`,
+    ),
+    check(
+      "geocode_cache_provider_non_empty_chk",
+      sql`length(${table.provider}) > 0`,
+    ),
+  ],
+);
+
+export const routeCache = pgTable(
+  "route_cache",
+  {
+    keyHash: text("key_hash").primaryKey(),
+    distanceM: integer("distance_m").notNull(),
+    durationS: integer("duration_s").notNull(),
+    provider: text("provider").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("route_cache_expires_at_idx").on(table.expiresAt),
+    check(
+      "route_cache_key_hash_len_chk",
+      sql`length(${table.keyHash}) = 64`,
+    ),
+    check(
+      "route_cache_distance_non_negative_chk",
+      sql`${table.distanceM} >= 0`,
+    ),
+    check(
+      "route_cache_duration_non_negative_chk",
+      sql`${table.durationS} >= 0`,
+    ),
+    check(
+      "route_cache_provider_non_empty_chk",
+      sql`length(${table.provider}) > 0`,
+    ),
+  ],
+);
+
 export type DeliveryFeeBandRow = typeof deliveryFeeBand.$inferSelect;
 export type DeliverySlotRuleRow = typeof deliverySlotRule.$inferSelect;
+export type GeocodeCacheRow = typeof geocodeCache.$inferSelect;
+export type RouteCacheRow = typeof routeCache.$inferSelect;
