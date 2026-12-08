@@ -432,15 +432,15 @@ describe.skipIf(!hasDatabase)(
         db: ctx.appDb,
       });
 
-      const queue = createJobQueue();
+      // Created Mon 10:00 BRT
+      const clock = makeFixedClock("2026-12-07T13:00:00.000Z");
+      const queue = createJobQueue({ clock });
       const transport = new MemoryTransport();
       wireOrderEmailHandler(queue, {
         db: ctx.appDb,
         sendEmailDeps: { transport, from: "loja@santaluzia.test" },
       });
 
-      // Created Mon 10:00 BRT
-      const clock = makeFixedClock("2026-12-07T13:00:00.000Z");
       const created = await createOrder(
         { realm: "anon" },
         {
