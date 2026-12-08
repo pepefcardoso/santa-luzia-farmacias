@@ -1,15 +1,24 @@
 import "server-only";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { cookies as nextCookies } from "next/headers";
+import { ORDER_ACCESS_COOKIE_NAME } from "@/lib/auth-constants";
+import { rateLimitIpKey } from "@/lib/client-ip";
+import { decrypt, encrypt } from "@/lib/crypto";
 import { recordAudit } from "@/lib/db/audit";
 import { getDb, type AppDatabase } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
+import { getEnv } from "@/lib/env";
 import { consume } from "@/lib/rate-limit";
 import { err, isErr, ok, type Result } from "@/lib/result";
+import {
+  getOrderAccessCookieSecret,
+  upsertOrderAccessCookie,
+} from "@/lib/signed-cookie";
 import { systemClock, type Clock } from "@/lib/time";
 import { buildAppUrl } from "@/lib/url";
 import { getProductsForOrder } from "@/modules/catalog/queries";
-import { authorize } from "@/modules/identity/queries";
+import { authorize, getStaffDisplayNames } from "@/modules/identity/queries";
 import {
   adjustReservation,
   applyStockBatch,
@@ -20,35 +29,63 @@ import {
 } from "@/modules/inventory/commands";
 import { getAvailabilityMap } from "@/modules/inventory/queries";
 import type { JobQueue } from "@/modules/jobs/dto";
-import { enqueueOrderEmail } from "@/modules/notifications/commands";
+import {
+  enqueueOrderEmail,
+  enqueueOrderPush,
+} from "@/modules/notifications/commands";
+import { requestAutomaticOrderRefund } from "@/modules/payments/commands";
+import { isOnlinePixAvailable } from "@/modules/payments/queries";
+import { recordConsent } from "@/modules/privacy/commands";
 import { getSetting } from "@/modules/settings/queries";
 import {
   cancelOrderInputSchema,
+  canTransitionFiscalStatus,
   createOrderInputSchema,
+  formatCpf,
+  getPreviousFiscalStatus,
+  markOrderEnteredInputSchema,
+  markOrderInvoicedInputSchema,
+  normalizeCpf,
+  normalizeNfeAccessKey,
+  placeOrderInputSchema,
   PUBLIC_ORDER_ID_REGEX,
   recordStorePaymentInputSchema,
   rejectOrderInputSchema,
+  revealOrderCpfInputSchema,
+  revertOrderFiscalInputSchema,
   reviseOrderInputSchema,
   type CancelOrderInput,
   type CreateOrderInput,
+  type MarkOrderEnteredInput,
+  type MarkOrderInvoicedInput,
   type MarkReadyResult,
   type OrderAccessScope,
   type OrderDto,
   type OrderError,
+  type OrderFiscalDto,
   type OrderItemDto,
   type OrderStatus,
   type OrderViewer,
+  type PlaceOrderResultDto,
   type RecordStorePaymentInput,
   type RejectOrderInput,
+  type RevealOrderCpfInput,
+  type RevealedOrderCpfDto,
+  type RevertOrderFiscalInput,
   type ReviseOrderInput,
 } from "./dto";
 import { emitOrderEvent } from "./events";
-import { emailsForTransition, toWhatsAppNumber } from "./notifications";
+import {
+  emailsForTransition,
+  shouldEnqueueOrderPush,
+  toWhatsAppNumber,
+} from "./notifications";
 import {
   authorizeStaffOrderAction,
   getOrderActorMeta,
   type OrderActor,
 } from "./policies";
+import { quoteCart, resolveCheckoutActor } from "./queries";
 import {
   order,
   orderItem,
@@ -91,6 +128,102 @@ export interface OrderCommandDeps {
   clock?: Clock;
   jobQueue?: JobQueue;
   baseUrl?: string;
+  /** Optional optimistic concurrency guard for staff panel actions (F3a-04 AC-4). */
+  expectedStatus?: OrderStatus;
+  /** Optional optimistic concurrency guard for staff panel actions (F3a-04 AC-4). */
+  expectedRevision?: number;
+  /** Optional 32-byte encryption key override (tests only; production lazily reads FIELD_ENCRYPTION_KEY). */
+  encryptionKey?: Buffer;
+  /** Optional env override (used in tests for payment provider availability checks). */
+  env?: Record<string, string | undefined>;
+}
+
+/**
+ * Resolves the display name of whoever most recently modified an order (history or revision)
+ * for staff conflict messages ("Pedido alterado por <nome>; recarregue", F3a-04 AC-4).
+ */
+async function resolveLastOrderModifierName(
+  tx: DbExecutor,
+  orderId: string,
+): Promise<string> {
+  const [[latestHistory], [latestRevision]] = await Promise.all([
+    tx
+      .select({
+        actorType: orderStatusHistory.actorType,
+        actorId: orderStatusHistory.actorId,
+        createdAt: orderStatusHistory.createdAt,
+      })
+      .from(orderStatusHistory)
+      .where(eq(orderStatusHistory.orderId, orderId))
+      .orderBy(desc(orderStatusHistory.createdAt), desc(orderStatusHistory.id))
+      .limit(1),
+    tx
+      .select({
+        actorId: orderRevision.actorId,
+        createdAt: orderRevision.createdAt,
+      })
+      .from(orderRevision)
+      .where(eq(orderRevision.orderId, orderId))
+      .orderBy(desc(orderRevision.createdAt), desc(orderRevision.revisionNo))
+      .limit(1),
+  ]);
+
+  let actorType: "staff" | "customer" | "system" = "staff";
+  let actorId: string | null = null;
+
+  if (
+    latestRevision &&
+    (!latestHistory || latestRevision.createdAt >= latestHistory.createdAt)
+  ) {
+    actorType = "staff";
+    actorId = latestRevision.actorId;
+  } else if (latestHistory) {
+    actorType = latestHistory.actorType;
+    actorId = latestHistory.actorId;
+  }
+
+  if (actorType === "customer") return "o cliente";
+  if (actorType === "system") return "o sistema";
+  if (actorId) {
+    const names = await getStaffDisplayNames([actorId], { db: tx });
+    const resolved = names[actorId];
+    if (resolved) {
+      return resolved;
+    }
+  }
+  return "outro usuário";
+}
+
+async function buildConflictError(
+  tx: DbExecutor,
+  orderId: string,
+): Promise<Result<never, OrderError>> {
+  const changedByName = await resolveLastOrderModifierName(tx, orderId);
+  return err({
+    code: "StaleTransition",
+    message: `Pedido alterado por ${changedByName}; recarregue`,
+    changedByName,
+  });
+}
+
+async function checkOptimisticLock(
+  tx: DbExecutor,
+  current: OrderRow,
+  expected?: { expectedStatus?: OrderStatus; expectedRevision?: number },
+): Promise<Result<true, OrderError>> {
+  if (
+    expected?.expectedStatus !== undefined &&
+    current.status !== expected.expectedStatus
+  ) {
+    return buildConflictError(tx, current.id);
+  }
+  if (
+    expected?.expectedRevision !== undefined &&
+    current.revision !== expected.expectedRevision
+  ) {
+    return buildConflictError(tx, current.id);
+  }
+  return ok(true);
 }
 
 /**
@@ -126,6 +259,8 @@ export function computeOrderRequestHash(input: CreateOrderInput): string {
       phone: input.contact.phone.trim(),
     },
     note: input.note?.trim() ?? null,
+    // F3a-05 AC-2: NEVER include raw CPF in requestHash — only a presence boolean
+    hasInvoiceCpf: Boolean(input.invoiceCpf),
     items: sortedItems,
   });
 
@@ -319,16 +454,24 @@ export async function createOrder(
       message: "Entrega ainda não está disponível nesta fase.",
     });
   }
-  if (input.paymentMode === "online") {
-    return err({
-      code: "PaymentMethodUnavailable",
-      message: "Pagamento online ainda não está disponível nesta fase.",
-    });
-  }
-
   const db = deps?.db ?? getDb();
   const clock = deps?.clock ?? systemClock;
   const now = clock.now();
+
+  if (input.paymentMode === "online") {
+    const pixAvailable = await isOnlinePixAvailable({
+      db,
+      clock,
+      env: deps?.env,
+    });
+    if (!pixAvailable) {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "Pagamento online via Pix não está disponível no momento.",
+      });
+    }
+  }
+
   const requestHash = computeOrderRequestHash(input);
 
   return db.transaction(async (tx) => {
@@ -351,14 +494,16 @@ export async function createOrder(
       return ok(mapOrder(existingByKey, existingItems));
     }
 
-    // 2. Blocking settings read with `fresh: true` (AGENTS.md / F2-01 / F3a-01)
+    // 2. Blocking settings read with `fresh: true` (AGENTS.md / F2-01 / F3a-01 / F3a-03)
     const [
+      storeEnabled,
       checkoutEnabled,
       unitClosed,
       minAmountCents,
       maxItemsPerOrder,
       maxOpenPerCustomer,
     ] = await Promise.all([
+      getSetting("store.enabled", { fresh: true, db: tx }),
       getSetting("checkout.enabled", {
         unitId: input.unitId,
         fresh: true,
@@ -378,10 +523,14 @@ export async function createOrder(
       getSetting("orders.maxOpenPerCustomer", { fresh: true, db: tx }),
     ]);
 
-    if (!checkoutEnabled || unitClosed) {
+    if (!storeEnabled || !checkoutEnabled || unitClosed) {
       return err({
         code: "CheckoutDisabled",
-        message: "Esta unidade não está recebendo pedidos no momento.",
+        message: !storeEnabled
+          ? "A loja online está temporariamente indisponível."
+          : unitClosed
+            ? "Esta unidade está fechada temporariamente e não está recebendo pedidos no momento."
+            : "Esta unidade não está recebendo pedidos no momento.",
       });
     }
 
@@ -499,6 +648,11 @@ export async function createOrder(
     const orderNumber = `SL-${seqNum.padStart(6, "0")}`;
     const publicId = generateOrderPublicId();
 
+    // F3a-05 AC-2: encrypt optional CPF before persisting; never store or log in clear
+    const invoiceCpfEnc = input.invoiceCpf
+      ? encrypt(normalizeCpf(input.invoiceCpf), deps?.encryptionKey)
+      : null;
+
     const [created] = await tx
       .insert(order)
       .values({
@@ -519,6 +673,7 @@ export async function createOrder(
         totalCents,
         refundedCents: 0,
         customerNote: input.note?.trim() || null,
+        invoiceCpfEnc,
         idempotencyKey: input.idempotencyKey,
         requestHash,
         createdAt: now,
@@ -581,6 +736,15 @@ export async function createOrder(
       );
     }
 
+    // F3a-08: enqueue optional staff Web Push inside the same transaction (no PII in job payload)
+    if (shouldEnqueueOrderPush(null, "PENDING_CONFIRMATION")) {
+      await enqueueOrderPush(
+        tx,
+        { orderId: created.id, unitId: created.unitId },
+        deps?.jobQueue,
+      );
+    }
+
     return ok(mapOrder(created, insertedItems));
   });
 }
@@ -609,6 +773,9 @@ export async function confirmOrder(
     );
     if (isErr(authz)) return authz;
 
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
+
     const targetStatus: OrderStatus =
       current.paymentMode === "online"
         ? "AWAITING_PAYMENT"
@@ -620,10 +787,7 @@ export async function confirmOrder(
         paymentMode: current.paymentMode,
       })
     ) {
-      return err({
-        code: "StaleTransition",
-        message: `Pedido em status ${current.status} não pode ser confirmado.`,
-      });
+      return buildConflictError(tx, current.id);
     }
 
     const items = await loadOrderItems(tx, current.id);
@@ -738,6 +902,12 @@ export async function rejectOrder(
     );
     if (isErr(authz)) return authz;
 
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: input.expectedStatus ?? deps?.expectedStatus,
+      expectedRevision: input.expectedRevision ?? deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
     const historyNote = input.note
       ? `${input.reasonCode}: ${input.note}`
       : input.reasonCode;
@@ -817,6 +987,11 @@ export async function reviseOrder(
     );
     if (isErr(authz)) return authz;
 
+    const expectedStatus = input.expectedStatus ?? deps?.expectedStatus;
+    if (expectedStatus !== undefined && current.status !== expectedStatus) {
+      return buildConflictError(tx, current.id);
+    }
+
     // AC-18: revision allowed ONLY in PENDING_CONFIRMATION or PREPARING
     if (!isRevisableStatus(current.status)) {
       return err({
@@ -826,10 +1001,7 @@ export async function reviseOrder(
     }
 
     if (current.revision !== input.expectedRevision) {
-      return err({
-        code: "StaleTransition",
-        message: "O pedido foi revisado por outra operação.",
-      });
+      return buildConflictError(tx, current.id);
     }
 
     const items = await loadOrderItems(tx, current.id);
@@ -892,6 +1064,15 @@ export async function reviseOrder(
         code: "EmptyOrder",
         message:
           "Não é possível zerar todos os itens. Recuse ou cancele o pedido.",
+      });
+    }
+
+    // Respect SQL CHECK `order_refunded_le_total_chk` (`refunded_cents <= total_cents`)
+    if (newTotalCents < current.refundedCents) {
+      return err({
+        code: "ValidationError",
+        message:
+          "O novo total não pode ser menor que o valor já reembolsado.",
       });
     }
 
@@ -1011,6 +1192,25 @@ export async function reviseOrder(
       deps?.jobQueue,
     );
 
+    // F3b-05 AC-6: automatic partial refund for paid online order reduced by revision
+    if (
+      current.paidAt !== null &&
+      current.paymentMode === "online" &&
+      refundDeltaCents > 0
+    ) {
+      await requestAutomaticOrderRefund(
+        tx,
+        {
+          orderId: current.id,
+          unitId: current.unitId,
+          amountCents: refundDeltaCents,
+          reason: "order_adjusted",
+          idempotencyKey: `refund:revise:${current.id}:rev:${nextRevision}`,
+        },
+        { clock: deps?.clock, jobQueue: deps?.jobQueue },
+      );
+    }
+
     return ok(mapOrder(updatedOrder, updatedItems));
   });
 }
@@ -1039,6 +1239,9 @@ export async function startPreparing(
       current.unitId,
     );
     if (isErr(authz)) return authz;
+
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
 
     const transitioned = await transitionOrderRow(
       tx,
@@ -1095,6 +1298,9 @@ async function markFulfillmentCommitted(
       current.unitId,
     );
     if (isErr(authz)) return authz;
+
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
 
     if (
       !canTransition(current.status, targetStatus, {
@@ -1224,6 +1430,12 @@ export async function recordStorePayment(
     );
     if (isErr(authz)) return authz;
 
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: input.expectedStatus ?? deps?.expectedStatus,
+      expectedRevision: input.expectedRevision ?? deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
     if (current.paymentMode !== "pay_at_store") {
       return err({
         code: "ValidationError",
@@ -1291,6 +1503,9 @@ export async function completeOrder(
       current.unitId,
     );
     if (isErr(authz)) return authz;
+
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
 
     if (
       current.paymentMode === "pay_at_store" &&
@@ -1388,6 +1603,12 @@ export async function cancelOrder(
       return err({ code: "Forbidden", message: "Ação não permitida." });
     }
 
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: input.expectedStatus ?? deps?.expectedStatus,
+      expectedRevision: input.expectedRevision ?? deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
     const wasCommitted =
       current.status === "READY" || current.status === "OUT_FOR_DELIVERY";
     const shouldReturnStock = wasCommitted && input.returnStock === true;
@@ -1469,6 +1690,20 @@ export async function cancelOrder(
       );
     }
 
+    // F3b-05 AC-5: automatic full refund when cancelling a paid online order
+    if (current.paidAt !== null && current.paymentMode === "online") {
+      await requestAutomaticOrderRefund(
+        tx,
+        {
+          orderId: current.id,
+          unitId: current.unitId,
+          reason: "order_cancelled",
+          idempotencyKey: `refund:cancel:${current.id}`,
+        },
+        { clock: deps?.clock, jobQueue: deps?.jobQueue },
+      );
+    }
+
     return ok(mapOrder(transitioned.value, items));
   });
 }
@@ -1499,6 +1734,12 @@ export async function expireOrder(
       );
       if (isErr(authz)) return authz;
     }
+
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: deps?.expectedStatus,
+      expectedRevision: deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
 
     const items = await loadOrderItems(tx, current.id);
 
@@ -1570,6 +1811,9 @@ export async function reopenOrder(
     );
     if (isErr(authz)) return authz;
 
+    const lockCheck = await checkOptimisticLock(tx, current, deps);
+    if (isErr(lockCheck)) return lockCheck;
+
     const transitioned = await transitionOrderRow(
       tx,
       current,
@@ -1627,6 +1871,23 @@ export async function markPaid(
       if (isErr(authz)) return authz;
     }
 
+    // F3b-01: idempotent when already PAID (e.g. duplicate webhook/job delivery)
+    if (
+      current.status === "PAID" &&
+      (!deps?.expectedStatus ||
+        deps.expectedStatus === "AWAITING_PAYMENT" ||
+        deps.expectedStatus === "PAID")
+    ) {
+      const items = await loadOrderItems(tx, current.id);
+      return ok(mapOrder(current, items));
+    }
+
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: deps?.expectedStatus,
+      expectedRevision: deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
     const transitioned = await transitionOrderRow(
       tx,
       current,
@@ -1656,8 +1917,126 @@ export async function markPaid(
       },
     });
 
+    for (const template of emailsForTransition(current.status, "PAID")) {
+      await enqueueOrderEmail(
+        tx,
+        { template, orderId: current.id, revision: current.revision },
+        deps?.jobQueue,
+      );
+    }
+
     const items = await loadOrderItems(tx, current.id);
     return ok(mapOrder(transitioned.value, items));
+  });
+}
+
+/**
+ * Records a completed refund against an order (called exclusively by `modules/payments`
+ * when `payments.process_refund` confirms completion, F3b-05 AC-3, AC-5, AC-6).
+ * - Always respects SQL CHECK `order_refunded_le_total_chk` (`refunded_cents <= total_cents`).
+ * - Transitions `CANCELLED -> REFUNDED` ONLY when the order is `CANCELLED` and the full paid
+ *   amount has been refunded (no `order.refund_done` email here; sent once by `process_refund`).
+ * - For non-cancelled orders (e.g. post-adjustment partial refund), updates `refunded_cents`
+ *   without changing the order status.
+ */
+export async function recordOrderRefund(
+  actor: OrderActor,
+  input: {
+    orderId: string;
+    amountCents: number;
+    isFullOrderRefund: boolean;
+  },
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderDto, OrderError>> {
+  if (actor.realm !== "system") {
+    return err({
+      code: "Forbidden",
+      message: "Ação restrita ao sistema de pagamentos.",
+    });
+  }
+
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+    return err({
+      code: "ValidationError",
+      message: "Valor de reembolso inválido.",
+    });
+  }
+
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const nextRefundedCents = Math.min(
+      current.refundedCents + input.amountCents,
+      current.totalCents,
+    );
+
+    if (current.status === "CANCELLED" && input.isFullOrderRefund) {
+      const transitioned = await transitionOrderRow(
+        tx,
+        current,
+        "REFUNDED",
+        actor,
+        now,
+        {
+          patch: { refundedCents: current.totalCents },
+          auditAction: "order.refunded",
+          auditExtra: {
+            amountCents: input.amountCents,
+            refundedCents: current.totalCents,
+          },
+        },
+      );
+      if (isErr(transitioned)) return transitioned;
+
+      await emitOrderEvent(tx, {
+        type: "order.refunded",
+        orderId: current.id,
+        payload: {
+          unitId: current.unitId,
+          refundedCents: current.totalCents,
+          totalCents: current.totalCents,
+        },
+      });
+
+      const items = await loadOrderItems(tx, current.id);
+      return ok(mapOrder(transitioned.value, items));
+    }
+
+    const [updated] = await tx
+      .update(order)
+      .set({
+        refundedCents: nextRefundedCents,
+        updatedAt: now,
+      })
+      .where(eq(order.id, current.id))
+      .returning();
+
+    if (!updated) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.refund_recorded",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        amountCents: input.amountCents,
+        refundedCents: nextRefundedCents,
+        totalCents: current.totalCents,
+      },
+    });
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok(mapOrder(updated, items));
   });
 }
 
@@ -1807,9 +2186,24 @@ export async function buildWhatsAppShareLink(
       });
     }
 
+    const now = clock.now();
+    if (scope === "pay") {
+      if (
+        current.status !== "AWAITING_PAYMENT" ||
+        !current.expiresAt ||
+        current.expiresAt <= now
+      ) {
+        return err({
+          code: "InvalidTransition",
+          message:
+            "O link de pagamento só pode ser enviado enquanto o pedido aguarda pagamento dentro do prazo.",
+        });
+      }
+    }
+
     const scopes: OrderAccessScope[] =
       scope === "pay" ? ["view", "pay"] : ["view"];
-    const ttlMs =
+    const defaultPayTtlMs =
       scope === "pay"
         ? (await getSetting("orders.paymentLinkTtlMinutes", {
             unitId: current.unitId,
@@ -1819,6 +2213,13 @@ export async function buildWhatsAppShareLink(
           60 *
           1_000
         : VIEW_TOKEN_TTL_MS;
+    const ttlMs =
+      scope === "pay" && current.expiresAt
+        ? Math.min(
+            defaultPayTtlMs,
+            Math.max(60_000, current.expiresAt.getTime() - now.getTime()),
+          )
+        : defaultPayTtlMs;
 
     const minted = await mintAccessToken(tx, current.id, {
       scopes,
@@ -1830,7 +2231,10 @@ export async function buildWhatsAppShareLink(
     const accessUrl = buildAppUrl(`/acesso/${minted.rawToken}`, {
       baseUrl: deps?.baseUrl,
     });
-    const text = `Olá! Acompanhe seu pedido ${current.number} da Santa Luzia Farmácias: ${accessUrl}`;
+    const text =
+      scope === "pay"
+        ? `Olá! Seu pedido ${current.number} da Santa Luzia Farmácias foi confirmado. Acesse o link para pagar com Pix: ${accessUrl}`
+        : `Olá! Acompanhe seu pedido ${current.number} da Santa Luzia Farmácias: ${accessUrl}`;
     const waUrl = `https://wa.me/${phoneRes.value}?text=${encodeURIComponent(text)}`;
 
     const meta = getOrderActorMeta(actor);
@@ -1854,6 +2258,819 @@ export async function buildWhatsAppShareLink(
   });
 }
 
+/**
+ * Re-enqueues the `order.payment_link` e-mail for an `AWAITING_PAYMENT` order (F3b-02 AC-9).
+ * - Requires `order.resend_payment_link` on the order's unit (cross-unit returns `NotFound`).
+ * - Rate limited to 1/min per order.
+ * - The send-time e-mail handler mints a fresh `pay`+`view` token and revokes prior unused
+ *   `email:order.payment_link` tokens (ADR-010).
+ */
+export async function resendPaymentLinkEmail(
+  actor: OrderActor,
+  orderId: string,
+  deps?: OrderCommandDeps,
+): Promise<Result<{ queued: true }, OrderError>> {
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.resend_payment_link",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    if (
+      current.status !== "AWAITING_PAYMENT" ||
+      !current.expiresAt ||
+      current.expiresAt <= now
+    ) {
+      return err({
+        code: "InvalidTransition",
+        message:
+          "O link de pagamento só pode ser reenviado enquanto o pedido aguarda pagamento dentro do prazo.",
+      });
+    }
+
+    const rl = await consume(
+      `order:resend_payment_link:${current.id}`,
+      { limit: 1, windowSeconds: 60 },
+      { db: tx, clock },
+    );
+    if (!rl.allowed) {
+      return err({
+        code: "RateLimited",
+        message:
+          "Aguarde 1 minuto antes de reenviar o link de pagamento para este pedido.",
+      });
+    }
+
+    const resendBucket = Math.floor(now.getTime() / 1_000);
+    await enqueueOrderEmail(
+      tx,
+      {
+        template: "order.payment_link",
+        orderId: current.id,
+        revision: current.revision,
+        dedupeKey: `email:order.payment_link:${current.id}:resend:${resendBucket}`,
+      },
+      deps?.jobQueue,
+    );
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "payment_link.resent",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        channel: "email",
+        orderId: current.id,
+      },
+    });
+
+    return ok({ queued: true as const });
+  });
+}
+
+export interface PlaceOrderDeps extends OrderCommandDeps {
+  actor?: OrderActor;
+  env?: Record<string, string | undefined>;
+  /**
+   * Optional client IP for enforcing the 5/10 min IP rate limit when `placeOrder`
+   * is called directly (e.g. integration tests). When invoked via `withPublicAction`,
+   * the wrapper enforces the IP rate limit before calling `placeOrder`.
+   */
+  clientIp?: string;
+  cookieSecret?: string;
+  /** Optional test hook to capture the signed `sl_oa` cookie value outside Next.js request context. */
+  onSetAccessCookie?: (signedCookieValue: string) => void;
+}
+
+const CHECKOUT_IP_RATE_LIMIT = {
+  limit: 5,
+  windowSeconds: 600, // 10 minutes (F3a-03 AC-5)
+} as const;
+
+const CHECKOUT_EMAIL_RATE_LIMIT = {
+  limit: 10,
+  windowSeconds: 86_400, // 24 hours (F3a-03)
+} as const;
+
+const VIEW_COOKIE_TTL_S = 7 * 24 * 60 * 60; // 7 days (matches /acesso/[token])
+
+function hashEmailForRateLimit(email: string): string {
+  return createHash("sha256")
+    .update(email.trim().toLowerCase(), "utf8")
+    .digest("hex")
+    .slice(0, 24);
+}
+
+/**
+ * Checkout orchestrator (F3a-03):
+ * Zod validation -> rate limiting -> honeypot -> server-side requoting -> `createOrder`
+ * -> versioned consent -> `view` access token & signed `sl_oa` cookie.
+ *
+ * Never duplicates `maxOpenPerCustomer` lock or `requestHash` logic (owned by `createOrder`).
+ * Never reserves inventory (ADR-011). Never logs PII or customer notes (AC-9).
+ */
+export async function placeOrder(
+  rawInput: unknown,
+  deps?: PlaceOrderDeps,
+): Promise<Result<PlaceOrderResultDto, OrderError>> {
+  const parsed = placeOrderInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ??
+        "Verifique os dados informados no checkout.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+
+  // 1. Rate limiting (IP 5/10 min if provided directly + Email 10/day always)
+  if (deps?.clientIp) {
+    const ipRl = await consume(
+      `checkout_ip:${rateLimitIpKey(deps.clientIp)}`,
+      CHECKOUT_IP_RATE_LIMIT,
+      { db, clock },
+    );
+    if (!ipRl.allowed) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((ipRl.resetAt.getTime() - now.getTime()) / 1_000),
+      );
+      return err({
+        code: "RateLimited",
+        message:
+          "Muitas tentativas de envio de pedido. Aguarde alguns minutos e tente novamente.",
+        retryAfterSeconds,
+      });
+    }
+  }
+
+  const emailRl = await consume(
+    `checkout_email:${hashEmailForRateLimit(input.contact.email)}`,
+    CHECKOUT_EMAIL_RATE_LIMIT,
+    { db, clock },
+  );
+  if (!emailRl.allowed) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((emailRl.resetAt.getTime() - now.getTime()) / 1_000),
+    );
+    return err({
+      code: "RateLimited",
+      message:
+        "Limite diário de pedidos para este e-mail atingido. Tente novamente amanhã.",
+      retryAfterSeconds,
+    });
+  }
+
+  // 2. Honeypot check (AC-7: reject silently with generic message, no clue to bots)
+  if (input.website && input.website.trim().length > 0) {
+    return err({
+      code: "ValidationError",
+      message: "Não foi possível concluir seu pedido. Tente novamente.",
+    });
+  }
+
+  // 3. Phase 3a fulfillment & payment guards
+  if (input.fulfillmentType === "delivery") {
+    return err({
+      code: "FulfillmentUnavailable",
+      message: "A opção de entrega estará disponível em breve.",
+    });
+  }
+  if (input.paymentMode === "online") {
+    const pixAvailable = await isOnlinePixAvailable({
+      db,
+      clock,
+      env: deps?.env,
+    });
+    if (!pixAvailable) {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "O pagamento online via Pix não está disponível no momento.",
+      });
+    }
+  }
+
+  // 4. Server-side requote (AC-1, AC-3, AC-6)
+  const quoted = await quoteCart(
+    {
+      unitSlug: input.unitSlug,
+      items: input.items.map((i) => ({ productId: i.productId, qty: i.qty })),
+    },
+    { db, clock },
+  );
+  if (isErr(quoted)) {
+    return quoted;
+  }
+
+  const quote = quoted.value;
+  if (
+    !quote.unit.storeEnabled ||
+    !quote.unit.checkoutEnabled ||
+    quote.unit.temporarilyClosed
+  ) {
+    return err({
+      code: "CheckoutDisabled",
+      message: !quote.unit.storeEnabled
+        ? "A loja online está temporariamente indisponível."
+        : quote.unit.temporarilyClosed
+          ? "Esta unidade está fechada temporariamente e não está recebendo pedidos no momento."
+          : "Os pedidos online estão temporariamente desativados nesta unidade.",
+    });
+  }
+
+  const blockingItemWarning = quote.warnings.find(
+    (w) =>
+      w.blocking &&
+      (w.code === "PRODUCT_REMOVED" ||
+        w.code === "OUT_OF_STOCK" ||
+        w.code === "MAX_QTY_EXCEEDED"),
+  );
+  if (blockingItemWarning) {
+    return err({
+      code: "CartChanged",
+      message: blockingItemWarning.message,
+    });
+  }
+
+  const blockingOrderWarning = quote.warnings.find((w) => w.blocking);
+  if (blockingOrderWarning) {
+    return err({
+      code: "ValidationError",
+      message: blockingOrderWarning.message,
+    });
+  }
+
+  // 5. Resolve actor (CustomerActor | ANON_ACTOR) and delegate to `createOrder`
+  const actor = deps?.actor ?? (await resolveCheckoutActor({ db }));
+  const [preExisting] = await db
+    .select({ id: order.id })
+    .from(order)
+    .where(eq(order.idempotencyKey, input.idempotencyKey))
+    .limit(1);
+
+  const created = await createOrder(
+    actor,
+    {
+      unitId: quote.unit.unitId,
+      fulfillmentType: input.fulfillmentType,
+      paymentMode: input.paymentMode,
+      contact: {
+        name: input.contact.name,
+        email: input.contact.email,
+        phone: input.contact.phone,
+      },
+      note: input.note,
+      invoiceCpf: input.invoiceCpf,
+      items: quote.lines.map((line) => ({
+        productId: line.productId,
+        quantity: line.requestedQty,
+      })),
+      idempotencyKey: input.idempotencyKey,
+    },
+    {
+      db,
+      clock,
+      jobQueue: deps?.jobQueue,
+      baseUrl: deps?.baseUrl,
+      encryptionKey: deps?.encryptionKey,
+    },
+  );
+
+  if (isErr(created)) {
+    return created;
+  }
+
+  const createdOrder = created.value;
+  const isFreshOrder = !preExisting;
+
+  // 6. Record versioned consent (terms + privacy) for fresh orders (AC-4)
+  if (isFreshOrder) {
+    const [termsVersion, privacyVersion] = await Promise.all([
+      getSetting("legal.termsVersion", { fresh: true, db }),
+      getSetting("legal.privacyVersion", { fresh: true, db }),
+    ]);
+
+    const subjectType = actor.realm === "customer" ? "customer" : "guest";
+    const subjectRef = actor.realm === "customer" ? actor.id : createdOrder.id;
+
+    await recordConsent(db, {
+      subjectType,
+      subjectRef,
+      purpose: "terms",
+      granted: true,
+      documentVersion: termsVersion,
+    });
+    await recordConsent(db, {
+      subjectType,
+      subjectRef,
+      purpose: "privacy",
+      granted: true,
+      documentVersion: privacyVersion,
+    });
+    if (input.invoiceCpf && input.acceptInvoiceCpfConsent) {
+      await recordConsent(db, {
+        subjectType,
+        subjectRef,
+        purpose: "invoice_cpf",
+        granted: true,
+        documentVersion: privacyVersion,
+      });
+    }
+  }
+
+  // 7. Mint `view` access token & set signed `sl_oa` cookie (ADR-010, F3a-02/F3a-03)
+  await mintAccessToken(db, createdOrder.id, {
+    scopes: ["view"],
+    ttlMs: VIEW_TOKEN_TTL_MS,
+    label: "checkout",
+    clock,
+  });
+
+  let secret = deps?.cookieSecret;
+  if (!secret) {
+    try {
+      secret = getOrderAccessCookieSecret();
+    } catch {
+      secret = undefined;
+    }
+  }
+
+  if (secret) {
+    const expiresUnix = Math.floor(now.getTime() / 1_000) + VIEW_COOKIE_TTL_S;
+    if (deps?.onSetAccessCookie) {
+      const signed = upsertOrderAccessCookie(
+        null,
+        { p: createdOrder.publicId, s: "v", e: expiresUnix },
+        secret,
+        now,
+      );
+      deps.onSetAccessCookie(signed);
+    } else {
+      try {
+        const cookieStore = await nextCookies();
+        const existing = cookieStore.get(ORDER_ACCESS_COOKIE_NAME)?.value ?? null;
+        const signed = upsertOrderAccessCookie(
+          existing,
+          { p: createdOrder.publicId, s: "v", e: expiresUnix },
+          secret,
+          now,
+        );
+        cookieStore.set({
+          name: ORDER_ACCESS_COOKIE_NAME,
+          value: signed,
+          httpOnly: true,
+          sameSite: "lax",
+          secure: getEnv().NODE_ENV === "production",
+          path: "/",
+          maxAge: VIEW_COOKIE_TTL_S,
+        });
+      } catch {
+        // Outside Next.js request lifecycle (e.g. direct integration test without hook)
+      }
+    }
+  }
+
+  return ok({
+    orderId: createdOrder.id,
+    orderNumber: createdOrder.number,
+    publicId: createdOrder.publicId,
+    redirectTo: `/pedido/${createdOrder.publicId}`,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Trier Fiscal Track & Audited CPF Reveal Commands (F3a-05)
+// ---------------------------------------------------------------------------
+
+/**
+ * Marks an order as entered in Trier (`not_entered` -> `entered`, F3a-05 AC-5).
+ * Independent of fulfillment track (AC-8). Cross-unit staff receive `NotFound` (AC-7).
+ */
+export async function markOrderEnteredInTrier(
+  actor: OrderActor,
+  rawInput: MarkOrderEnteredInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderFiscalDto, OrderError>> {
+  const parsed = markOrderEnteredInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ?? "Dados do lançamento inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.record_trier",
+      current.unitId,
+    );
+    if (isErr(authz)) {
+      return authz;
+    }
+
+    if (!canTransitionFiscalStatus(current.fiscalStatus, "entered")) {
+      return err({
+        code: "InvalidTransition",
+        message:
+          current.fiscalStatus === "entered"
+            ? "Este pedido já está marcado como lançado no Trier."
+            : "Não é possível marcar como lançado no Trier a partir do status fiscal atual.",
+      });
+    }
+
+    const [updated] = await tx
+      .update(order)
+      .set({
+        fiscalStatus: "entered",
+        trierSaleNumber: input.trierSaleNumber,
+        updatedAt: now,
+      })
+      .where(
+        and(eq(order.id, current.id), eq(order.fiscalStatus, "not_entered")),
+      )
+      .returning();
+
+    if (!updated) {
+      return err({
+        code: "StaleTransition",
+        message: "O status fiscal do pedido foi alterado por outra operação.",
+      });
+    }
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.fiscal_updated",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        fromFiscalStatus: "not_entered",
+        toFiscalStatus: "entered",
+        trierSaleNumber: input.trierSaleNumber,
+      },
+    });
+
+    await emitOrderEvent(tx, {
+      type: "order.fiscal_updated",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromFiscalStatus: "not_entered",
+        toFiscalStatus: "entered",
+        hasSaleNumber: true,
+        hasInvoiceNumber: Boolean(updated.trierInvoiceNumber),
+        hasInvoiceKey: Boolean(updated.trierInvoiceKey),
+        reverted: false,
+      },
+    });
+
+    return ok({
+      orderId: updated.id,
+      fiscalStatus: updated.fiscalStatus,
+      trierSaleNumber: updated.trierSaleNumber,
+      trierInvoiceNumber: updated.trierInvoiceNumber,
+      trierInvoiceKey: updated.trierInvoiceKey,
+    });
+  });
+}
+
+/**
+ * Marks an order as invoiced (`entered` -> `invoiced`, F3a-05 AC-4, AC-5).
+ * Requires `entered` status first and validates optional 44-digit NF-e access key.
+ */
+export async function markOrderInvoicedInTrier(
+  actor: OrderActor,
+  rawInput: MarkOrderInvoicedInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderFiscalDto, OrderError>> {
+  const parsed = markOrderInvoicedInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ?? "Dados da nota fiscal inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  const normalizedKey = input.trierInvoiceKey
+    ? normalizeNfeAccessKey(input.trierInvoiceKey)
+    : null;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.record_trier",
+      current.unitId,
+    );
+    if (isErr(authz)) {
+      return authz;
+    }
+
+    if (!canTransitionFiscalStatus(current.fiscalStatus, "invoiced")) {
+      return err({
+        code: "InvalidTransition",
+        message:
+          current.fiscalStatus === "not_entered"
+            ? "Lance a venda no Trier antes de registrar a nota fiscal."
+            : "Este pedido já possui nota fiscal registrada.",
+      });
+    }
+
+    const [updated] = await tx
+      .update(order)
+      .set({
+        fiscalStatus: "invoiced",
+        trierInvoiceNumber: input.trierInvoiceNumber,
+        trierInvoiceKey: normalizedKey,
+        updatedAt: now,
+      })
+      .where(and(eq(order.id, current.id), eq(order.fiscalStatus, "entered")))
+      .returning();
+
+    if (!updated) {
+      return err({
+        code: "StaleTransition",
+        message: "O status fiscal do pedido foi alterado por outra operação.",
+      });
+    }
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.fiscal_updated",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        fromFiscalStatus: "entered",
+        toFiscalStatus: "invoiced",
+        trierInvoiceNumber: input.trierInvoiceNumber,
+        hasInvoiceKey: Boolean(normalizedKey),
+      },
+    });
+
+    await emitOrderEvent(tx, {
+      type: "order.fiscal_updated",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromFiscalStatus: "entered",
+        toFiscalStatus: "invoiced",
+        hasSaleNumber: Boolean(updated.trierSaleNumber),
+        hasInvoiceNumber: true,
+        hasInvoiceKey: Boolean(normalizedKey),
+        reverted: false,
+      },
+    });
+
+    return ok({
+      orderId: updated.id,
+      fiscalStatus: updated.fiscalStatus,
+      trierSaleNumber: updated.trierSaleNumber,
+      trierInvoiceNumber: updated.trierInvoiceNumber,
+      trierInvoiceKey: updated.trierInvoiceKey,
+    });
+  });
+}
+
+/**
+ * Reverts fiscal status by one step (`invoiced` -> `entered`, or `entered` -> `not_entered`, F3a-05 AC-5).
+ * Requires a mandatory reason and records an `audit_log` entry.
+ */
+export async function revertOrderFiscalStatus(
+  actor: OrderActor,
+  rawInput: RevertOrderFiscalInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<OrderFiscalDto, OrderError>> {
+  const parsed = revertOrderFiscalInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ??
+        "Informe um motivo válido para voltar o status fiscal.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.record_trier",
+      current.unitId,
+    );
+    if (isErr(authz)) {
+      return authz;
+    }
+
+    const targetStatus = getPreviousFiscalStatus(current.fiscalStatus);
+    if (!targetStatus) {
+      return err({
+        code: "InvalidTransition",
+        message: "O pedido já está com status fiscal pendente.",
+      });
+    }
+
+    const patch =
+      targetStatus === "not_entered"
+        ? {
+            fiscalStatus: targetStatus,
+            trierSaleNumber: null,
+            trierInvoiceNumber: null,
+            trierInvoiceKey: null,
+            updatedAt: now,
+          }
+        : {
+            fiscalStatus: targetStatus,
+            trierInvoiceNumber: null,
+            trierInvoiceKey: null,
+            updatedAt: now,
+          };
+
+    const [updated] = await tx
+      .update(order)
+      .set(patch)
+      .where(
+        and(
+          eq(order.id, current.id),
+          eq(order.fiscalStatus, current.fiscalStatus),
+        ),
+      )
+      .returning();
+
+    if (!updated) {
+      return err({
+        code: "StaleTransition",
+        message: "O status fiscal do pedido foi alterado por outra operação.",
+      });
+    }
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.fiscal_reverted",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        fromFiscalStatus: current.fiscalStatus,
+        toFiscalStatus: targetStatus,
+        reason: input.reason,
+      },
+    });
+
+    await emitOrderEvent(tx, {
+      type: "order.fiscal_updated",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromFiscalStatus: current.fiscalStatus,
+        toFiscalStatus: targetStatus,
+        hasSaleNumber: Boolean(updated.trierSaleNumber),
+        hasInvoiceNumber: Boolean(updated.trierInvoiceNumber),
+        hasInvoiceKey: Boolean(updated.trierInvoiceKey),
+        reverted: true,
+      },
+    });
+
+    return ok({
+      orderId: updated.id,
+      fiscalStatus: updated.fiscalStatus,
+      trierSaleNumber: updated.trierSaleNumber,
+      trierInvoiceNumber: updated.trierInvoiceNumber,
+      trierInvoiceKey: updated.trierInvoiceKey,
+    });
+  });
+}
+
+/**
+ * Decrypts and reveals the customer's optional invoice CPF on demand (F3a-05 AC-2, AC-3, AC-7).
+ * Records an `audit_log` entry (`order.cpf_revealed`) with actor and order ID, NEVER the CPF value.
+ */
+export async function revealOrderCpf(
+  actor: OrderActor,
+  rawInput: RevealOrderCpfInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<RevealedOrderCpfDto, OrderError>> {
+  const parsed = revealOrderCpfInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message: parsed.error.issues[0]?.message ?? "Pedido inválido.",
+    });
+  }
+
+  const db = deps?.db ?? getDb();
+
+  return db.transaction(async (tx) => {
+    const [current] = await tx
+      .select({
+        id: order.id,
+        number: order.number,
+        unitId: order.unitId,
+        invoiceCpfEnc: order.invoiceCpfEnc,
+      })
+      .from(order)
+      .where(eq(order.id, parsed.data.orderId))
+      .limit(1);
+
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.record_trier",
+      current.unitId,
+    );
+    if (isErr(authz)) {
+      return authz;
+    }
+
+    if (!current.invoiceCpfEnc) {
+      return err({
+        code: "NotFound",
+        message: "Este pedido não possui CPF na nota.",
+      });
+    }
+
+    let cpfDigits: string;
+    try {
+      cpfDigits = decrypt(current.invoiceCpfEnc, deps?.encryptionKey);
+    } catch {
+      return err({
+        code: "ValidationError",
+        message: "Não foi possível decifrar o CPF deste pedido.",
+      });
+    }
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.cpf_revealed",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        orderNumber: current.number,
+      },
+    });
+
+    return ok({
+      orderId: current.id,
+      cpfFormatted: formatCpf(cpfDigits),
+      cpfDigits,
+    });
+  });
+}
+
 export {
   mintAccessToken,
   redeemAccessToken,
@@ -1863,3 +3080,23 @@ export {
   type MintAccessTokenResult,
   type RedeemedTokenResult,
 } from "./tokens";
+
+export {
+  purgeExpiredOrderAccessTokens,
+  runExpirePendingOrdersJob,
+  runExpireReservationsJob,
+  runPickupHoldJob,
+  runPurgeExpiredInvoiceCpfs,
+  runSlaAlertsJob,
+  type ExpirePendingResult,
+  type ExpireReservationsJobResult,
+  type LifecycleJobDeps,
+  type PickupHoldJobResult,
+  type PurgeCpfResult,
+  type SlaAlertsJobResult,
+} from "./lifecycle";
+
+export {
+  eraseOrderSubjectData,
+  ordersPrivacyEraser,
+} from "./privacy-commands";

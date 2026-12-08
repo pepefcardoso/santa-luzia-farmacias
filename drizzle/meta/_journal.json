@@ -106,6 +106,48 @@
       "when": 1796405106920,
       "tag": "0014_f3a_02_order_access_token",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796426727498,
+      "tag": "0015_f3a_05_invoice_cpf_consent",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796439600000,
+      "tag": "0016_f3a_06_order_access_token_delete_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796443200000,
+      "tag": "0017_f3a_08_push_subscription",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796466479923,
+      "tag": "0018_f3b_01_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796472954713,
+      "tag": "0019_f3b_05_reconciliation_and_refunds",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796475195247,
+      "tag": "0020_f3c_01_card_payment_token_hash",
+      "breakpoints": true
     }
   ]
 }

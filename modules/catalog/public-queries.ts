@@ -9,6 +9,7 @@ import {
   resolveEffectivePrice,
   sanitizeSearchQuery,
   type PublicBrandDto,
+  type PublicCartProductDto,
   type PublicCategoryDto,
   type PublicProductCardDto,
   type PublicProductDetailDto,
@@ -542,4 +543,80 @@ export async function listPublicSitemapData(
       updatedAt: p.updatedAt.toISOString(),
     })),
   };
+}
+
+/**
+ * Loads currently visible (published + sellable + published category) products by ID
+ * for server-side cart quoting (`quoteCart`, F3a-03). Always uncached to ensure fresh prices.
+ */
+export async function getPublicProductsForCart(
+  productIds: readonly string[],
+  deps?: PublicQueryDeps,
+): Promise<Map<string, PublicCartProductDto>> {
+  const uniqueIds = Array.from(new Set(productIds));
+  if (uniqueIds.length === 0) {
+    return new Map();
+  }
+
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  const rows = await db
+    .select({
+      id: product.id,
+      slug: product.slug,
+      name: product.name,
+      priceCents: product.priceCents,
+      promoPriceCents: product.promoPriceCents,
+      promoStartsAt: product.promoStartsAt,
+      promoEndsAt: product.promoEndsAt,
+      maxPerCart: product.maxPerCart,
+      imageStorageKey: productImage.storageKey,
+      imageWidth: productImage.width,
+      imageHeight: productImage.height,
+      imageAlt: productImage.alt,
+    })
+    .from(product)
+    .innerJoin(category, eq(product.categoryId, category.id))
+    .leftJoin(
+      productImage,
+      and(
+        eq(productImage.productId, product.id),
+        eq(productImage.isPrimary, true),
+      ),
+    )
+    .where(and(visibleProductPredicate(), inArray(product.id, uniqueIds)));
+
+  const result = new Map<string, PublicCartProductDto>();
+  for (const row of rows) {
+    const pricing = resolveEffectivePrice({
+      priceCents: row.priceCents,
+      promoPriceCents: row.promoPriceCents,
+      promoStartsAt: row.promoStartsAt,
+      promoEndsAt: row.promoEndsAt,
+      now,
+    });
+
+    result.set(row.id, {
+      id: row.id,
+      slug: row.slug,
+      name: row.name,
+      priceCents: row.priceCents,
+      effectivePriceCents: pricing.effectivePriceCents,
+      hasActivePromo: pricing.hasActivePromo,
+      maxPerCart: row.maxPerCart,
+      primaryImage:
+        row.imageStorageKey && row.imageWidth && row.imageHeight
+          ? {
+              storageKey: row.imageStorageKey,
+              width: row.imageWidth,
+              height: row.imageHeight,
+              alt: row.imageAlt ?? row.name,
+              isPrimary: true,
+            }
+          : null,
+    });
+  }
+
+  return result;
 }

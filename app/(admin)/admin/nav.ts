@@ -13,9 +13,16 @@ const ALL_ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
   {
     id: "orders",
     label: "Pedidos",
-    href: "/admin",
+    href: "/admin/pedidos",
     requiredAction: "order.view_unit",
-    implemented: false,
+    implemented: true,
+  },
+  {
+    id: "payment-pendencies",
+    label: "Pendências",
+    href: "/admin/pagamentos/pendencias",
+    requiredAction: "payment.refund",
+    implemented: true,
   },
   {
     id: "stock",
@@ -29,6 +36,20 @@ const ALL_ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     label: "Catálogo",
     href: "/admin/produtos",
     requiredAction: "product.edit",
+    implemented: true,
+  },
+  {
+    id: "customers",
+    label: "Clientes",
+    href: "/admin/clientes",
+    requiredAction: "customer.list_view",
+    implemented: true,
+  },
+  {
+    id: "privacy",
+    label: "Privacidade",
+    href: "/admin/privacidade",
+    requiredAction: "privacy.request_process",
     implemented: true,
   },
   {

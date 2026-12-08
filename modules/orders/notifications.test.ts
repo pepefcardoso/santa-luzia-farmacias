@@ -3,6 +3,7 @@ import { isErr, isOk } from "@/lib/result";
 import {
   emailsForTransition,
   ORDER_EMAIL_TEMPLATES,
+  shouldEnqueueOrderPush,
   toWhatsAppNumber,
 } from "./notifications";
 import { ALL_ORDER_STATUSES, ORDER_TRANSITIONS } from "./state-machine";
@@ -21,8 +22,10 @@ describe("F3a-02 Order notifications map and WhatsApp helper (unit)", () => {
         for (const tpl of templates) {
           expect(ORDER_EMAIL_TEMPLATES).toContain(tpl);
         }
+        expect(shouldEnqueueOrderPush(from, to)).toBe(false);
       }
     }
+    expect(shouldEnqueueOrderPush(null, "PENDING_CONFIRMATION")).toBe(true);
   });
 
   it("F3a-02 AC-14: toWhatsAppNumber formats 10-11 digit BR numbers with 55 and rejects invalid phones", () => {

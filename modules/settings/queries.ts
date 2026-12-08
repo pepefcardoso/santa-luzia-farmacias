@@ -319,6 +319,7 @@ export interface PublicStoreUnitDto {
   name: string;
   shortName: string;
   temporarilyClosed: boolean;
+  checkoutEnabled: boolean;
 }
 
 /**
@@ -342,13 +343,23 @@ export async function listPublicStoreUnits(options?: {
       .where(eq(unit.active, true))
       .orderBy(asc(unit.name));
 
-    return rows.map((r) => ({
-      id: r.id,
-      slug: r.slug,
-      name: r.name,
-      shortName: r.shortName,
-      temporarilyClosed: r.temporarilyClosed ?? false,
-    }));
+    return Promise.all(
+      rows.map(async (r) => {
+        const checkoutEnabled = await getSetting("checkout.enabled", {
+          unitId: r.id,
+          db,
+          fresh: true,
+        });
+        return {
+          id: r.id,
+          slug: r.slug,
+          name: r.name,
+          shortName: r.shortName,
+          temporarilyClosed: r.temporarilyClosed ?? false,
+          checkoutEnabled,
+        };
+      }),
+    );
   };
 
   if (options?.db) {
@@ -504,7 +515,41 @@ export async function hasCompleteUnitProfileAndHours(options?: {
   return hourRows.length > 0;
 }
 
+/**
+ * Checks whether a specific active unit has a complete profile (address, phone/WhatsApp)
+ * and at least one configured business hour interval (F3a-04 `checkout.enabled` readiness guard).
+ */
+export async function isUnitProfileAndHoursComplete(
+  unitId: string,
+  options?: { db?: DbExecutor },
+): Promise<boolean> {
+  const db = options?.db ?? getDb();
+  const profile = await getUnitProfile(unitId, { db });
+  if (
+    !profile ||
+    !profile.active ||
+    profile.addressLine.trim().length === 0 ||
+    profile.neighborhood.trim().length === 0 ||
+    profile.city.trim().length === 0 ||
+    profile.state.trim().length === 0 ||
+    profile.cep.trim().length === 0 ||
+    (profile.phone.trim().length === 0 && profile.whatsapp.trim().length === 0)
+  ) {
+    return false;
+  }
+
+  const hourRows = await db
+    .select({ id: unitHours.id })
+    .from(unitHours)
+    .where(eq(unitHours.unitId, unitId))
+    .limit(1);
+
+  return hourRows.length > 0;
+}
+
 export {
   evaluateStoreReadiness,
+  evaluateUnitCheckoutReadiness,
+  type EvaluateCheckoutReadinessOptions,
   type EvaluateReadinessOptions,
 } from "./readiness";

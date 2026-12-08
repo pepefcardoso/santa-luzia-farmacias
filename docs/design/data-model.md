@@ -55,9 +55,10 @@ Better Auth gera o esquema base; prefixos de tabela distintos por realm.
 - Enum `order_status`: `PENDING_CONFIRMATION, AWAITING_PAYMENT, CONFIRMED_PAY_AT_STORE, PAID, PREPARING, READY, OUT_FOR_DELIVERY, COMPLETED, REJECTED, EXPIRED, CANCELLED, REFUNDED`.
 
 ## payments (3b/3c)
-- `payment(id, order_id, provider 'pagbank'|'cielo'|'fake', method 'pix'|'credit_card', status payment_status, amount_cents, installments int default 1, provider_ref, pix_emv text null, pix_expires_at null, failure_code null, idempotency_key unique, paid_at null, created_at, updated_at)`. `payment_status`: `PENDING|IN_REVIEW|PAID|FAILED|EXPIRED|CANCELLED|PARTIALLY_REFUNDED|REFUNDED`.
+- `payment(id, order_id, provider 'pagbank'|'cielo'|'fake', method 'pix'|'credit_card', status payment_status, amount_cents, installments int default 1, provider_ref, pix_emv text null, pix_expires_at null, failure_code null, needs_review bool default false, review_reason text null, idempotency_key unique, paid_at null, created_at, updated_at)`. `payment_status`: `PENDING|IN_REVIEW|PAID|FAILED|EXPIRED|CANCELLED|PARTIALLY_REFUNDED|REFUNDED`. Índice único parcial `(order_id) WHERE method = 'pix' AND status = 'PENDING'` garante no máximo um Pix pendente por pedido.
 - `payment_event(id, provider, event_id, payload jsonb (apenas campos necessários, sem PAN), received_at, processed_at, UNIQUE(provider,event_id))` (inbox).
 - `refund(id, payment_id, order_id, amount_cents, status 'requested'|'pending'|'done'|'failed', provider_ref, reason, requested_by text, created_at, updated_at)`.
+- Grants da role `app`: `SELECT, INSERT, UPDATE` em `payment`, `payment_event` e `refund` (sem `DELETE` em nenhuma das três).
 
 ## fulfillment (3d)
 - `delivery_fee_band(id, unit_id, max_distance_m, fee_cents, sort)`.

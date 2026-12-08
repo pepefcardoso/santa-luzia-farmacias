@@ -101,6 +101,30 @@ describe("F2-01 AC-5: businessMinutesBetween counts only open minutes", () => {
       ),
     ).toBe(0);
   });
+
+  it("F3a-04 AC-5: order at 19:50 in unit closing at 20:00 does not breach 30 min SLA before 08:20 next day", () => {
+    // Monday 2026-12-07 19:50 BRT (10 business min left before 20:00 close)
+    const createdAt = new Date("2026-12-07T19:50:00-03:00");
+    const slaMinutes = 30;
+
+    // Next morning Tuesday 2026-12-08 at 08:05 BRT -> 10 + 5 = 15 business minutes (< 30)
+    const nextDay0805 = new Date("2026-12-08T08:05:00-03:00");
+    const minsAt0805 = businessMinutesBetween(KM60_HOURS, [], createdAt, nextDay0805);
+    expect(minsAt0805).toBe(15);
+    expect(minsAt0805 >= slaMinutes).toBe(false);
+
+    // Next morning Tuesday 2026-12-08 at 08:19 BRT -> 10 + 19 = 29 business minutes (< 30)
+    const nextDay0819 = new Date("2026-12-08T08:19:00-03:00");
+    const minsAt0819 = businessMinutesBetween(KM60_HOURS, [], createdAt, nextDay0819);
+    expect(minsAt0819).toBe(29);
+    expect(minsAt0819 >= slaMinutes).toBe(false);
+
+    // Next morning Tuesday 2026-12-08 at 08:20 BRT -> 10 + 20 = 30 business minutes (breaches SLA)
+    const nextDay0820 = new Date("2026-12-08T08:20:00-03:00");
+    const minsAt0820 = businessMinutesBetween(KM60_HOURS, [], createdAt, nextDay0820);
+    expect(minsAt0820).toBe(30);
+    expect(minsAt0820 >= slaMinutes).toBe(true);
+  });
 });
 
 describe("F2-01 AC-7: validateNoOverlappingHours", () => {

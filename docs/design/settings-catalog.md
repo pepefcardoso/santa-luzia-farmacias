@@ -17,7 +17,7 @@ Escopo `unit` = valor por unidade com fallback para o global quando aplicável.
 | `stock.safetyMargin` | int, `0` | global | M | 2 |
 | `stock.reviewStaleDays` | int, `30` | global | M | 2 |
 | `stock.bigChangeConfirmPct` | int, `50` | global | M | 2 |
-| `orders.minTotalCents` | int, `0` | unit | M | 3a |
+| `orders.minAmountCents` | int, `0` | unit | M | 3a |
 | `orders.maxItemsPerOrder` | int, `30` | global | M | 3a |
 | `orders.maxOpenPerCustomer` | int, `3` | global | M | 3a |
 | `orders.confirmationMode` | `manual`\|`auto`, `manual` | global | D | 3a |

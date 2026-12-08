@@ -10,6 +10,8 @@ import { getPublicProductBySlug } from "@/modules/catalog/queries";
 import type { AvailabilityStatus } from "@/modules/inventory/dto";
 import { getAvailabilityMap } from "@/modules/inventory/queries";
 import { getSetting, listPublicStoreUnits } from "@/modules/settings/queries";
+import type { CartUnitSlug } from "@/modules/orders/dto";
+import { AddToCartButton } from "../../AddToCartButton";
 
 // On-demand ISR (60 s); NO generateStaticParams, NO cookies()/headers() (F2-07 AC-11, AC-12)
 export const revalidate = 60;
@@ -77,6 +79,7 @@ export default async function StoreProductDetailPage({
         unitName: u.name,
         unitShortName: u.shortName,
         temporarilyClosed: u.temporarilyClosed,
+        checkoutEnabled: u.checkoutEnabled,
         status: avail[product.id] ?? ("out" as AvailabilityStatus),
       };
     }),
@@ -259,16 +262,15 @@ export default async function StoreProductDetailPage({
                       </div>
                     </div>
 
-                    {waUrl && (
-                      <a
-                        href={waUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center rounded-lg bg-brand-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-brand-800"
-                      >
-                        Consultar no WhatsApp
-                      </a>
-                    )}
+                    <AddToCartButton
+                      productId={product.id}
+                      productName={product.name}
+                      unitSlug={u.unitSlug as CartUnitSlug}
+                      checkoutEnabled={u.checkoutEnabled}
+                      temporarilyClosed={u.temporarilyClosed}
+                      availability={u.status}
+                      whatsAppUrl={waUrl}
+                    />
                   </li>
                 );
               })}

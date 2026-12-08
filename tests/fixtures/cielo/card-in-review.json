@@ -1,0 +1,26 @@
+{
+  "MerchantOrderId": "SL00000000000000000000003",
+  "Customer": {
+    "Name": "Pedido SL-000103"
+  },
+  "Payment": {
+    "PaymentId": "a1111111-2222-4333-8444-555555555503",
+    "Type": "CreditCard",
+    "Amount": 8000,
+    "Installments": 2,
+    "Capture": true,
+    "Currency": "BRL",
+    "Country": "BRA",
+    "ReceivedDate": "2026-12-08 09:02:00",
+    "Status": 1,
+    "ReturnCode": "4",
+    "ReturnMessage": "Operation Successful",
+    "Tid": "00000000000000000003",
+    "ProofOfSale": "00000103",
+    "FraudAnalysis": {
+      "Id": "fa-00000000-0000-4000-8000-000000000003",
+      "Status": 4,
+      "StatusDescription": "Review"
+    }
+  }
+}

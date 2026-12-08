@@ -1,13 +1,19 @@
 import { redirect } from "next/navigation";
-import { getStoreReadinessReport } from "@/app/_composition/readiness";
+import {
+  getStoreReadinessReport,
+  getUnitCheckoutReadinessReport,
+} from "@/app/_composition/readiness";
 import { isOk } from "@/lib/result";
 import {
   authorize,
   getStaffSessionState,
   resolveActiveAdminUnit,
 } from "@/modules/identity/queries";
+import type { ProviderCredentialsStatusDto } from "@/modules/payments/dto";
+import { getPaymentCredentialsSummary } from "@/modules/payments/queries";
 import type {
   SettingRecordDto,
+  UnitCheckoutReadinessReport,
   UnitHourIntervalDto,
 } from "@/modules/settings/dto";
 import {
@@ -19,8 +25,11 @@ import {
 import { AdminShell } from "../AdminShell";
 import {
   SettingsConsole,
+  type GlobalOrderSettingsBundle,
+  type PaymentSettingsBundle,
   type StockSettingsBundle,
   type StoreLegalSettingsBundle,
+  type UnitOrderSettingsBundle,
 } from "./SettingsConsole";
 
 export const dynamic = "force-dynamic";
@@ -57,13 +66,29 @@ export default async function AdminSettingsPage() {
   const canManageStockSettings = isOk(
     authorize(actor, "catalog.manage_taxonomy"),
   );
+  const canManageOrderPolicy =
+    actor.isAdmin ||
+    allowedUnitIds.some((unitId) =>
+      isOk(authorize(actor, "settings.order_policy_manage", { unitId })),
+    );
+  const canManageConfirmationMode = isOk(
+    authorize(actor, "settings.confirmation_mode_manage"),
+  );
+  const canManageOrderNotifications =
+    actor.isAdmin ||
+    allowedUnitIds.some((unitId) =>
+      isOk(authorize(actor, "settings.notification_manage", { unitId })),
+    );
+  const canManagePayments = isOk(authorize(actor, "settings.payment_manage"));
 
   if (
     !canManageLegal &&
     !canManageUnits &&
     !canManageStoreEnabled &&
     !canManageCheckoutEnabled &&
-    !canManageStockSettings
+    !canManageStockSettings &&
+    !canManageOrderPolicy &&
+    !canManagePayments
   ) {
     redirect("/admin");
   }
@@ -118,6 +143,45 @@ export default async function AdminSettingsPage() {
   const hoursByUnit: Record<string, UnitHourIntervalDto[]> =
     Object.fromEntries(hoursEntries);
 
+  const [
+    maxItemsPerOrder,
+    maxOpenPerCustomer,
+    confirmationMode,
+    pixEnabled,
+    cardEnabled,
+    pixProvider,
+    cardProvider,
+    pixTtlMinutes,
+    cardMaxInstallments,
+    cardMinInstallmentCents,
+    cardStatementDescriptor,
+  ] = await Promise.all([
+    getSettingWithMeta("orders.maxItemsPerOrder", { fresh: true }),
+    getSettingWithMeta("orders.maxOpenPerCustomer", { fresh: true }),
+    getSettingWithMeta("orders.confirmationMode", { fresh: true }),
+    getSettingWithMeta("payments.pix.enabled", { fresh: true }),
+    getSettingWithMeta("payments.card.enabled", { fresh: true }),
+    getSettingWithMeta("payments.pix.provider", { fresh: true }),
+    getSettingWithMeta("payments.card.provider", { fresh: true }),
+    getSettingWithMeta("payments.pixTtlMinutes", { fresh: true }),
+    getSettingWithMeta("payments.card.maxInstallments", { fresh: true }),
+    getSettingWithMeta("payments.card.minInstallmentCents", { fresh: true }),
+    getSettingWithMeta("payments.card.statementDescriptor", { fresh: true }),
+  ]);
+
+  const paymentSettings: PaymentSettingsBundle = {
+    pixEnabled,
+    cardEnabled,
+    pixProvider,
+    cardProvider,
+    pixTtlMinutes,
+    cardMaxInstallments,
+    cardMinInstallmentCents,
+    cardStatementDescriptor,
+  };
+  const paymentCredentials: ProviderCredentialsStatusDto =
+    getPaymentCredentialsSummary();
+
   const checkoutEntries = await Promise.all(
     units.map(
       async (u) =>
@@ -132,6 +196,70 @@ export default async function AdminSettingsPage() {
   );
   const checkoutByUnit: Record<string, SettingRecordDto<boolean>> =
     Object.fromEntries(checkoutEntries);
+
+  const checkoutReadinessEntries = await Promise.all(
+    units.map(
+      async (u) =>
+        [u.unitId, await getUnitCheckoutReadinessReport(u.unitId)] as const,
+    ),
+  );
+  const checkoutReadinessByUnit: Record<string, UnitCheckoutReadinessReport> =
+    Object.fromEntries(checkoutReadinessEntries);
+
+  const unitOrderEntries = await Promise.all(
+    units.map(async (u) => {
+      const [
+        minAmountCents,
+        confirmSlaMinutes,
+        pendingExpiryHours,
+        pickupHoldHours,
+        paymentLinkTtlMinutes,
+        notifyEmails,
+      ] = await Promise.all([
+        getSettingWithMeta("orders.minAmountCents", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.confirmSlaMinutes", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.pendingExpiryHours", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.pickupHoldHours", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.paymentLinkTtlMinutes", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+        getSettingWithMeta("orders.notifyEmails", {
+          unitId: u.unitId,
+          fresh: true,
+        }),
+      ]);
+      const bundle: UnitOrderSettingsBundle = {
+        minAmountCents,
+        confirmSlaMinutes,
+        pendingExpiryHours,
+        pickupHoldHours,
+        paymentLinkTtlMinutes,
+        notifyEmails,
+      };
+      return [u.unitId, bundle] as const;
+    }),
+  );
+  const orderSettingsByUnit: Record<string, UnitOrderSettingsBundle> =
+    Object.fromEntries(unitOrderEntries);
+
+  const globalOrderSettings: GlobalOrderSettingsBundle = {
+    maxItemsPerOrder,
+    maxOpenPerCustomer,
+    confirmationMode,
+  };
 
   const storeLegal: StoreLegalSettingsBundle = {
     noticeBanner,
@@ -166,9 +294,18 @@ export default async function AdminSettingsPage() {
         canManageStoreEnabled={canManageStoreEnabled}
         canManageCheckoutEnabled={canManageCheckoutEnabled}
         canManageStockSettings={canManageStockSettings}
+        canManageOrderPolicy={canManageOrderPolicy}
+        canManageConfirmationMode={canManageConfirmationMode}
+        canManageOrderNotifications={canManageOrderNotifications}
+        canManagePayments={canManagePayments}
         isAdmin={actor.isAdmin}
         storeLegal={storeLegal}
         stockSettings={stockSettings}
+        globalOrderSettings={globalOrderSettings}
+        orderSettingsByUnit={orderSettingsByUnit}
+        checkoutReadinessByUnit={checkoutReadinessByUnit}
+        paymentSettings={paymentSettings}
+        paymentCredentials={paymentCredentials}
         storeEnabled={storeEnabled}
         checkoutByUnit={checkoutByUnit}
         units={units}

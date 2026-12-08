@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getPublicStoreLegalInfo } from "@/modules/settings/queries";
+import { CartProvider } from "./CartProvider";
+import { MiniCartClient } from "./MiniCartClient";
 import { UnitSelectorClient } from "./UnitSelectorClient";
 
 export const metadata: Metadata = {
@@ -18,7 +20,8 @@ export default async function LojaLayout({
   const legal = await getPublicStoreLegalInfo();
 
   return (
-    <div className="flex min-h-screen flex-col bg-surface text-ink">
+    <CartProvider>
+      <div className="flex min-h-screen flex-col bg-surface text-ink">
       <a
         href="#loja-conteudo"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-brand-700 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
@@ -67,7 +70,10 @@ export default async function LojaLayout({
             </button>
           </form>
 
-          <UnitSelectorClient />
+          <div className="flex items-center gap-3">
+            <UnitSelectorClient />
+            <MiniCartClient />
+          </div>
         </div>
       </header>
 
@@ -114,5 +120,6 @@ export default async function LojaLayout({
         </div>
       </footer>
     </div>
+    </CartProvider>
   );
 }

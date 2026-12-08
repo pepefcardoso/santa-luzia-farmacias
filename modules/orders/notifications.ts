@@ -5,11 +5,16 @@ export const ORDER_EMAIL_TEMPLATES = [
   "order.received",
   "order.staff_new",
   "order.confirmed_pay_at_store",
+  "order.payment_link",
+  "order.paid",
   "order.adjusted",
   "order.rejected",
   "order.ready",
   "order.expired",
+  "order.reservation_expired",
   "order.cancelled",
+  "order.sla_breach",
+  "order.pickup_hold_paid_alert",
 ] as const;
 
 export type OrderEmailTemplate = (typeof ORDER_EMAIL_TEMPLATES)[number];
@@ -19,6 +24,7 @@ export const ORDER_REASON_LABELS_PT: Readonly<Record<OrderReasonCode, string>> =
     out_of_stock: "Indisponibilidade de estoque na unidade",
     damaged: "Produto avariado na conferência",
     customer_request: "Solicitação do cliente",
+    no_show: "Pedido não retirado dentro do prazo de guarda",
     other: "Motivo operacional da unidade",
   };
 
@@ -50,18 +56,18 @@ export const ORDER_TRANSITION_EMAIL_MAP: Readonly<
   Record<string, readonly OrderEmailTemplate[]>
 > = {
   "INITIAL->PENDING_CONFIRMATION": ["order.received", "order.staff_new"],
-  "PENDING_CONFIRMATION->AWAITING_PAYMENT": [], // payment link email added in F3b
+  "PENDING_CONFIRMATION->AWAITING_PAYMENT": ["order.payment_link"],
   "PENDING_CONFIRMATION->CONFIRMED_PAY_AT_STORE": [
     "order.confirmed_pay_at_store",
   ],
   "PENDING_CONFIRMATION->REJECTED": ["order.rejected"],
   "PENDING_CONFIRMATION->CANCELLED": ["order.cancelled"],
   "PENDING_CONFIRMATION->EXPIRED": ["order.expired"],
-  "AWAITING_PAYMENT->PAID": [], // payment receipt email added in F3b
-  "AWAITING_PAYMENT->EXPIRED": ["order.expired"],
+  "AWAITING_PAYMENT->PAID": ["order.paid"],
+  "AWAITING_PAYMENT->EXPIRED": ["order.reservation_expired"],
   "AWAITING_PAYMENT->CANCELLED": ["order.cancelled"],
   "CONFIRMED_PAY_AT_STORE->PREPARING": [],
-  "CONFIRMED_PAY_AT_STORE->EXPIRED": ["order.expired"],
+  "CONFIRMED_PAY_AT_STORE->EXPIRED": ["order.reservation_expired"],
   "CONFIRMED_PAY_AT_STORE->CANCELLED": ["order.cancelled"],
   "PAID->PREPARING": [],
   "PAID->CANCELLED": ["order.cancelled"],
@@ -89,6 +95,17 @@ export function emailsForTransition(
     throw new Error(`Unmapped order transition in emailsForTransition: ${key}`);
   }
   return templates;
+}
+
+/**
+ * Returns true when an order transition triggers the optional staff Web Push job
+ * (`notifications.send_push`), reusing the exact same point as `order.staff_new` (F3a-08).
+ */
+export function shouldEnqueueOrderPush(
+  from: OrderStatus | null,
+  to: OrderStatus,
+): boolean {
+  return from === null && to === "PENDING_CONFIRMATION";
 }
 
 /**

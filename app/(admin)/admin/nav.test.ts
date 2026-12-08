@@ -18,10 +18,14 @@ function makeStaff(
 
 describe("F1-07 AC-1: admin navigation visibility by role", () => {
   it("shows attendant only allowed items (no catalog, team, or audit)", () => {
-    const ids = getAdminNavItems(getCapabilities(makeStaff("attendant"))).map(
-      (i) => i.id,
-    );
+    const items = getAdminNavItems(getCapabilities(makeStaff("attendant")));
+    const ids = items.map((i) => i.id);
     expect(ids).toEqual(["home", "orders", "stock", "account"]);
+    const ordersItem = items.find((i) => i.id === "orders");
+    expect(ordersItem).toMatchObject({
+      href: "/admin/pedidos",
+      implemented: true,
+    });
   });
 
   it("shows pharmacist catalog in addition to orders/stock, but no team or audit", () => {
@@ -31,30 +35,35 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
     expect(ids).toEqual(["home", "orders", "stock", "catalog", "account"]);
   });
 
-  it("shows manager settings and audit, but not team", () => {
+  it("shows manager customers, settings and audit, but not privacy or team", () => {
     const ids = getAdminNavItems(getCapabilities(makeStaff("manager"))).map(
       (i) => i.id,
     );
     expect(ids).toEqual([
       "home",
       "orders",
+      "payment-pendencies",
       "stock",
       "catalog",
+      "customers",
       "settings",
       "audit",
       "account",
     ]);
   });
 
-  it("shows admin all items including settings, team and audit", () => {
+  it("shows admin all items including customers, privacy, settings, team and audit", () => {
     const ids = getAdminNavItems(getCapabilities(makeStaff("admin"))).map(
       (i) => i.id,
     );
     expect(ids).toEqual([
       "home",
       "orders",
+      "payment-pendencies",
       "stock",
       "catalog",
+      "customers",
+      "privacy",
       "settings",
       "team",
       "audit",

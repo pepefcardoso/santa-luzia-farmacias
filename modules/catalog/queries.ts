@@ -677,6 +677,7 @@ export async function getProductsForOrder(
 export {
   getPublicCategoryBySlug,
   getPublicProductBySlug,
+  getPublicProductsForCart,
   listPublicBrands,
   listPublicCategories,
   listPublicProducts,

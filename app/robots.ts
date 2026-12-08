@@ -12,6 +12,7 @@ export default function robots(): MetadataRoute.Robots {
         "/pagar",
         "/pedido",
         "/acesso",
+        "/privacidade/solicitacao",
         "/api",
         "/go/",
         "/busca",

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { unstable_cache } from "next/cache";
 import { getDb } from "@/lib/db/client";
 import { unit } from "@/lib/db/schema";
@@ -216,6 +216,87 @@ export async function getAvailabilityMap(
   } catch {
     return query();
   }
+}
+
+export interface CartProductAvailability {
+  status: AvailabilityStatus;
+  /** Safe upper bound `min(effectiveAvailable, maxPerCart)` — never exposes raw `onHand`. */
+  maxQty: number;
+}
+
+/**
+ * Uncached availability + safe max quantity (`min(available, max_per_cart)`) for cart quoting (F3a-03).
+ * Applies `stock.safetyMargin` and `stock.lowThreshold`. Never returns raw `onHand` or `reserved`.
+ */
+export async function getCartAvailabilityMap(
+  unitId: string,
+  items: ReadonlyArray<{ productId: string; maxPerCart: number }>,
+  deps?: { db?: DbExecutor; clock?: Clock },
+): Promise<Record<string, CartProductAvailability>> {
+  if (items.length === 0) {
+    return {};
+  }
+
+  const maxPerCartByProduct = new Map<string, number>();
+  for (const item of items) {
+    maxPerCartByProduct.set(item.productId, Math.max(0, item.maxPerCart));
+  }
+  const uniqueProductIds = Array.from(maxPerCartByProduct.keys()).sort();
+
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  const [margin, lowThreshold, levels, activeReservations] = await Promise.all([
+    getSetting("stock.safetyMargin", { db, fresh: true }),
+    getSetting("stock.lowThreshold", { db, fresh: true }),
+    db
+      .select({
+        productId: stockLevel.productId,
+        onHand: stockLevel.onHand,
+      })
+      .from(stockLevel)
+      .where(
+        and(
+          eq(stockLevel.unitId, unitId),
+          inArray(stockLevel.productId, uniqueProductIds),
+        ),
+      ),
+    db
+      .select({
+        productId: stockReservation.productId,
+        reserved: sql<number>`coalesce(sum(${stockReservation.qty}), 0)::int`,
+      })
+      .from(stockReservation)
+      .where(
+        and(
+          eq(stockReservation.unitId, unitId),
+          inArray(stockReservation.productId, uniqueProductIds),
+          eq(stockReservation.status, "active"),
+          gt(stockReservation.expiresAt, now),
+        ),
+      )
+      .groupBy(stockReservation.productId),
+  ]);
+
+  const onHandByProduct = new Map(levels.map((l) => [l.productId, l.onHand]));
+  const reservedByProduct = new Map(
+    activeReservations.map((r) => [r.productId, r.reserved]),
+  );
+
+  const result: Record<string, CartProductAvailability> = {};
+  for (const productId of uniqueProductIds) {
+    const onHand = onHandByProduct.get(productId) ?? 0;
+    const reserved = reservedByProduct.get(productId) ?? 0;
+    const effective = Math.max(0, onHand - reserved - margin);
+    const maxPerCart = maxPerCartByProduct.get(productId) ?? 0;
+
+    result[productId] = {
+      status: computeAvailability({ onHand, reserved, margin, lowThreshold }),
+      maxQty: Math.min(effective, maxPerCart),
+    };
+  }
+
+  return result;
 }
 
 /**
@@ -512,4 +593,51 @@ export async function exportStockReviewCsv(
     csv,
     rowCount: allRows.length,
   });
+}
+
+/**
+ * Checks whether a unit has at least one recorded stock review (`counted_at IS NOT NULL`)
+ * for the `checkout.enabled` readiness guard (F3a-04).
+ */
+export async function hasUnitStockReview(
+  unitId: string,
+  deps?: { db?: DbExecutor },
+): Promise<boolean> {
+  const db = deps?.db ?? getDb();
+  const rows = await db
+    .select({ productId: stockLevel.productId })
+    .from(stockLevel)
+    .where(
+      and(eq(stockLevel.unitId, unitId), isNotNull(stockLevel.countedAt)),
+    )
+    .limit(1);
+
+  return rows.length > 0;
+}
+
+/**
+ * Checks whether there is at least one active, non-expired stock reservation
+ * for a given reference (e.g. an order awaiting payment, F3b-01).
+ */
+export async function hasActiveReservation(
+  referenceType: string,
+  referenceId: string,
+  deps?: { db?: DbExecutor; clock?: Clock },
+): Promise<boolean> {
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+  const rows = await db
+    .select({ id: stockReservation.id })
+    .from(stockReservation)
+    .where(
+      and(
+        eq(stockReservation.referenceType, referenceType),
+        eq(stockReservation.referenceId, referenceId),
+        eq(stockReservation.status, "active"),
+        gt(stockReservation.expiresAt, now),
+      ),
+    )
+    .limit(1);
+
+  return rows.length > 0;
 }

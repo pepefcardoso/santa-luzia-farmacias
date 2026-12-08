@@ -1,0 +1,23 @@
+{
+  "MerchantOrderId": "SL1234567890abcdef1234567",
+  "Customer": {
+    "Name": "Pedido SL-000001"
+  },
+  "Payment": {
+    "PaymentId": "d99bfdb4-241e-45a5-ab11-8f88f399f780",
+    "Type": "Pix",
+    "Provider": "Cielo2",
+    "Amount": 4590,
+    "Currency": "BRL",
+    "Country": "BRA",
+    "ReceivedDate": "2026-12-05 09:00:00",
+    "Status": 12,
+    "ReturnCode": "0",
+    "ReturnMessage": "Pix gerado com sucesso",
+    "SentOrderId": "txid-synthetic-0001",
+    "Tid": "a3575b9f-7671-3075-a9c7-81f30ad8568d",
+    "ProofOfSale": "00000026",
+    "QrCodeString": "00020101021226910014br.gov.bcb.pix2569pix.example.test/qr/v2/synthetic-cielo-00015204000053039865802BR5918SANTA LUZIA TESTE6007TUBARAO62070503***6304ABCD",
+    "QrCodeBase64Image": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+  }
+}

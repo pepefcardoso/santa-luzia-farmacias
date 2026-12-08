@@ -238,6 +238,47 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
       };
     }
 
+    case "order.payment_link": {
+      const d = data as EmailTemplateDataMap["order.payment_link"];
+      const deadlineClause = d.paymentLinkDeadline
+        ? ` até ${d.paymentLinkDeadline}`
+        : "";
+      return {
+        subject: `Pedido ${d.orderNumber} confirmado — link para pagamento`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} aguardando pagamento`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Seu pedido ${d.orderNumber} (${d.totalBrl}) foi confirmado pela unidade ${d.unitName}.`,
+            `Para garantir a reserva dos itens, conclua o pagamento via Pix pelo link abaixo${deadlineClause}.`,
+          ],
+          ctaLabel: "Pagar pedido com Pix",
+          ctaUrl: actionUrl,
+          footnote:
+            "Por segurança, este link é pessoal e não deve ser compartilhado.",
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.paid": {
+      const d = data as EmailTemplateDataMap["order.paid"];
+      return {
+        subject: `Pagamento confirmado — Pedido ${d.orderNumber}`,
+        ...renderLayout({
+          title: `Pagamento confirmado — Pedido ${d.orderNumber}`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Recebemos a confirmação do pagamento do seu pedido ${d.orderNumber} (${d.totalBrl}) na unidade ${d.unitName}.`,
+            "Nossa equipe iniciará a separação dos itens e avisará por e-mail assim que o pedido estiver pronto para retirada.",
+          ],
+          ctaLabel: "Acompanhar pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
     case "order.adjusted": {
       const d = data as EmailTemplateDataMap["order.adjusted"];
       const reasonText = d.reasonLabel
@@ -321,6 +362,114 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
       };
     }
 
+    case "order.reservation_expired": {
+      const d = data as EmailTemplateDataMap["order.reservation_expired"];
+      return {
+        subject: `Reserva do pedido ${d.orderNumber} expirada — Santa Luzia Farmácias`,
+        ...renderLayout({
+          title: `Reserva do pedido ${d.orderNumber} expirada`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `O prazo da reserva do seu pedido ${d.orderNumber} na unidade ${d.unitName} encerrou e os itens foram liberados de volta ao estoque.`,
+            "Caso ainda deseje adquirir os itens, você pode realizar um novo pedido na loja online ou falar com a unidade.",
+          ],
+          ctaLabel: "Ver pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.sla_breach": {
+      const d = data as EmailTemplateDataMap["order.sla_breach"];
+      return {
+        subject: `Alerta de SLA: pedido ${d.orderNumber} aguardando confirmação (${d.unitName})`,
+        ...renderLayout({
+          title: `SLA de confirmação estourado — ${d.orderNumber}`,
+          greeting: `Gerência ${d.unitName},`,
+          bodyParagraphs: [
+            `O pedido ${d.orderNumber} (${d.totalBrl}) ultrapassou o prazo de SLA em minutos úteis para confirmação na unidade ${d.unitName}.`,
+            "Acesse o painel administrativo para revisar o pedido e confirmar ou recusar o quanto antes.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.pickup_hold_paid_alert": {
+      const d = data as EmailTemplateDataMap["order.pickup_hold_paid_alert"];
+      return {
+        subject: `Alerta: pedido pago ${d.orderNumber} excedeu o prazo de retirada (${d.unitName})`,
+        ...renderLayout({
+          title: `Pedido pago aguardando retirada — ${d.orderNumber}`,
+          greeting: `Gerência ${d.unitName},`,
+          bodyParagraphs: [
+            `O pedido pago ${d.orderNumber} (${d.totalBrl}) permanece pronto para retirada há mais de ${d.pickupHoldHours} horas na unidade ${d.unitName}.`,
+            "Pedidos pagos nunca são cancelados ou estornados automaticamente. Entre em contato com o cliente ou avalie a tratativa manualmente no painel.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.payment_divergence_alert": {
+      const d = data as EmailTemplateDataMap["order.payment_divergence_alert"];
+      return {
+        subject: `Alerta financeiro: divergência de pagamento no pedido ${d.orderNumber} (${d.unitName})`,
+        ...renderLayout({
+          title: `Revisão de pagamento necessária — ${d.orderNumber}`,
+          greeting: `Gerência ${d.unitName},`,
+          bodyParagraphs: [
+            `Foi detectada uma divergência de pagamento no pedido ${d.orderNumber} (valor do pedido: ${d.totalBrl}) na unidade ${d.unitName}.`,
+            "O pedido foi sinalizado para revisão manual ou estorno pendente. Acesse o painel administrativo para verificar e tratar a ocorrência.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.refund_done": {
+      const d = data as EmailTemplateDataMap["order.refund_done"];
+      return {
+        subject: `Reembolso concluído — Pedido ${d.orderNumber}`,
+        ...renderLayout({
+          title: `Reembolso concluído — Pedido ${d.orderNumber}`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Confirmamos que o reembolso referente ao pedido ${d.orderNumber} na unidade ${d.unitName} foi concluído.`,
+            "O crédito será refletido na sua conta conforme o prazo do meio de pagamento utilizado.",
+          ],
+          ctaLabel: "Acompanhar pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.refund_failed_alert": {
+      const d = data as EmailTemplateDataMap["order.refund_failed_alert"];
+      return {
+        subject: `Alerta financeiro: falha de reembolso no pedido ${d.orderNumber} (${d.unitName})`,
+        ...renderLayout({
+          title: `Falha ao processar reembolso — ${d.orderNumber}`,
+          greeting: `Gerência ${d.unitName},`,
+          bodyParagraphs: [
+            `O processamento do reembolso do pedido ${d.orderNumber} (${d.totalBrl}) na unidade ${d.unitName} falhou após as tentativas automáticas.`,
+            "Acesse a tela de pendências de pagamento no painel administrativo para tentar novamente ou realizar a conciliação manual.",
+          ],
+          ctaLabel: "Ver pendências de pagamento",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
     case "order.cancelled": {
       const d = data as EmailTemplateDataMap["order.cancelled"];
       const reasonText = d.reasonLabel
@@ -337,6 +486,45 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
           ],
           ctaLabel: "Ver resumo do pedido",
           ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "privacy.verify_request": {
+      const d = data as EmailTemplateDataMap["privacy.verify_request"];
+      return {
+        subject: "Confirme sua solicitação de privacidade — Santa Luzia Farmácias",
+        ...renderLayout({
+          title: "Confirme sua solicitação de privacidade",
+          greeting: "Olá,",
+          bodyParagraphs: [
+            `Recebemos uma solicitação de ${d.requestTypeLabel} de dados pessoais (LGPD) associada a este endereço de e-mail.`,
+            "Para confirmar sua identidade e encaminhar a solicitação à nossa equipe, clique no botão abaixo.",
+          ],
+          ctaLabel: "Confirmar solicitação",
+          ctaUrl: actionUrl,
+          footnote: `Este link é de uso único e expira em ${d.expiresInHours} horas. Se você não fez esta solicitação, ignore esta mensagem.`,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "privacy.request_done": {
+      const d = data as EmailTemplateDataMap["privacy.request_done"];
+      return {
+        subject: "Solicitação de privacidade concluída — Santa Luzia Farmácias",
+        ...renderLayout({
+          title: "Solicitação de privacidade concluída",
+          greeting: "Olá,",
+          bodyParagraphs: [
+            `Sua solicitação de ${d.requestTypeLabel} de dados pessoais (LGPD) foi concluída pela nossa equipe.`,
+            "Por segurança, este e-mail não contém anexos nem dados pessoais.",
+          ],
+          ctaLabel: "Consultar Política de Privacidade",
+          ctaUrl: actionUrl,
+          footnote:
+            "Em caso de dúvidas, entre em contato com o nosso canal de privacidade (DPO) informado na Política de Privacidade.",
           footerText: d.legalFooter,
         }),
       };

@@ -28,4 +28,4 @@ Envio via outbox com `dedupe_key` (`<template>:<aggregateId>:<revision|n>`) para
 
 WhatsApp (3a): **botão manual** `wa.me/<telefone>?text=…` com número do pedido e link; o token é minted ao clicar e a ação é auditada
 (`payment_link.minted`, canal `whatsapp`). API automática do WhatsApp fica para a Fase 4.
-Alerta interno de pedido novo: e-mail (`order.staff_new`), título/som no painel aberto (polling 15 s) e, opcional (F3a-08), Web Push.
+Alerta interno de pedido novo: e-mail (`order.staff_new`), título/som no painel aberto (polling 15 s) e, opcional (F3a-08), Web Push (`notifications.send_push`, enfileirado na mesma transição transacional `INITIAL→PENDING_CONFIRMATION` com payload `{ orderId, unitId }` sem PII; destinatários ativos resolvidos no envio por unidade em `staff_unit` + `admin`, payload exibido apenas `"Novo pedido <número>"` e nome da unidade).

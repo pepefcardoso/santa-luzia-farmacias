@@ -1,8 +1,17 @@
 import { z } from "zod";
+import type { PublicProductImageDto } from "@/modules/catalog/dto";
 import type {
+  AvailabilityStatus,
   CommitShortfallItem,
   InsufficientStockItem,
 } from "@/modules/inventory/dto";
+import {
+  ADMIN_ORDER_TABS,
+  type AdminOrderTab,
+  type OrderSlaStatusDto,
+} from "./admin-helpers";
+import { VALID_UNIT_SLUGS, type CartUnitSlug } from "./cart";
+import { isValidCpf, isValidNfeAccessKey } from "./fiscal";
 import type {
   FiscalStatus,
   FulfillmentType,
@@ -23,6 +32,7 @@ export const ORDER_REASON_CODES = [
   "out_of_stock",
   "damaged",
   "customer_request",
+  "no_show",
   "other",
 ] as const;
 
@@ -69,6 +79,15 @@ export const createOrderInputSchema = z
       })
       .strict(),
     note: z.string().trim().max(300).optional(),
+    invoiceCpf: z
+      .string()
+      .trim()
+      .transform((v) => (v === "" ? undefined : v))
+      .optional()
+      .refine(
+        (v) => v === undefined || isValidCpf(v),
+        "CPF inválido. Confira os 11 dígitos ou deixe em branco.",
+      ),
     items: z
       .array(
         z
@@ -94,10 +113,26 @@ export const createOrderInputSchema = z
 
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 
+const ORDER_STATUS_ENUM = z.enum([
+  "PENDING_CONFIRMATION",
+  "AWAITING_PAYMENT",
+  "CONFIRMED_PAY_AT_STORE",
+  "PAID",
+  "PREPARING",
+  "READY",
+  "OUT_FOR_DELIVERY",
+  "COMPLETED",
+  "REJECTED",
+  "EXPIRED",
+  "CANCELLED",
+  "REFUNDED",
+]);
+
 export const reviseOrderInputSchema = z
   .object({
     orderId: z.uuid("Pedido inválido."),
     expectedRevision: z.number().int().min(0),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
     reasonCode: z.enum(ORDER_REASON_CODES),
     note: z.string().trim().max(200).optional(),
     adjustments: z
@@ -120,6 +155,8 @@ export const rejectOrderInputSchema = z
     orderId: z.uuid("Pedido inválido."),
     reasonCode: z.enum(ORDER_REASON_CODES),
     note: z.string().trim().max(200).optional(),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
+    expectedRevision: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -131,6 +168,8 @@ export const cancelOrderInputSchema = z
     reasonCode: z.enum(ORDER_REASON_CODES),
     note: z.string().trim().max(200).optional(),
     returnStock: z.boolean().optional(),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
+    expectedRevision: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -141,6 +180,8 @@ export const recordStorePaymentInputSchema = z
     orderId: z.uuid("Pedido inválido."),
     method: z.enum(STORE_PAYMENT_METHODS),
     amountCents: z.number().int().min(1),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
+    expectedRevision: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -262,12 +303,169 @@ export type OrderErrorCode =
   | "InsufficientStock"
   | "PaymentRequired"
   | "CheckoutDisabled"
+  | "CartChanged"
   | "RateLimited";
 
 export interface OrderError {
   code: OrderErrorCode;
   message: string;
   insufficientItems?: InsufficientStockItem[];
+  retryAfterSeconds?: number;
+  changedByName?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Staff Order Panel DTOs (F3a-04)
+// ---------------------------------------------------------------------------
+
+const DATE_YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+export const listStaffOrdersInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida.").optional(),
+  tab: z.enum(ADMIN_ORDER_TABS).default("pending"),
+  query: z.string().trim().max(80).optional(),
+  dateFrom: z
+    .string()
+    .trim()
+    .regex(DATE_YMD_REGEX, "Data inicial inválida.")
+    .optional(),
+  dateTo: z
+    .string()
+    .trim()
+    .regex(DATE_YMD_REGEX, "Data final inválida.")
+    .optional(),
+  fiscalPendingOnly: z.boolean().optional().default(false),
+  cursor: z.string().optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+});
+
+export type ListStaffOrdersInput = z.input<typeof listStaffOrdersInputSchema>;
+
+/**
+ * Staff order queue card DTO (F3a-04 AC-10):
+ * NEVER contains `contactEmail`, `contactPhone`, or full `contactName`.
+ */
+export interface StaffOrderListItemDto {
+  id: string;
+  number: string;
+  unitId: string;
+  unitShortName: string;
+  status: OrderStatus;
+  statusLabel: string;
+  fiscalStatus: FiscalStatus;
+  fulfillmentType: FulfillmentType;
+  paymentMode: PaymentMode;
+  customerFirstName: string;
+  itemCount: number;
+  totalCents: number;
+  revision: number;
+  createdAt: string;
+  expiresAt: string | null;
+  sla: OrderSlaStatusDto;
+}
+
+export type StaffOrderTabCountsDto = Record<AdminOrderTab, number>;
+
+export interface StaffOrderListPageDto {
+  items: StaffOrderListItemDto[];
+  nextCursor: string | null;
+  counts: StaffOrderTabCountsDto;
+  fiscalPendingCount: number;
+}
+
+export interface StaffOrderAllowedActionsDto {
+  canConfirm: boolean;
+  canRevise: boolean;
+  canAdjustAndConfirm: boolean;
+  canReject: boolean;
+  canStartPreparing: boolean;
+  canMarkReady: boolean;
+  canRecordStorePayment: boolean;
+  canComplete: boolean;
+  canCancel: boolean;
+  canCancelRequiresManager: boolean;
+  canReopen: boolean;
+  canRecordTrier: boolean;
+  canResendPaymentLink: boolean;
+  canRefund: boolean;
+}
+
+export interface StaffOrderHistoryEntryDto extends OrderStatusHistoryDto {
+  actorName: string;
+}
+
+export interface StaffOrderRevisionItemDiffDto {
+  itemId: string;
+  nameSnapshot: string;
+  qtyBefore: number;
+  qtyAfter: number;
+  lineTotalBeforeCents: number;
+  lineTotalAfterCents: number;
+}
+
+export interface StaffOrderRevisionEntryDto extends OrderRevisionDto {
+  actorName: string;
+  itemDiffs: StaffOrderRevisionItemDiffDto[];
+}
+
+export interface StaffOrderContactDto {
+  name: string;
+  email: string;
+  phone: string;
+  whatsappNumber: string | null;
+}
+
+/**
+ * Staff order detail DTO for `/admin/pedidos/[number]` (F3a-04).
+ * Contact info is returned ONLY for authorized unit staff operating this order (AC-10).
+ */
+export interface StaffOrderDetailDto {
+  id: string;
+  number: string;
+  unitId: string;
+  unitName: string;
+  unitShortName: string;
+  fulfillmentType: FulfillmentType;
+  paymentMode: PaymentMode;
+  status: OrderStatus;
+  statusLabel: string;
+  fiscalStatus: FiscalStatus;
+  trierSaleNumber: string | null;
+  trierInvoiceNumber: string | null;
+  trierInvoiceKey: string | null;
+  hasInvoiceCpf: boolean;
+  deliveryAddress: Record<string, unknown> | null;
+  subtotalCents: number;
+  discountCents: number;
+  shippingCents: number;
+  totalCents: number;
+  refundedCents: number;
+  storePaymentMethod: string | null;
+  storePaymentAmountCents: number | null;
+  storePaymentRecordedAt: string | null;
+  customerNote: string | null;
+  expiresAt: string | null;
+  confirmedAt: string | null;
+  paidAt: string | null;
+  readyAt: string | null;
+  completedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+  sla: OrderSlaStatusDto;
+  contact: StaffOrderContactDto;
+  allowedActions: StaffOrderAllowedActionsDto;
+  items: OrderItemDto[];
+  history: StaffOrderHistoryEntryDto[];
+  revisions: StaffOrderRevisionEntryDto[];
+}
+
+export interface AdminOrderUnitCounterDto {
+  unitId: string;
+  pendingCount: number;
+  preparingCount: number;
 }
 
 export const ORDER_ACCESS_SCOPES = ["view", "pay"] as const;
@@ -337,6 +535,30 @@ export interface PublicOrderDto {
 }
 
 /**
+ * Strictly sanitized summary DTO for `/pagar/[publicId]` (F3b-02).
+ * Contains only order number, item quantities/totals, total in cents, link deadline, and unit contact.
+ */
+export interface PayPageOrderDto {
+  orderId: string;
+  publicId: string;
+  number: string;
+  status: OrderStatus;
+  totalCents: number;
+  expiresAt: string;
+  items: Array<{
+    id: string;
+    nameSnapshot: string;
+    quantity: number;
+    lineTotalCents: number;
+  }>;
+  unit: {
+    name: string;
+    phone: string;
+    whatsapp: string;
+  };
+}
+
+/**
  * Context loaded at send time by the `notifications.send_email` job handler (F3a-02).
  */
 export interface OrderEmailContextDto {
@@ -358,6 +580,384 @@ export interface OrderEmailContextDto {
 }
 
 export {
+  ADMIN_ORDER_TABS,
+  ADMIN_TAB_LABELS_PT,
+  ADMIN_TAB_STATUSES,
+  computeOrderSlaStatus,
+  extractCustomerFirstName,
+  FISCAL_STATUS_LABELS_PT,
+  formatBusinessMinutesPt,
+  FULFILLMENT_TYPE_LABELS_PT,
+  getAdminTabForStatus,
+  ORDER_SOUND_STORAGE_KEY,
+  orderSoundPreferenceSchema,
+  parseOrderSoundPreference,
+  PAYMENT_MODE_LABELS_PT,
+  serializeOrderSoundPreference,
+  STORE_PAYMENT_METHOD_LABELS_PT,
+  type AdminOrderTab,
+  type OrderSlaLevel,
+  type OrderSlaStatusDto,
+} from "./admin-helpers";
+export {
   ORDER_REASON_LABELS_PT,
   ORDER_STATUS_LABELS_PT,
+  toWhatsAppNumber,
 } from "./notifications";
+
+// ---------------------------------------------------------------------------
+// Cart Quoting & Checkout DTOs (F3a-03)
+// ---------------------------------------------------------------------------
+
+export const BR_PHONE_REGEX = /^(?:\+?55\s?)?\(?\d{2}\)?[\s.-]?\d{4,5}[\s.-]?\d{4}$/;
+
+export function isValidBrazilPhone(value: string): boolean {
+  const digits = value.replace(/\D/g, "");
+  const normalized =
+    digits.length >= 12 && digits.startsWith("55") ? digits.slice(2) : digits;
+  return normalized.length === 10 || normalized.length === 11;
+}
+
+export const quoteCartInputSchema = z.object({
+  unitSlug: z.enum(VALID_UNIT_SLUGS, "Unidade inválida."),
+  items: z
+    .array(
+      z.object({
+        productId: z.uuid("Produto inválido."),
+        qty: z.number().int("Quantidade inválida.").min(1).max(999),
+        /**
+         * Optional last price seen in UI ONLY for detecting price changes;
+         * NEVER used for computing totals.
+         */
+        knownUnitPriceCents: z.number().int().nonnegative().optional(),
+      }),
+    )
+    .max(200),
+});
+
+export type QuoteCartInput = z.infer<typeof quoteCartInputSchema>;
+
+export type CartQuoteWarningCode =
+  | "PRODUCT_REMOVED"
+  | "OUT_OF_STOCK"
+  | "MAX_QTY_EXCEEDED"
+  | "PRICE_CHANGED"
+  | "STORE_DISABLED"
+  | "CHECKOUT_DISABLED"
+  | "UNIT_TEMPORARILY_CLOSED"
+  | "MIN_AMOUNT_NOT_MET"
+  | "MAX_ITEMS_EXCEEDED";
+
+export interface CartQuoteWarningDto {
+  code: CartQuoteWarningCode;
+  productId?: string;
+  message: string;
+  blocking: boolean;
+}
+
+export interface CartQuoteLineDto {
+  productId: string;
+  slug: string;
+  name: string;
+  primaryImage: PublicProductImageDto | null;
+  priceCents: number;
+  effectivePriceCents: number;
+  hasActivePromo: boolean;
+  requestedQty: number;
+  maxQty: number;
+  availability: AvailabilityStatus;
+  availabilityLabel: string;
+  lineTotalCents: number;
+  priceChanged: boolean;
+}
+
+export interface CartQuoteUnitStatusDto {
+  unitId: string;
+  unitSlug: CartUnitSlug;
+  unitName: string;
+  unitShortName: string;
+  addressLine: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+  phone: string;
+  whatsapp: string;
+  storeEnabled: boolean;
+  checkoutEnabled: boolean;
+  temporarilyClosed: boolean;
+  isOpenNow: boolean;
+  nextOpening: string | null;
+}
+
+export interface CartQuoteDto {
+  unit: CartQuoteUnitStatusDto;
+  lines: CartQuoteLineDto[];
+  warnings: CartQuoteWarningDto[];
+  subtotalCents: number;
+  totalCents: number;
+  minAmountCents: number;
+  maxItemsPerOrder: number;
+  distinctItemCount: number;
+  canCheckout: boolean;
+}
+
+/**
+ * Checkout submission schema (F3a-03):
+ * Intentionally strips any unknown/client-tampered fields (such as `priceCents`, AC-1).
+ */
+export const placeOrderInputSchema = z
+  .object({
+    unitSlug: z.enum(VALID_UNIT_SLUGS, "Unidade inválida."),
+    fulfillmentType: z.enum(["pickup", "delivery"]),
+    paymentMode: z.enum(["pay_at_store", "online"]),
+    contact: z.object({
+      name: z
+        .string()
+        .trim()
+        .min(2, "Informe seu nome completo.")
+        .max(120, "Nome muito longo."),
+      email: z
+        .string()
+        .trim()
+        .toLowerCase()
+        .pipe(z.email("Informe um e-mail válido.")),
+      phone: z
+        .string()
+        .trim()
+        .min(10, "Informe um telefone com DDD (ex.: (48) 99999-1234).")
+        .max(30, "Telefone muito longo.")
+        .refine(
+          isValidBrazilPhone,
+          "Informe um telefone brasileiro válido com DDD (10 ou 11 dígitos).",
+        ),
+    }),
+    note: z
+      .string()
+      .trim()
+      .max(200, "A observação pode ter no máximo 200 caracteres.")
+      .optional(),
+    invoiceCpf: z
+      .string()
+      .trim()
+      .max(20, "CPF inválido.")
+      .transform((v) => (v === "" ? undefined : v))
+      .optional()
+      .refine(
+        (v) => v === undefined || isValidCpf(v),
+        "CPF inválido. Confira os 11 dígitos ou deixe em branco.",
+      ),
+    acceptInvoiceCpfConsent: z.boolean().optional().default(false),
+    acceptTerms: z
+      .boolean()
+      .refine(
+        (v) => v === true,
+        "Você precisa aceitar os Termos de Uso e a Política de Privacidade para continuar.",
+      ),
+    items: z
+      .array(
+        z.object({
+          productId: z.uuid("Produto inválido."),
+          qty: z
+            .number()
+            .int("Quantidade deve ser inteira.")
+            .min(1, "Quantidade mínima é 1.")
+            .max(999, "Quantidade inválida."),
+        }),
+      )
+      .min(1, "Seu carrinho está vazio.")
+      .max(200),
+    idempotencyKey: z.uuid("Chave de idempotência inválida."),
+    /** Honeypot field — must stay empty for real users (AC-7). */
+    website: z.string().max(200).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.invoiceCpf && !data.acceptInvoiceCpfConsent) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["acceptInvoiceCpfConsent"],
+        message:
+          "Confirme o consentimento específico para incluir o CPF na nota fiscal.",
+      });
+    }
+  });
+
+export type PlaceOrderInput = z.infer<typeof placeOrderInputSchema>;
+
+export interface PlaceOrderResultDto {
+  orderId: string;
+  orderNumber: string;
+  publicId: string;
+  redirectTo: string;
+}
+
+export interface CheckoutPageUnitDto {
+  id: string;
+  slug: CartUnitSlug;
+  name: string;
+  shortName: string;
+  addressLine: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+  phone: string;
+  whatsapp: string;
+  checkoutEnabled: boolean;
+  temporarilyClosed: boolean;
+  isOpenNow: boolean;
+  nextOpening: string | null;
+  minAmountCents: number;
+}
+
+export interface CheckoutPageDataDto {
+  storeEnabled: boolean;
+  onlinePixEnabled: boolean;
+  units: CheckoutPageUnitDto[];
+  prefill: {
+    name: string;
+    email: string;
+    phone: string;
+  } | null;
+  legalVersions: {
+    termsVersion: string;
+    privacyVersion: string;
+  };
+  cpfRetentionDays: number;
+}
+
+// ---------------------------------------------------------------------------
+// Trier Fiscal Track & CPF Reveal DTOs (F3a-05)
+// ---------------------------------------------------------------------------
+
+export const markOrderEnteredInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    trierSaleNumber: z
+      .string()
+      .trim()
+      .min(1, "Informe o número da venda no Trier.")
+      .max(60, "Número da venda muito longo."),
+  })
+  .strict();
+
+export type MarkOrderEnteredInput = z.infer<typeof markOrderEnteredInputSchema>;
+
+export const markOrderInvoicedInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    trierInvoiceNumber: z
+      .string()
+      .trim()
+      .min(1, "Informe o número da nota fiscal.")
+      .max(60, "Número da nota fiscal muito longo."),
+    trierInvoiceKey: z
+      .string()
+      .trim()
+      .max(64, "Chave de acesso inválida.")
+      .transform((v) => (v === "" ? undefined : v))
+      .optional()
+      .refine(
+        (v) => v === undefined || isValidNfeAccessKey(v),
+        "Chave de acesso da NF inválida (deve ter 44 dígitos com dígito verificador válido).",
+      ),
+  })
+  .strict();
+
+export type MarkOrderInvoicedInput = z.infer<
+  typeof markOrderInvoicedInputSchema
+>;
+
+export const revertOrderFiscalInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    reason: z
+      .string()
+      .trim()
+      .min(3, "Informe o motivo para voltar o status fiscal (mínimo 3 caracteres).")
+      .max(200, "Motivo muito longo."),
+  })
+  .strict();
+
+export type RevertOrderFiscalInput = z.infer<
+  typeof revertOrderFiscalInputSchema
+>;
+
+export const revealOrderCpfInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+  })
+  .strict();
+
+export type RevealOrderCpfInput = z.infer<typeof revealOrderCpfInputSchema>;
+
+export interface OrderFiscalDto {
+  orderId: string;
+  fiscalStatus: FiscalStatus;
+  trierSaleNumber: string | null;
+  trierInvoiceNumber: string | null;
+  trierInvoiceKey: string | null;
+}
+
+export interface RevealedOrderCpfDto {
+  orderId: string;
+  cpfFormatted: string;
+  cpfDigits: string;
+}
+
+export {
+  canTransitionFiscalStatus,
+  computeNfeCheckDigit,
+  FISCAL_PENDING_ELIGIBLE_STATUSES,
+  formatCpf,
+  formatDeliveryAddressLine,
+  formatNfeAccessKey,
+  formatTrierLaunchText,
+  getPreviousFiscalStatus,
+  isValidCpf,
+  isValidNfeAccessKey,
+  MASKED_CPF,
+  normalizeCpf,
+  normalizeNfeAccessKey,
+  type TrierLaunchItemInput,
+  type TrierLaunchOrderInput,
+} from "./fiscal";
+
+export {
+  addCartItem,
+  CART_STORAGE_KEY,
+  cartItemSchema,
+  cartStateSchema,
+  CHECKOUT_IDEMPOTENCY_STORAGE_KEY,
+  countCartItems,
+  createEmptyCart,
+  MAX_CART_DISTINCT_ITEMS,
+  MAX_CART_LINE_QTY,
+  mergeCartItems,
+  parseCartJson,
+  removeCartItem,
+  serializeCart,
+  switchCartUnit,
+  updateCartItemQty,
+  VALID_UNIT_SLUGS,
+  type CartItem,
+  type CartState,
+  type CartUnitSlug,
+} from "./cart";
+
+export {
+  adminCustomerSearchSchema,
+  ANONYMIZED_CONTACT_EMAIL,
+  ANONYMIZED_CONTACT_NAME,
+  buildContactDedupeKey,
+  isAnonymizedContactEmail,
+  MAX_ADMIN_CUSTOMERS_LIMIT,
+  normalizeContactEmail,
+  normalizeContactPhone,
+  OPEN_ORDER_STATUSES_FOR_ERASURE,
+  type AdminCustomerDetailDto,
+  type AdminCustomerListDto,
+  type AdminCustomerOrderSummaryDto,
+  type AdminCustomerSearchInput,
+  type AdminCustomerSummaryDto,
+  type OrderPrivacyExportDto,
+  type OrderPrivacyExportItemDto,
+} from "./customer-contacts";

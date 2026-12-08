@@ -39,6 +39,8 @@ const SHARED_CSP_DIRECTIVES = [
   "img-src 'self' data: https://api.qrserver.com",
   "font-src 'self'",
   "connect-src 'self'",
+  "worker-src 'self'",
+  "manifest-src 'self'",
   "frame-src 'none'",
   "object-src 'none'",
   "base-uri 'self'",
@@ -58,14 +60,82 @@ export function buildStaticCsp(): string {
   ].join("; ");
 }
 
+export interface CspExtraOrigins {
+  readonly scriptSrc?: readonly string[];
+  readonly frameSrc?: readonly string[];
+  readonly connectSrc?: readonly string[];
+  readonly imgSrc?: readonly string[];
+}
+
+export const EMPTY_CSP_ORIGINS: CspExtraOrigins = Object.freeze({
+  scriptSrc: Object.freeze([]),
+  frameSrc: Object.freeze([]),
+  connectSrc: Object.freeze([]),
+  imgSrc: Object.freeze([]),
+});
+
+function sanitizeCspOrigins(origins?: readonly string[]): string[] {
+  if (!origins || origins.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of origins) {
+    const trimmed = raw.trim();
+    if (!trimmed || /[\s;,]/.test(trimmed)) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 /**
  * Strict nonce-based CSP for sensitive dynamic routes (`/admin`, `/conta`, `/pagar`, `/pedido`, `/checkout`).
  * No `unsafe-inline` in `script-src` and no `unsafe-eval`.
+ * Optional `extraOrigins` is used ONLY on `/pagar/*` to allow the active card provider's origins (F3c-01 AC-6).
  */
-export function buildNonceCsp(nonce: string): string {
+export function buildNonceCsp(
+  nonce: string,
+  extraOrigins?: CspExtraOrigins,
+): string {
+  const extraScript = sanitizeCspOrigins(extraOrigins?.scriptSrc);
+  const extraFrame = sanitizeCspOrigins(extraOrigins?.frameSrc);
+  const extraConnect = sanitizeCspOrigins(extraOrigins?.connectSrc);
+  const extraImg = sanitizeCspOrigins(extraOrigins?.imgSrc);
+
+  const scriptDirective =
+    extraScript.length > 0
+      ? `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' ${extraScript.join(" ")}`
+      : `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`;
+
+  const imgDirective =
+    extraImg.length > 0
+      ? `img-src 'self' data: https://api.qrserver.com ${extraImg.join(" ")}`
+      : "img-src 'self' data: https://api.qrserver.com";
+
+  const connectDirective =
+    extraConnect.length > 0
+      ? `connect-src 'self' ${extraConnect.join(" ")}`
+      : "connect-src 'self'";
+
+  const frameDirective =
+    extraFrame.length > 0
+      ? `frame-src ${extraFrame.join(" ")}`
+      : "frame-src 'none'";
+
   return [
-    SHARED_CSP_DIRECTIVES[0],
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
-    ...SHARED_CSP_DIRECTIVES.slice(1),
+    "default-src 'self'",
+    scriptDirective,
+    "style-src 'self' 'unsafe-inline'",
+    imgDirective,
+    "font-src 'self'",
+    connectDirective,
+    "worker-src 'self'",
+    "manifest-src 'self'",
+    frameDirective,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
   ].join("; ");
 }

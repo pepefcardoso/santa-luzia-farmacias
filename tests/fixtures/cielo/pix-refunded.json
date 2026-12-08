@@ -1,0 +1,12 @@
+{
+  "Status": 11,
+  "ReasonCode": 0,
+  "ReasonMessage": "Successful",
+  "ProviderReturnCode": "0",
+  "ProviderReturnMessage": "Refunded",
+  "ReturnCode": "0",
+  "ReturnMessage": "Operation Successful",
+  "AuthorizationCode": "E00000000202612051210REFUND000001",
+  "Tid": "a3575b9f-7671-3075-a9c7-81f30ad8568d",
+  "ProofOfSale": "00000027"
+}

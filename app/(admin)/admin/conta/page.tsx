@@ -3,6 +3,7 @@ import {
   getStaffSessionState,
   resolveActiveAdminUnit,
 } from "@/modules/identity/queries";
+import { getStaffPushStatus } from "@/modules/notifications/queries";
 import { AdminShell } from "../AdminShell";
 import { AccountSecurityForms } from "./AccountSecurityForms";
 
@@ -20,7 +21,10 @@ export default async function AdminContaPage() {
   }
 
   const { actor } = state;
-  const unitState = await resolveActiveAdminUnit(actor);
+  const [unitState, pushStatus] = await Promise.all([
+    resolveActiveAdminUnit(actor),
+    getStaffPushStatus(actor),
+  ]);
 
   return (
     <AdminShell actor={actor} unitState={unitState} currentPath="/admin/conta">
@@ -34,7 +38,7 @@ export default async function AdminContaPage() {
           </p>
         </div>
 
-        <AccountSecurityForms />
+        <AccountSecurityForms pushStatus={pushStatus} />
       </div>
     </AdminShell>
   );
