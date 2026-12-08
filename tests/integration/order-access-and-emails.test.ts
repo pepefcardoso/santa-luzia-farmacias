@@ -15,6 +15,7 @@ import {
   publishProduct,
   updateProductPrice,
 } from "@/modules/catalog/commands";
+import { productImage } from "@/modules/catalog/schema";
 import type { StaffActor } from "@/modules/identity/dto";
 import { ANON_ACTOR } from "@/modules/identity/queries";
 import { applyStock } from "@/modules/inventory/commands";
@@ -84,6 +85,7 @@ async function seedUnitAndProduct(ctx: IntegrationDbContext, admin: StaffActor) 
     {
       name: `Higiene ${randomUUID().slice(0, 6)}`,
       sellable: true,
+      published: true,
       requiresReview: false,
     },
     { db: ctx.appDb },
@@ -92,17 +94,38 @@ async function seedUnitAndProduct(ctx: IntegrationDbContext, admin: StaffActor) 
 
   const prod = await createProduct(
     admin,
-    { name: "Sabonete Liquido 250ml", categoryId: cat.value.id, maxPerCart: 10 },
+    {
+      name: "Sabonete Liquido 250ml",
+      description:
+        "Sabonete líquido suave para higiene diária em testes de integração de pedidos.",
+      categoryId: cat.value.id,
+      maxPerCart: 10,
+    },
     { db: ctx.appDb },
   );
   if (isErr(prod)) throw new Error(prod.error.message);
+
+  await ctx.appDb.insert(productImage).values({
+    productId: prod.value.id,
+    storageKey: `products/${prod.value.id}/primary.webp`,
+    width: 800,
+    height: 800,
+    alt: "Imagem sintética",
+    sort: 0,
+    isPrimary: true,
+  });
 
   await updateProductPrice(
     admin,
     { productId: prod.value.id, priceCents: 1800 },
     { db: ctx.appDb },
   );
-  await publishProduct(admin, { productId: prod.value.id }, { db: ctx.appDb });
+  const pub = await publishProduct(
+    admin,
+    { productId: prod.value.id },
+    { db: ctx.appDb },
+  );
+  if (isErr(pub)) throw new Error(pub.error.message);
   await applyStock(ctx.appDb, {
     unitId: unitRow.id,
     productId: prod.value.id,
@@ -408,12 +431,11 @@ describe.skipIf(!hasDatabase)(
       expect(goodRes.headers.get("location")).not.toContain(goodTok.rawToken);
       expect(goodRes.cookies.get(ORDER_ACCESS_COOKIE_NAME)?.value).toBeTruthy();
 
-      // AC-10: 31st request from same IP -> 429 even with forged X-Forwarded-For
+      // AC-10: 31st request from same rightmost IP -> 429 even when client forges left-most X-Forwarded-For
       for (let i = 0; i < 30; i += 1) {
         const req = new NextRequest("http://localhost:3000/acesso/short", {
           headers: {
-            "x-sl-client-ip": "203.0.113.50",
-            "x-forwarded-for": `198.51.100.${i}`,
+            "x-forwarded-for": `198.51.100.${i}, 203.0.113.50`,
           },
         });
         const r = await redeemAccessRoute(req, {
@@ -424,8 +446,7 @@ describe.skipIf(!hasDatabase)(
       const blocked = await redeemAccessRoute(
         new NextRequest("http://localhost:3000/acesso/short", {
           headers: {
-            "x-sl-client-ip": "203.0.113.50",
-            "x-forwarded-for": "198.51.100.250",
+            "x-forwarded-for": "198.51.100.250, 203.0.113.50",
           },
         }),
         { params: Promise.resolve({ token: "short" }) },

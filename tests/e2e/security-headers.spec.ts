@@ -35,8 +35,9 @@ test.describe("F1-06: security headers and nonce CSP", () => {
       expect(cspHeader).toContain("frame-ancestors 'none'");
       expect(cspHeader).not.toContain("unsafe-eval");
 
-      const html = await page.content();
-      expect(html).toMatch(/nonce="[A-Za-z0-9+/=]+"/);
+      // Check raw SSR HTML response (Chromium intentionally clears script `nonce` attributes in live DOM)
+      const rawHtml = await response!.text();
+      expect(rawHtml).toMatch(/nonce="[A-Za-z0-9+/=]+"/);
 
       const pageViolations = await page.evaluate(
         () =>

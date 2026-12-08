@@ -509,10 +509,20 @@ describe.skipIf(!hasDatabase)(
       );
       expect(isOk(repub) && repub.value.status === "published").toBe(true);
 
-      // No DELETE on product for `app` role
-      await expect(
-        ctx.appDb.delete(product).where(eq(product.id, created.value.id)),
-      ).rejects.toThrow(/permission denied/i);
+      // No DELETE on product for `app` role (Drizzle 0.45+ wraps PG error in `cause`)
+      let deleteErr: unknown = null;
+      try {
+        await ctx.appDb.delete(product).where(eq(product.id, created.value.id));
+      } catch (err) {
+        deleteErr = err;
+      }
+      expect(deleteErr).toBeTruthy();
+      const deleteErrText = String(
+        (deleteErr as { cause?: { message?: string } })?.cause?.message ??
+          (deleteErr as Error)?.message ??
+          deleteErr,
+      );
+      expect(deleteErrText).toMatch(/permission denied/i);
     });
   },
 );

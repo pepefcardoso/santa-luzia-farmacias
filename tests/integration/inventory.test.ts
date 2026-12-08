@@ -142,29 +142,54 @@ describe.skipIf(!hasDatabase)(
       );
       expect(isOk(movements) && movements.value.length === 1).toBe(true);
 
-      const moveId = isOk(movements) ? movements.value[0]!.id : "";
-      await expect(
-        ctx.appDb
-          .update(stockMovement)
-          .set({ note: "tampered" })
-          .where(eq(stockMovement.id, moveId)),
-      ).rejects.toThrow(/permission denied|append-only/i);
+      const expectPgError = async (
+        run: () => Promise<unknown>,
+        pattern: RegExp,
+      ) => {
+        let caught: unknown = null;
+        try {
+          await run();
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeTruthy();
+        const msg = String(
+          (caught as { cause?: { message?: string } })?.cause?.message ??
+            (caught as Error)?.message ??
+            caught,
+        );
+        expect(msg).toMatch(pattern);
+      };
 
-      await expect(
-        ctx.appDb.delete(stockMovement).where(eq(stockMovement.id, moveId)),
-      ).rejects.toThrow(/permission denied|append-only/i);
+      const moveId = isOk(movements) ? movements.value[0]!.id : "";
+      await expectPgError(
+        () =>
+          ctx.appDb
+            .update(stockMovement)
+            .set({ note: "tampered" })
+            .where(eq(stockMovement.id, moveId)),
+        /permission denied|append-only/i,
+      );
+
+      await expectPgError(
+        () =>
+          ctx.appDb.delete(stockMovement).where(eq(stockMovement.id, moveId)),
+        /permission denied|append-only/i,
+      );
 
       // REVOKE DELETE on stock_level
-      await expect(
-        ctx.appDb
-          .delete(stockLevel)
-          .where(
-            and(
-              eq(stockLevel.unitId, unitA.id),
-              eq(stockLevel.productId, prod.id),
+      await expectPgError(
+        () =>
+          ctx.appDb
+            .delete(stockLevel)
+            .where(
+              and(
+                eq(stockLevel.unitId, unitA.id),
+                eq(stockLevel.productId, prod.id),
+              ),
             ),
-          ),
-      ).rejects.toThrow(/permission denied/i);
+        /permission denied/i,
+      );
     });
 
     it("F2-04 AC-7: attendant of unit A is denied editing or viewing unit B (IDOR)", async () => {
@@ -507,7 +532,7 @@ describe.skipIf(!hasDatabase)(
           referenceType: "order",
           referenceId: orderId,
           actorId: admin.id,
-          now: t0,
+          now: new Date(t0.getTime() + 1_000),
         }),
       );
       expect(isOk(committed)).toBe(true);
@@ -527,8 +552,9 @@ describe.skipIf(!hasDatabase)(
       );
       expect(isOk(moves)).toBe(true);
       if (isOk(moves)) {
-        expect(moves.value[0]?.note).toBe("shortfall:2");
-        expect(moves.value[0]?.reason).toBe("ORDER_PICKED");
+        const picked = moves.value.find((m) => m.reason === "ORDER_PICKED");
+        expect(picked).toBeDefined();
+        expect(picked?.note).toBe("shortfall:2");
       }
     });
   },

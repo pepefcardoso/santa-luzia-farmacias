@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import * as OTPAuth from "otpauth";
+import { Pool } from "pg";
 
 const hasDatabase = Boolean(
   process.env.DATABASE_URL && process.env.AUTH_STAFF_SECRET,
@@ -16,6 +17,16 @@ test.describe("F1-07 AC-6 & AC-7: admin shell navigation, team invite, audit fil
       !hasDatabase,
       "DATABASE_URL and AUTH_STAFF_SECRET must be set for admin shell E2E",
     );
+
+    // Clear shared 127.0.0.1 invite rate-limit bucket accumulated by earlier E2E admin onboarding specs
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    try {
+      await pool.query(
+        `DELETE FROM "rate_limit" WHERE "key" LIKE 'rl:staff:invite:%'`,
+      );
+    } finally {
+      await pool.end();
+    }
 
     await page.addInitScript(() => {
       window.addEventListener("securitypolicyviolation", (event) => {
@@ -71,7 +82,17 @@ test.describe("F1-07 AC-6 & AC-7: admin shell navigation, team invite, audit fil
     await page.getByRole("button", { name: "Ativar 2FA e entrar" }).click();
     await expect(page).toHaveURL(/\/admin$/);
 
-    // Check /admin a11y
+    const assertNoCspViolations = async () => {
+      const cspViolations = await page.evaluate(
+        () =>
+          (window as unknown as { __cspViolations?: string[] })
+            .__cspViolations ?? [],
+      );
+      expect(cspViolations).toEqual([]);
+    };
+
+    // Check /admin CSP (before axe-core injects scripts) and a11y
+    await assertNoCspViolations();
     const homeAxe = await new AxeBuilder({ page }).analyze();
     expect(
       homeAxe.violations.filter(
@@ -85,6 +106,7 @@ test.describe("F1-07 AC-6 & AC-7: admin shell navigation, team invite, audit fil
       page.getByRole("heading", { name: "Gestão de equipe" }),
     ).toBeVisible();
 
+    await assertNoCspViolations();
     const equipeAxe = await new AxeBuilder({ page }).analyze();
     expect(
       equipeAxe.violations.filter(
@@ -106,6 +128,7 @@ test.describe("F1-07 AC-6 & AC-7: admin shell navigation, team invite, audit fil
       page.getByRole("heading", { name: "Auditoria" }),
     ).toBeVisible();
 
+    await assertNoCspViolations();
     const auditAxe = await new AxeBuilder({ page }).analyze();
     expect(
       auditAxe.violations.filter(
@@ -113,7 +136,7 @@ test.describe("F1-07 AC-6 & AC-7: admin shell navigation, team invite, audit fil
       ),
     ).toEqual([]);
 
-    await page.getByLabel("Ação").fill("staff.invitation_created");
+    await page.getByLabel("Ação", { exact: true }).fill("staff.invitation_created");
     await page.getByRole("button", { name: "Filtrar" }).click();
     await expect(page.getByText("staff.invitation_created").first()).toBeVisible();
 
@@ -123,19 +146,14 @@ test.describe("F1-07 AC-6 & AC-7: admin shell navigation, team invite, audit fil
       page.getByRole("heading", { name: "Minha conta" }),
     ).toBeVisible();
 
+    // Zero CSP violations on /admin/conta (checked before axe-core runs)
+    await assertNoCspViolations();
+
     const contaAxe = await new AxeBuilder({ page }).analyze();
     expect(
       contaAxe.violations.filter(
         (v) => v.impact === "serious" || v.impact === "critical",
       ),
     ).toEqual([]);
-
-    // Zero CSP violations throughout the flow
-    const cspViolations = await page.evaluate(
-      () =>
-        (window as unknown as { __cspViolations?: string[] }).__cspViolations ??
-        [],
-    );
-    expect(cspViolations).toEqual([]);
   });
 });

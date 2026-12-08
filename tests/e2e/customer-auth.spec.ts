@@ -63,7 +63,7 @@ test.describe("F1-03: customer authentication flows", () => {
     // 1. Cadastrar
     await page.goto("/conta/cadastrar");
     await page.getByLabel("Nome completo").fill(name);
-    await page.getByLabel("E-mail").fill(email);
+    await page.getByLabel("E-mail", { exact: true }).fill(email);
     await page.getByLabel("Senha (mínimo de 10 caracteres)").fill(password);
     await page.locator("#signup-accept-terms").check();
     await page.getByRole("button", { name: "Criar conta" }).click();
@@ -89,7 +89,7 @@ test.describe("F1-03: customer authentication flows", () => {
     // 4. Entrar
     await page.getByRole("link", { name: "Ir para entrar" }).click();
     await expect(page).toHaveURL(/\/conta\/entrar/);
-    await page.getByLabel("E-mail").fill(email);
+    await page.getByLabel("E-mail", { exact: true }).fill(email);
     await page.getByLabel("Senha").fill(password);
     await page.getByRole("button", { name: "Entrar" }).click();
 

@@ -231,7 +231,7 @@ async function insertStaffInvitation(
     entityId: row.id,
     payload: {
       role: parsed.data.role,
-      emailHash: pseudonymize(parsed.data.email, staffSecret, "audit-email"),
+      subjectHash: pseudonymize(parsed.data.email, staffSecret, "audit-email"),
       unitCount: parsed.data.unitIds.length,
     },
   });
@@ -521,7 +521,7 @@ export async function signInStaff(
 
   const staffSecret = resolveStaffSecret(deps);
   const lockoutKey = `staff_login:${pseudonymize(parsed.data.email, staffSecret, "staff-lockout")}`;
-  const emailHash = pseudonymize(parsed.data.email, staffSecret, "audit-email");
+  const subjectHash = pseudonymize(parsed.data.email, staffSecret, "audit-email");
 
   // AC-5: 5 failed attempts lock out for 15 minutes even with the right password
   const lockStatus = await peekRateLimit(
@@ -539,7 +539,7 @@ export async function signInStaff(
       action: "staff.login_locked",
       entityType: "staff_user",
       entityId: null,
-      payload: { emailHash },
+      payload: { subjectHash },
     });
     return err({
       code: "LOCKED_OUT",
@@ -573,7 +573,7 @@ export async function signInStaff(
       action: "staff.login_failed",
       entityType: "staff_user",
       entityId: userRow.id,
-      payload: { emailHash, reason: "inactive" },
+      payload: { subjectHash, reason: "inactive" },
     });
     return err({
       code: "INVALID_CREDENTIALS",
@@ -616,7 +616,7 @@ export async function signInStaff(
       action: "staff.login_failed",
       entityType: "staff_user",
       entityId: userRow?.id ?? null,
-      payload: { emailHash },
+      payload: { subjectHash },
     });
     return err({
       code: "INVALID_CREDENTIALS",
