@@ -40,6 +40,7 @@ import {
 } from "./policies";
 import {
   getProviderCspOrigins,
+  resolveCieloSopClientConfig,
   resolveProviderForMethod,
 } from "./providers/registry";
 import { generatePixQrDataUrl } from "./qr";
@@ -325,6 +326,11 @@ export async function getCardPaymentConfigForOrder(
     minInstallmentCents,
   );
 
+  const cieloSop =
+    resolved.value.name === "cielo"
+      ? await resolveCieloSopClientConfig(deps?.env)
+      : undefined;
+
   return {
     enabled: true,
     provider: resolved.value.name,
@@ -332,6 +338,7 @@ export async function getCardPaymentConfigForOrder(
     minInstallmentCents,
     installments,
     lockedUntilIso: lockout.retryAfterIso,
+    ...(cieloSop ? { cieloSop } : {}),
   };
 }
 

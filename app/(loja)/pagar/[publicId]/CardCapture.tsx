@@ -4,6 +4,7 @@ import type {
   CardCaptureProps,
   PaymentProviderName,
 } from "@/modules/payments/dto";
+import { CieloCardCapture } from "./CieloCardCapture";
 import { FakeCardCapture } from "./FakeCardCapture";
 
 export interface ProviderCardCaptureProps extends CardCaptureProps {
@@ -19,6 +20,10 @@ export interface ProviderCardCaptureProps extends CardCaptureProps {
 export function CardCapture({ provider, ...props }: ProviderCardCaptureProps) {
   if (provider === "fake") {
     return <FakeCardCapture {...props} />;
+  }
+
+  if (provider === "cielo") {
+    return <CieloCardCapture {...props} />;
   }
 
   return (

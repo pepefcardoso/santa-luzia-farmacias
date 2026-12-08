@@ -5,7 +5,10 @@ import {
   cieloErrorArraySchema,
   cieloMerchantOrderQueryResponseSchema,
   cieloSaleResponseSchema,
+  cieloSopAccessTokenResponseSchema,
+  cieloSopOAuthResponseSchema,
   cieloVoidResponseSchema,
+  type CieloCreateCreditCardRequestDto,
   type CieloCreatePixRequestDto,
   type CieloMerchantOrderQueryResponseDto,
   type CieloSaleResponseDto,
@@ -87,6 +90,22 @@ export class CieloInvalidResponseError extends CieloError {
   }
 }
 
+/**
+ * Thrown when Cielo rejects a reused or expired Silent Order Post `PaymentToken`
+ * (Cielo error code `180`: "The provided Card PaymentToken was not found").
+ * Uses `code = "TokenReused"` to align with `startCardPayment` domain handling.
+ */
+export class CieloTokenReusedError extends Error {
+  readonly code = "TokenReused" as const;
+  readonly retriable = false;
+  readonly httpStatus = 400;
+
+  constructor() {
+    super("Cielo rejected expired or already-used card PaymentToken.");
+    this.name = "CieloTokenReusedError";
+  }
+}
+
 export interface CieloClientOptions {
   readonly apiUrl: string;
   readonly queryUrl: string;
@@ -147,6 +166,45 @@ export class CieloClient {
         "Cielo response failed Zod validation",
       );
       throw new CieloInvalidResponseError("createPixSale");
+    }
+    return parsed.data;
+  }
+
+  async createCreditCardSale(
+    body: CieloCreateCreditCardRequestDto,
+    requestId?: string,
+  ): Promise<CieloSaleResponseDto> {
+    let raw: unknown;
+    try {
+      raw = await this.requestJson(
+        this.apiUrl,
+        "POST",
+        "/1/sales",
+        "createCreditCardSale",
+        { body, requestId },
+      );
+    } catch (error) {
+      if (
+        error instanceof CieloHttpError &&
+        error.httpStatus === 400 &&
+        error.providerErrorCode === "180"
+      ) {
+        throw new CieloTokenReusedError();
+      }
+      throw error;
+    }
+
+    const parsed = cieloSaleResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      this.log.error(
+        {
+          provider: "cielo",
+          operation: "createCreditCardSale",
+          issueCount: parsed.error.issues.length,
+        },
+        "Cielo response failed Zod validation",
+      );
+      throw new CieloInvalidResponseError("createCreditCardSale");
     }
     return parsed.data;
   }
@@ -356,4 +414,141 @@ export class CieloClient {
 
     return jsonBody;
   }
+}
+
+export interface IssueCieloSopAccessTokenOptions {
+  readonly authUrl: string;
+  readonly sopUrl: string;
+  readonly merchantId: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly timeoutMs?: number;
+  readonly fetchFn?: typeof fetch;
+  readonly logger?: Logger;
+}
+
+/**
+ * Server-to-server helper that requests a short-lived (20 min) Silent Order Post `AccessToken`
+ * from Cielo/Braspag (OAuth2 -> `POST /post/api/public/v2/accesstoken`).
+ *
+ * ZERO card data touches this function; `clientSecret`, OAuth `access_token`, and SOP `AccessToken`
+ * are NEVER logged or included in thrown errors.
+ */
+export async function issueCieloSopAccessToken(
+  options: IssueCieloSopAccessTokenOptions,
+): Promise<string> {
+  const timeoutMs = options.timeoutMs ?? CIELO_DEFAULT_TIMEOUT_MS;
+  const fetchFn = options.fetchFn ?? fetch;
+  const log = options.logger ?? defaultLogger;
+
+  const fetchWithTimeout = async (
+    url: string,
+    init: RequestInit,
+    operation: string,
+  ): Promise<unknown> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchFn(url, { ...init, signal: controller.signal });
+    } catch (error) {
+      clearTimeout(timer);
+      const isAbort =
+        error instanceof Error &&
+        (error.name === "AbortError" ||
+          (error as { code?: string }).code === "ABORT_ERR");
+      if (isAbort) {
+        log.warn(
+          { provider: "cielo", operation, timeoutMs, retriable: true },
+          "Cielo SOP HTTP request timed out",
+        );
+        throw new CieloTimeoutError(operation, timeoutMs);
+      }
+      log.warn(
+        { provider: "cielo", operation, retriable: true },
+        "Cielo SOP HTTP network error",
+      );
+      throw new CieloError({
+        code: "CieloNetworkError",
+        message: `Cielo SOP network error on ${operation}.`,
+        retriable: true,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const rawText = await response.text().catch(() => "");
+    let jsonBody: unknown = null;
+    if (rawText.length > 0) {
+      try {
+        jsonBody = JSON.parse(rawText);
+      } catch {
+        jsonBody = null;
+      }
+    }
+
+    if (!response.ok) {
+      log.warn(
+        {
+          provider: "cielo",
+          operation,
+          httpStatus: response.status,
+          retriable: response.status >= 500 || response.status === 429,
+        },
+        "Cielo SOP HTTP error response",
+      );
+      throw new CieloHttpError({ operation, httpStatus: response.status });
+    }
+
+    if (jsonBody === null) {
+      throw new CieloInvalidResponseError(operation);
+    }
+    return jsonBody;
+  };
+
+  const basicCreds = Buffer.from(
+    `${options.clientId}:${options.clientSecret}`,
+    "utf8",
+  ).toString("base64");
+
+  const oauthRaw = await fetchWithTimeout(
+    options.authUrl,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+        Authorization: `Basic ${basicCreds}`,
+      },
+      body: "grant_type=client_credentials",
+    },
+    "sopOAuthToken",
+  );
+
+  const oauthParsed = cieloSopOAuthResponseSchema.safeParse(oauthRaw);
+  if (!oauthParsed.success) {
+    throw new CieloInvalidResponseError("sopOAuthToken");
+  }
+
+  const sopUrl = options.sopUrl.replace(/\/+$/, "");
+  const sopRaw = await fetchWithTimeout(
+    `${sopUrl}/post/api/public/v2/accesstoken`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        MerchantId: options.merchantId,
+        Authorization: `Bearer ${oauthParsed.data.access_token}`,
+      },
+    },
+    "sopAccessToken",
+  );
+
+  const sopParsed = cieloSopAccessTokenResponseSchema.safeParse(sopRaw);
+  if (!sopParsed.success) {
+    throw new CieloInvalidResponseError("sopAccessToken");
+  }
+
+  return sopParsed.data.AccessToken;
 }

@@ -616,6 +616,7 @@ export function PayOrderClient({
                   provider={cardConfig.provider}
                   disabled={!isLinkValid || isCardLocked}
                   submitting={cardSubmitting}
+                  cieloSop={cardConfig.cieloSop}
                   onTokenReady={handleCardTokenReady}
                   onError={(msg) => setErrorMessage(msg)}
                 />

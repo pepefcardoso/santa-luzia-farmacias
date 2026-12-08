@@ -1,0 +1,22 @@
+{
+  "MerchantOrderId": "SL00000000000000000000004",
+  "Customer": {
+    "Name": "Pedido SL-000104"
+  },
+  "Payment": {
+    "PaymentId": "a1111111-2222-4333-8444-555555555504",
+    "Type": "CreditCard",
+    "Amount": 4000,
+    "Installments": 1,
+    "Capture": true,
+    "Currency": "BRL",
+    "Country": "BRA",
+    "ReceivedDate": "2026-12-08 09:03:00",
+    "Status": 0,
+    "ReturnCode": "475",
+    "ReturnMessage": "Authentication Required",
+    "AuthenticationUrl": "https://3ds.example.test/challenge/synthetic",
+    "Tid": "00000000000000000004",
+    "ProofOfSale": "00000104"
+  }
+}

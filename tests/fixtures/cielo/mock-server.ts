@@ -10,22 +10,34 @@ export interface MockCieloSale {
   Payment: {
     PaymentId: string;
     Type: string;
-    Provider: string;
+    Provider?: string;
     Amount: number;
+    Installments?: number;
+    Capture?: boolean;
+    SoftDescriptor?: string;
     Currency: string;
     Country: string;
     ReceivedDate: string;
+    CapturedDate?: string;
     Status: number;
     ReturnCode: string;
     ReturnMessage: string;
+    ProviderReturnCode?: string;
+    AuthorizationCode?: string;
+    AuthenticationUrl?: string;
     SentOrderId?: string;
     AcquirerOrderId?: string;
     EndToEndId?: string;
     Tid: string;
     ProofOfSale: string;
-    QrCodeString: string;
-    QrCodeBase64Image: string;
+    QrCodeString?: string;
+    QrCodeBase64Image?: string;
     VoidedAmount?: number;
+    FraudAnalysis?: {
+      Id?: string;
+      Status: number;
+      StatusDescription?: string;
+    };
   };
 }
 
@@ -39,10 +51,12 @@ export type MockCieloTarget =
   | "createSale"
   | "getSale"
   | "queryByMerchantOrderId"
-  | "voidSale";
+  | "voidSale"
+  | "sopAccessToken"
+  | "sopTokenize";
 
 export interface MockCieloRequestRecord {
-  readonly server: "api" | "query";
+  readonly server: "api" | "query" | "sop";
   readonly method: string;
   readonly url: string;
   readonly headers: Record<string, string | string[] | undefined>;
@@ -52,10 +66,14 @@ export interface MockCieloRequestRecord {
 export interface MockCieloServer {
   readonly apiUrl: string;
   readonly queryUrl: string;
+  readonly sopUrl: string;
   readonly merchantId: string;
   readonly merchantKey: string;
+  readonly sopClientId: string;
+  readonly sopClientSecret: string;
   readonly requests: MockCieloRequestRecord[];
   setFault(target: MockCieloTarget, fault: MockCieloFaultMode): void;
+  setVoidSettlementMode(mode: "same_day" | "settled"): void;
   markSalePaid(
     paymentId: string,
     options?: { amountCents?: number; receivedDate?: string },
@@ -114,15 +132,24 @@ export async function startMockCieloServer(options?: {
     options?.merchantId ?? "11111111-2222-4333-8444-555555555555";
   const merchantKey =
     options?.merchantKey ?? "SYNTHETIC_CIELO_MERCHANT_KEY_TEST_ONLY_012345";
+  const sopClientId = "synthetic-cielo-sop-client-id";
+  const sopClientSecret = "SYNTHETIC_CIELO_SOP_CLIENT_SECRET_TEST_ONLY_999";
 
   const salesByPaymentId = new Map<string, MockCieloSale>();
   const paymentIdsByMerchantOrderId = new Map<string, string[]>();
+  const usedPaymentTokens = new Set<string>();
+  const sopTokenOutcomes = new Map<
+    string,
+    "approve" | "decline" | "review" | "3ds"
+  >();
+  let voidSettlementMode: "same_day" | "settled" = "settled";
   const voidByRequestId = new Map<
     string,
     {
       Status: number;
       ReturnCode: string;
       ReturnMessage: string;
+      ReasonCode: number;
       AuthorizationCode: string;
       Tid: string;
       ProofOfSale: string;
@@ -134,6 +161,8 @@ export async function startMockCieloServer(options?: {
     getSale: { type: "none" },
     queryByMerchantOrderId: { type: "none" },
     voidSale: { type: "none" },
+    sopAccessToken: { type: "none" },
+    sopTokenize: { type: "none" },
   };
   let seq = 0;
 
@@ -224,7 +253,12 @@ export async function startMockCieloServer(options?: {
           Type?: string;
           Provider?: string;
           Amount?: number;
+          Installments?: number;
+          Interest?: string;
+          Capture?: boolean;
+          SoftDescriptor?: string;
           QrCode?: { Expiration?: number };
+          CreditCard?: { PaymentToken?: string };
         };
       };
       try {
@@ -237,13 +271,163 @@ export async function startMockCieloServer(options?: {
 
       if (
         !payload.MerchantOrderId ||
-        payload.Payment?.Type !== "Pix" ||
-        typeof payload.Payment.Amount !== "number" ||
+        typeof payload.Payment?.Amount !== "number" ||
         payload.Payment.Amount <= 0
       ) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(
-          JSON.stringify([{ Code: 126, Message: "Invalid Pix sale payload" }]),
+          JSON.stringify([{ Code: 126, Message: "Invalid sale payload" }]),
+        );
+        return;
+      }
+
+      if (payload.Payment.Type === "CreditCard") {
+        const paymentToken = payload.Payment.CreditCard?.PaymentToken;
+        if (!paymentToken || paymentToken.trim().length < 8) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify([
+              { Code: 180, Message: "The provided Card PaymentToken was not found" },
+            ]),
+          );
+          return;
+        }
+
+        if (usedPaymentTokens.has(paymentToken)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify([
+              { Code: 180, Message: "The provided Card PaymentToken was not found" },
+            ]),
+          );
+          return;
+        }
+        usedPaymentTokens.add(paymentToken);
+
+        const mappedOutcome =
+          sopTokenOutcomes.get(paymentToken) ??
+          (paymentToken.includes("decline")
+            ? "decline"
+            : paymentToken.includes("review")
+              ? "review"
+              : paymentToken.includes("3ds")
+                ? "3ds"
+                : "approve");
+
+        seq += 1;
+        const paymentId = randomUUID();
+        let sale: MockCieloSale;
+
+        if (mappedOutcome === "decline") {
+          sale = {
+            MerchantOrderId: payload.MerchantOrderId,
+            Customer: payload.Customer,
+            Payment: {
+              PaymentId: paymentId,
+              Type: "CreditCard",
+              Amount: payload.Payment.Amount,
+              Installments: payload.Payment.Installments ?? 1,
+              Capture: payload.Payment.Capture ?? true,
+              SoftDescriptor: payload.Payment.SoftDescriptor,
+              Currency: "BRL",
+              Country: "BRA",
+              ReceivedDate: "2026-12-08 09:00:00",
+              Status: 3, // Denied
+              ReturnCode: "05",
+              ReturnMessage: "Not Authorized",
+              ProviderReturnCode: "05",
+              Tid: randomUUID(),
+              ProofOfSale: String(seq).padStart(8, "0"),
+            },
+          };
+        } else if (mappedOutcome === "review") {
+          sale = {
+            MerchantOrderId: payload.MerchantOrderId,
+            Customer: payload.Customer,
+            Payment: {
+              PaymentId: paymentId,
+              Type: "CreditCard",
+              Amount: payload.Payment.Amount,
+              Installments: payload.Payment.Installments ?? 1,
+              Capture: payload.Payment.Capture ?? true,
+              SoftDescriptor: payload.Payment.SoftDescriptor,
+              Currency: "BRL",
+              Country: "BRA",
+              ReceivedDate: "2026-12-08 09:00:00",
+              Status: 1, // Authorized, pending antifraud review
+              ReturnCode: "4",
+              ReturnMessage: "Operation Successful",
+              Tid: randomUUID(),
+              ProofOfSale: String(seq).padStart(8, "0"),
+              FraudAnalysis: {
+                Id: `fa-${paymentId}`,
+                Status: 4, // Review
+                StatusDescription: "Review",
+              },
+            },
+          };
+        } else if (mappedOutcome === "3ds") {
+          sale = {
+            MerchantOrderId: payload.MerchantOrderId,
+            Customer: payload.Customer,
+            Payment: {
+              PaymentId: paymentId,
+              Type: "CreditCard",
+              Amount: payload.Payment.Amount,
+              Installments: payload.Payment.Installments ?? 1,
+              Capture: payload.Payment.Capture ?? true,
+              SoftDescriptor: payload.Payment.SoftDescriptor,
+              Currency: "BRL",
+              Country: "BRA",
+              ReceivedDate: "2026-12-08 09:00:00",
+              Status: 0, // NotFinished
+              ReturnCode: "475",
+              ReturnMessage: "Authentication Required",
+              AuthenticationUrl: `https://3ds.example.test/challenge/${paymentId}`,
+              Tid: randomUUID(),
+              ProofOfSale: String(seq).padStart(8, "0"),
+            },
+          };
+        } else {
+          sale = {
+            MerchantOrderId: payload.MerchantOrderId,
+            Customer: payload.Customer,
+            Payment: {
+              PaymentId: paymentId,
+              Type: "CreditCard",
+              Amount: payload.Payment.Amount,
+              Installments: payload.Payment.Installments ?? 1,
+              Capture: payload.Payment.Capture ?? true,
+              SoftDescriptor: payload.Payment.SoftDescriptor,
+              Currency: "BRL",
+              Country: "BRA",
+              ReceivedDate: "2026-12-08 09:00:00",
+              CapturedDate: "2026-12-08 09:00:01",
+              Status: 2, // PaymentConfirmed
+              ReturnCode: "6",
+              ReturnMessage: "Operation Successful",
+              ProviderReturnCode: "00",
+              AuthorizationCode: `AUTH${String(seq).padStart(6, "0")}`,
+              Tid: randomUUID(),
+              ProofOfSale: String(seq).padStart(8, "0"),
+            },
+          };
+        }
+
+        salesByPaymentId.set(paymentId, sale);
+        const list = paymentIdsByMerchantOrderId.get(payload.MerchantOrderId) ?? [];
+        list.push(paymentId);
+        paymentIdsByMerchantOrderId.set(payload.MerchantOrderId, list);
+
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(sale));
+        return;
+      }
+
+      if (payload.Payment.Type !== "Pix") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify([{ Code: 126, Message: "Unsupported Payment.Type" }]),
         );
         return;
       }
@@ -321,17 +505,28 @@ export async function startMockCieloServer(options?: {
           : sale.Payment.Amount;
 
       const totalVoided = (sale.Payment.VoidedAmount ?? 0) + refundAmount;
+      if (totalVoided > sale.Payment.Amount) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify([
+            { Code: 51, Message: "Void amount exceeds original sale amount" },
+          ]),
+        );
+        return;
+      }
       sale.Payment.VoidedAmount = totalVoided;
       const isFull = totalVoided >= sale.Payment.Amount;
+      const fullStatus = voidSettlementMode === "same_day" ? 10 : 11;
       if (isFull) {
-        sale.Payment.Status = 11; // Refunded
+        sale.Payment.Status = fullStatus;
       }
 
       seq += 1;
       const voidResponse = {
-        Status: isFull ? 11 : 2,
-        ReturnCode: "0",
+        Status: isFull ? fullStatus : 2,
+        ReturnCode: isFull ? "9" : "0",
         ReturnMessage: "Operation Successful",
+        ReasonCode: 0,
         AuthorizationCode: `E0000000020261205REFUND${String(seq).padStart(6, "0")}`,
         Tid: sale.Payment.Tid,
         ProofOfSale: String(seq).padStart(8, "0"),
@@ -443,19 +638,150 @@ export async function startMockCieloServer(options?: {
     res.end(JSON.stringify([{ Code: 404, Message: "Not found" }]));
   });
 
-  const [apiPort, queryPort] = await Promise.all([
+  const sopServer = createServer(async (req, res) => {
+    const method = req.method ?? "GET";
+    const urlStr = req.url ?? "/";
+    const parsedUrl = new URL(urlStr, "http://127.0.0.1");
+    const pathname = parsedUrl.pathname;
+    const rawBody = await readBody(req);
+
+    requests.push({
+      server: "sop",
+      method,
+      url: urlStr,
+      headers: { ...req.headers },
+      body: rawBody,
+    });
+
+    // POST /oauth2/token
+    if (method === "POST" && pathname === "/oauth2/token") {
+      const expectedBasic = `Basic ${Buffer.from(`${sopClientId}:${sopClientSecret}`, "utf8").toString("base64")}`;
+      if (req.headers["authorization"] !== expectedBasic) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid_client" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          access_token: "synthetic-oauth-bearer-token-123456",
+          expires_in: 1200,
+        }),
+      );
+      return;
+    }
+
+    // POST /post/api/public/v2/accesstoken
+    if (method === "POST" && pathname === "/post/api/public/v2/accesstoken") {
+      const fault = await applyFault("sopAccessToken");
+      if (fault.handled) {
+        res.writeHead(fault.status ?? 500, {
+          "Content-Type": "application/json",
+        });
+        res.end(fault.rawBody ?? "");
+        return;
+      }
+      if (
+        req.headers["merchantid"] !== merchantId ||
+        req.headers["authorization"] !==
+          "Bearer synthetic-oauth-bearer-token-123456"
+      ) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ Message: "Unauthorized" }));
+        return;
+      }
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          MerchantId: merchantId,
+          AccessToken: "synthetic-sop-access-token-123456",
+          ExpiresIn: "00:20:00",
+          Issued: "2026-12-08T12:00:00Z",
+        }),
+      );
+      return;
+    }
+
+    // POST /post/api/public/v1/card (browser-side SOP tokenization)
+    if (method === "POST" && pathname === "/post/api/public/v1/card") {
+      const fault = await applyFault("sopTokenize");
+      if (fault.handled) {
+        res.writeHead(fault.status ?? 500, {
+          "Content-Type": "application/json",
+        });
+        res.end(fault.rawBody ?? "");
+        return;
+      }
+      let body: {
+        AccessToken?: string;
+        RawNumber?: string;
+        HolderName?: string;
+        Expiration?: string;
+        SecurityCode?: string;
+      };
+      try {
+        body = JSON.parse(rawBody) as typeof body;
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ Message: "Invalid JSON" }));
+        return;
+      }
+      if (
+        body.AccessToken !== "synthetic-sop-access-token-123456" ||
+        !body.RawNumber ||
+        !body.SecurityCode
+      ) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ Message: "Invalid card tokenization request" }));
+        return;
+      }
+
+      const digits = body.RawNumber.replace(/\D/g, "");
+      const outcome: "approve" | "decline" | "review" | "3ds" =
+        digits.endsWith("0002")
+          ? "decline"
+          : digits.endsWith("0003")
+            ? "review"
+            : digits.endsWith("0004")
+              ? "3ds"
+              : "approve";
+      const paymentToken = randomUUID();
+      sopTokenOutcomes.set(paymentToken, outcome);
+
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          PaymentToken: paymentToken,
+          Brand: "Visa",
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify([{ Code: 404, Message: "Not found" }]));
+  });
+
+  const [apiPort, queryPort, sopPort] = await Promise.all([
     listenServer(apiServer),
     listenServer(queryServer),
+    listenServer(sopServer),
   ]);
 
   return {
     apiUrl: `http://127.0.0.1:${apiPort}`,
     queryUrl: `http://127.0.0.1:${queryPort}`,
+    sopUrl: `http://127.0.0.1:${sopPort}`,
     merchantId,
     merchantKey,
+    sopClientId,
+    sopClientSecret,
     requests,
     setFault(target, fault) {
       faults[target] = { ...fault };
+    },
+    setVoidSettlementMode(mode) {
+      voidSettlementMode = mode;
     },
     markSalePaid(paymentId, opts) {
       const sale = salesByPaymentId.get(paymentId);
@@ -463,11 +789,16 @@ export async function startMockCieloServer(options?: {
         throw new Error(`Mock Cielo sale not found: ${paymentId}`);
       }
       sale.Payment.Status = 2; // PaymentConfirmed
+      if (sale.Payment.FraudAnalysis) {
+        sale.Payment.FraudAnalysis.Status = 1; // Accept
+        sale.Payment.FraudAnalysis.StatusDescription = "Accept";
+      }
       if (opts?.amountCents !== undefined) {
         sale.Payment.Amount = opts.amountCents;
       }
       if (opts?.receivedDate) {
         sale.Payment.ReceivedDate = opts.receivedDate;
+        sale.Payment.CapturedDate = opts.receivedDate;
       }
       sale.Payment.AcquirerOrderId = sale.Payment.SentOrderId;
       sale.Payment.EndToEndId = `E0000000020261205PAID${paymentId.slice(0, 8)}`;
@@ -506,16 +837,25 @@ export async function startMockCieloServer(options?: {
     reset() {
       salesByPaymentId.clear();
       paymentIdsByMerchantOrderId.clear();
+      usedPaymentTokens.clear();
+      sopTokenOutcomes.clear();
       voidByRequestId.clear();
+      voidSettlementMode = "settled";
       requests.length = 0;
       faults.createSale = { type: "none" };
       faults.getSale = { type: "none" };
       faults.queryByMerchantOrderId = { type: "none" };
       faults.voidSale = { type: "none" };
+      faults.sopAccessToken = { type: "none" };
+      faults.sopTokenize = { type: "none" };
       seq = 0;
     },
     async close() {
-      await Promise.all([closeServer(apiServer), closeServer(queryServer)]);
+      await Promise.all([
+        closeServer(apiServer),
+        closeServer(queryServer),
+        closeServer(sopServer),
+      ]);
     },
   };
 }

@@ -6,6 +6,7 @@ import { EMPTY_CSP_ORIGINS, type CspExtraOrigins } from "@/lib/security-headers"
 import { systemClock, type Clock } from "@/lib/time";
 import { getSetting } from "@/modules/settings/queries";
 import type {
+  CieloSopClientConfig,
   PaymentError,
   PaymentMethod,
   PaymentProviderName,
@@ -15,9 +16,10 @@ import {
   parseCieloEnv,
   parseFakePaymentEnv,
   parsePagBankEnv,
+  resolveCieloSopRuntimeConfig,
 } from "../env";
 import type { PaymentProvider } from "../provider";
-import { CieloPaymentProvider } from "./cielo";
+import { CieloPaymentProvider, issueCieloSopAccessToken } from "./cielo";
 import { CIELO_PROVIDER_CSP_ORIGINS } from "./cielo/csp";
 import { FAKE_PROVIDER_CSP_ORIGINS } from "./fake/csp";
 import { FakePaymentProvider } from "./fake/fake-provider";
@@ -195,4 +197,43 @@ export function getProviderCspOrigins(
   overrides?: Partial<Record<PaymentProviderName, CspExtraOrigins>>,
 ): CspExtraOrigins {
   return overrides?.[providerName] ?? PROVIDER_CSP_MAP[providerName] ?? EMPTY_CSP_ORIGINS;
+}
+
+/**
+ * Resolves the non-secret client configuration for Cielo Silent Order Post (F3c-03).
+ * Keeps Cielo SOP HTTP calls encapsulated inside `modules/payments/providers/**`.
+ */
+export async function resolveCieloSopClientConfig(
+  source?: Record<string, string | undefined>,
+): Promise<CieloSopClientConfig | undefined> {
+  const sopCfg = resolveCieloSopRuntimeConfig(source);
+  if (!sopCfg) {
+    return undefined;
+  }
+
+  const tokenizeBase =
+    sopCfg.environment === "production"
+      ? "https://transaction.pagador.com.br"
+      : "https://transactionsandbox.pagador.com.br";
+
+  let accessToken: string | null = null;
+  if (sopCfg.clientId && sopCfg.clientSecret) {
+    try {
+      accessToken = await issueCieloSopAccessToken({
+        authUrl: sopCfg.authUrl,
+        sopUrl: sopCfg.sopUrl,
+        merchantId: sopCfg.merchantId,
+        clientId: sopCfg.clientId,
+        clientSecret: sopCfg.clientSecret,
+      });
+    } catch {
+      accessToken = null;
+    }
+  }
+
+  return {
+    environment: sopCfg.environment,
+    tokenizeUrl: `${tokenizeBase}/post/api/public/v1/card`,
+    accessToken,
+  };
 }

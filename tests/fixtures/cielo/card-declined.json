@@ -1,0 +1,22 @@
+{
+  "MerchantOrderId": "SL00000000000000000000002",
+  "Customer": {
+    "Name": "Pedido SL-000102"
+  },
+  "Payment": {
+    "PaymentId": "a1111111-2222-4333-8444-555555555502",
+    "Type": "CreditCard",
+    "Amount": 5000,
+    "Installments": 1,
+    "Capture": true,
+    "Currency": "BRL",
+    "Country": "BRA",
+    "ReceivedDate": "2026-12-08 09:01:00",
+    "Status": 3,
+    "ReturnCode": "05",
+    "ReturnMessage": "Not Authorized",
+    "ProviderReturnCode": "05",
+    "Tid": "00000000000000000002",
+    "ProofOfSale": "00000102"
+  }
+}

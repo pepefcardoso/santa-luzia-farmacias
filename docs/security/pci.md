@@ -34,10 +34,12 @@ A página `/pagar/[publicId]` delega a captura dos dados ao componente `CardCapt
 
 O questionário de autoavaliação (SAQ) depende do método de captura adotado na homologação do provedor (F3c-02 PagBank / F3c-03 Cielo):
 
-1. **SAQ A (Recomendado — menor escopo):** aplicável **somente** se todos os campos de cartão forem renderizados dentro de **iframes / campos hospedados** do provedor, sem que o JavaScript da nossa página tenha acesso ao DOM dos dados do cartão.
-2. **SAQ A-EP:** aplicável se a nossa página renderizar os `<input>` de cartão e utilizar o SDK JavaScript do provedor (ex.: `PagSeguro.encryptCard` no PagBank ou Silent Order Post na Cielo) para tokenizar diretamente do navegador ao provedor. Exige controles adicionais de integridade de script (CSP estrita, monitoramento de alterações na página de pagamento — requisitos PCI-DSS v4.0 6.4.3 e 11.6.1).
+1. **SAQ A (Menor escopo):** aplicável **somente** se todos os campos de cartão forem renderizados dentro de **iframes / campos hospedados** do provedor, sem que o JavaScript da nossa página tenha acesso ao DOM dos dados do cartão.
+2. **SAQ A-EP (Adotado para Cielo — F3c-03):** aplicável porque o **Silent Order Post (SOP)** da Cielo não oferece campos hospedados em iframe — nossa página `/pagar/[publicId]` renderiza os `<input>` de cartão (sem atributo `name` e fora de `<form action>`) e o componente `CieloCardCapture` envia os dados diretamente do navegador para a Cielo (`https://transaction.pagador.com.br` / `https://transactionsandbox.pagador.com.br`), devolvendo apenas o `PaymentToken` opaco (GUID, uso único, validade 20 min) ao nosso servidor.
+   - **Origens CSP liberadas exclusivamente em `/pagar/*` quando `payments.card.provider = cielo`:** `connect-src 'self' https://transaction.pagador.com.br https://transactionsandbox.pagador.com.br` (sem curingas; `frame-src 'none'`; `script-src` com nonce e `'strict-dynamic'`, sem origens externas).
+   - **Requisitos PCI-DSS v4.0 aplicáveis ao SAQ A-EP:** manter CSP estrita com nonce (6.4.3), monitoramento de integridade da página de pagamento (11.6.1), nenhum dado de cartão transitando ou persistido no servidor, e preenchimento formal do SAQ A-EP junto à Cielo antes do piloto.
 
-**Ação pendente antes do piloto com cartão:** confirmar junto ao provedor escolhido (PagBank ou Cielo) se há suporte a campos hospedados/iframe (SAQ A) ou se será utilizada tokenização via SDK cliente (SAQ A-EP), e preencher o SAQ correspondente.
+**Ação pendente antes do piloto com cartão:** confirmar formalmente o SAQ A-EP junto à Cielo (ou avaliar SAQ A caso o provedor escolhido no piloto ofereça campos hospedados em iframe) e preencher a assinatura abaixo.
 
 ## Controles técnicos implementados
 

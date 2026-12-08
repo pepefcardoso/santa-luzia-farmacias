@@ -1,0 +1,25 @@
+{
+  "MerchantOrderId": "SL00000000000000000000001",
+  "Customer": {
+    "Name": "Pedido SL-000101"
+  },
+  "Payment": {
+    "PaymentId": "a1111111-2222-4333-8444-555555555501",
+    "Type": "CreditCard",
+    "Amount": 10000,
+    "Installments": 3,
+    "Capture": true,
+    "SoftDescriptor": "SANTA LUZIA",
+    "Currency": "BRL",
+    "Country": "BRA",
+    "ReceivedDate": "2026-12-08 09:00:00",
+    "CapturedDate": "2026-12-08 09:00:01",
+    "Status": 2,
+    "ReturnCode": "6",
+    "ReturnMessage": "Operation Successful",
+    "ProviderReturnCode": "00",
+    "AuthorizationCode": "123456",
+    "Tid": "00000000000000000001",
+    "ProofOfSale": "00000101"
+  }
+}

@@ -60,11 +60,18 @@ export const pagbankEnvSchema = z
 
 export type PagBankEnv = z.infer<typeof pagbankEnvSchema>;
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "127.0.0.1" || host === "localhost";
+}
+
 function isCieloSandboxHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return (
     host === "apisandbox.cieloecommerce.cielo.com.br" ||
     host === "apiquerysandbox.cieloecommerce.cielo.com.br" ||
+    host === "transactionsandbox.pagador.com.br" ||
+    host === "authsandbox.braspag.com.br" ||
     host.includes("sandbox")
   );
 }
@@ -72,8 +79,13 @@ function isCieloSandboxHost(hostname: string): boolean {
 function validateCieloUrl(
   urlStr: string,
   env: "sandbox" | "production",
-  field: "CIELO_API_URL" | "CIELO_QUERY_URL",
+  field:
+    | "CIELO_API_URL"
+    | "CIELO_QUERY_URL"
+    | "CIELO_SOP_URL"
+    | "CIELO_SOP_AUTH_URL",
   ctx: z.RefinementCtx,
+  allowLoopback = false,
 ): void {
   let parsed: URL;
   try {
@@ -84,6 +96,16 @@ function validateCieloUrl(
       path: [field],
       message: `${field} must be a valid URL.`,
     });
+    return;
+  }
+
+  // Narrow loopback-only escape hatch for local Playwright E2E against MockCieloServer
+  if (
+    allowLoopback &&
+    env === "sandbox" &&
+    parsed.protocol === "http:" &&
+    isLoopbackHost(parsed.hostname)
+  ) {
     return;
   }
 
@@ -113,23 +135,56 @@ function validateCieloUrl(
   }
 }
 
-export const cieloEnvSchema = z
-  .object({
-    CIELO_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
-    CIELO_MERCHANT_ID: z.string().trim().min(8),
-    CIELO_MERCHANT_KEY: z.string().trim().min(16),
-    CIELO_API_URL: z.url(),
-    CIELO_QUERY_URL: z.url(),
-  })
-  .superRefine((val, ctx) => {
-    validateCieloUrl(val.CIELO_API_URL, val.CIELO_ENV, "CIELO_API_URL", ctx);
-    validateCieloUrl(
-      val.CIELO_QUERY_URL,
-      val.CIELO_ENV,
-      "CIELO_QUERY_URL",
-      ctx,
-    );
-  });
+export function buildCieloEnvSchema(allowLoopback = false) {
+  return z
+    .object({
+      CIELO_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
+      CIELO_MERCHANT_ID: z.string().trim().min(8),
+      CIELO_MERCHANT_KEY: z.string().trim().min(16),
+      CIELO_API_URL: z.url(),
+      CIELO_QUERY_URL: z.url(),
+      CIELO_SOP_CLIENT_ID: z.string().trim().min(4).optional(),
+      CIELO_SOP_CLIENT_SECRET: z.string().trim().min(8).optional(),
+      CIELO_SOP_AUTH_URL: z.url().optional(),
+      CIELO_SOP_URL: z.url().optional(),
+    })
+    .superRefine((val, ctx) => {
+      validateCieloUrl(
+        val.CIELO_API_URL,
+        val.CIELO_ENV,
+        "CIELO_API_URL",
+        ctx,
+        allowLoopback,
+      );
+      validateCieloUrl(
+        val.CIELO_QUERY_URL,
+        val.CIELO_ENV,
+        "CIELO_QUERY_URL",
+        ctx,
+        allowLoopback,
+      );
+      if (val.CIELO_SOP_URL) {
+        validateCieloUrl(
+          val.CIELO_SOP_URL,
+          val.CIELO_ENV,
+          "CIELO_SOP_URL",
+          ctx,
+          allowLoopback,
+        );
+      }
+      if (val.CIELO_SOP_AUTH_URL) {
+        validateCieloUrl(
+          val.CIELO_SOP_AUTH_URL,
+          val.CIELO_ENV,
+          "CIELO_SOP_AUTH_URL",
+          ctx,
+          allowLoopback,
+        );
+      }
+    });
+}
+
+export const cieloEnvSchema = buildCieloEnvSchema(false);
 
 export type CieloEnv = z.infer<typeof cieloEnvSchema>;
 
@@ -194,7 +249,58 @@ export function parsePagBankEnv(
 export function parseCieloEnv(
   source?: Record<string, string | undefined>,
 ): CieloEnv {
-  return parseRequiredEnv(cieloEnvSchema, source);
+  const allowLoopback = isFakeProviderAllowed(source);
+  return parseRequiredEnv(buildCieloEnvSchema(allowLoopback), source);
+}
+
+export interface CieloSopRuntimeConfig {
+  readonly environment: "sandbox" | "production";
+  readonly merchantId: string;
+  readonly authUrl: string;
+  readonly sopUrl: string;
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+}
+
+export const CIELO_SOP_DEFAULT_PRODUCTION_AUTH_URL =
+  "https://auth.braspag.com.br/oauth2/token";
+export const CIELO_SOP_DEFAULT_SANDBOX_AUTH_URL =
+  "https://authsandbox.braspag.com.br/oauth2/token";
+export const CIELO_SOP_DEFAULT_PRODUCTION_URL =
+  "https://transaction.pagador.com.br";
+export const CIELO_SOP_DEFAULT_SANDBOX_URL =
+  "https://transactionsandbox.pagador.com.br";
+
+/**
+ * Resolves Cielo Silent Order Post (SOP) endpoints & optional OAuth2 credentials
+ * from `CIELO_*` env vars (never exposing `MerchantKey` or `ClientSecret` to clients).
+ */
+export function resolveCieloSopRuntimeConfig(
+  source?: Record<string, string | undefined>,
+): CieloSopRuntimeConfig | null {
+  try {
+    const env = parseCieloEnv(source);
+    const isSandbox = env.CIELO_ENV === "sandbox";
+    return {
+      environment: env.CIELO_ENV,
+      merchantId: env.CIELO_MERCHANT_ID,
+      authUrl:
+        env.CIELO_SOP_AUTH_URL ??
+        (isSandbox
+          ? CIELO_SOP_DEFAULT_SANDBOX_AUTH_URL
+          : CIELO_SOP_DEFAULT_PRODUCTION_AUTH_URL),
+      sopUrl: (
+        env.CIELO_SOP_URL ??
+        (isSandbox
+          ? CIELO_SOP_DEFAULT_SANDBOX_URL
+          : CIELO_SOP_DEFAULT_PRODUCTION_URL)
+      ).replace(/\/+$/, ""),
+      clientId: env.CIELO_SOP_CLIENT_ID,
+      clientSecret: env.CIELO_SOP_CLIENT_SECRET,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function parseFakePaymentEnv(

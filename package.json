@@ -17,6 +17,7 @@
     "test:e2e": "playwright test",
     "test:sandbox:pagbank": "tsx --conditions=react-server scripts/pagbank-sandbox.ts",
     "test:sandbox:cielo": "tsx --conditions=react-server scripts/cielo-sandbox.ts",
+    "test:sandbox:cielo:card": "tsx --conditions=react-server scripts/cielo-card-sandbox.ts",
     "db:bootstrap": "tsx scripts/db-bootstrap.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",

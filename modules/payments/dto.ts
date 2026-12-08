@@ -94,9 +94,16 @@ export interface CardCaptureTokenResult {
   readonly last4?: string;
 }
 
+export interface CieloSopClientConfig {
+  readonly environment: "sandbox" | "production";
+  readonly tokenizeUrl: string;
+  readonly accessToken: string | null;
+}
+
 export interface CardCaptureProps {
   readonly disabled?: boolean;
   readonly submitting?: boolean;
+  readonly cieloSop?: CieloSopClientConfig;
   readonly onTokenReady: (result: CardCaptureTokenResult) => void;
   readonly onError?: (message: string) => void;
 }
@@ -116,6 +123,7 @@ export interface CardPaymentConfigDto {
   minInstallmentCents: number;
   installments: import("./installments").InstallmentOption[];
   lockedUntilIso: string | null;
+  cieloSop?: CieloSopClientConfig;
 }
 
 export const paymentEventMinimalPayloadSchema = z
@@ -413,6 +421,12 @@ const FORBIDDEN_PAYMENT_SECRET_KEY_TOKENS = new Set([
   "card_number",
   "cardtoken",
   "card_token",
+  "paymenttoken",
+  "payment_token",
+  "accesstoken",
+  "access_token",
+  "clientsecret",
+  "client_secret",
   "securitycode",
   "security_code",
   "expiry",

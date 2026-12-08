@@ -14,14 +14,20 @@ import {
   CieloClient,
   CieloHttpError,
   CieloInvalidResponseError,
+  CieloInvalidSoftDescriptorError,
   CieloPaymentProvider,
   CieloTimeoutError,
+  CieloTokenReusedError,
   CieloUnknownStatusError,
   computeCieloQrCodeExpirationSeconds,
   deriveCieloMerchantOrderId,
+  issueCieloSopAccessToken,
+  mapCieloCardSaleToOutcome,
   mapCieloSaleToSnapshot,
   mapCieloStatus,
+  mapCieloVoidStatusToRefundStatus,
   parseCieloDateOrNull,
+  sanitizeCieloSoftDescriptor,
 } from "./index";
 
 const FIXTURES_DIR = resolve(
@@ -63,6 +69,12 @@ paymentProviderContract("cielo", () => {
       return mockServer.buildNotification(providerRef, 1);
     },
     buildInvalidWebhook: () => mockServer.buildInvalidNotification(),
+    cardTokens: {
+      approve: "tok_cielo_approve_contract_0001",
+      decline: "tok_cielo_decline_contract_0002",
+      inReview: "tok_cielo_review_contract_0003",
+      requires3ds: "tok_cielo_3ds_contract_0004",
+    },
   };
 });
 
@@ -343,5 +355,379 @@ describe("F3b-04 Cielo Pix provider (unit & local HTTP server)", () => {
     expect(provider.verifyWebhook(validNotif, {})).toBe(true);
     expect(provider.verifyWebhook(invalidNotif, {})).toBe(false);
     expect(provider.verifyWebhook("not-json", {})).toBe(false);
+  });
+});
+
+describe("F3c-03 Cielo credit card adapter (AC-2, AC-4, unit)", () => {
+  it("AC-2: maps credit card statuses & return codes (approved, denied, in_review, 3DS, fraud_rejected, aborted, unknown)", () => {
+    const baseSale = (
+      paymentOverrides: Record<string, unknown>,
+    ): Parameters<typeof mapCieloCardSaleToOutcome>[0] => ({
+      MerchantOrderId: "SL00000000000000000000099",
+      Payment: {
+        PaymentId: "a1111111-2222-4333-8444-555555555599",
+        Type: "CreditCard",
+        Amount: 10_000,
+        Status: 2,
+        ...paymentOverrides,
+      },
+    });
+
+    // Approved / captured (Status 2)
+    expect(mapCieloCardSaleToOutcome(baseSale({ Status: 2, ReturnCode: "6" }))).toMatchObject({
+      status: "PAID",
+      failureCode: null,
+    });
+
+    // Denied (Status 3) with issuer/ABECS ReturnCodes
+    expect(
+      mapCieloCardSaleToOutcome(
+        baseSale({ Status: 3, ReturnCode: "05", ProviderReturnCode: "05" }),
+      ),
+    ).toMatchObject({ status: "FAILED", failureCode: "cielo_05" });
+    expect(
+      mapCieloCardSaleToOutcome(
+        baseSale({ Status: 3, ReturnCode: "57", ProviderReturnCode: "57" }),
+      ),
+    ).toMatchObject({ status: "FAILED", failureCode: "cielo_57" });
+    expect(
+      mapCieloCardSaleToOutcome(
+        baseSale({ Status: 3, ReturnCode: "78", ProviderReturnCode: "78" }),
+      ),
+    ).toMatchObject({ status: "FAILED", failureCode: "cielo_78" });
+
+    // Aborted (Status 13)
+    expect(mapCieloCardSaleToOutcome(baseSale({ Status: 13 }))).toMatchObject({
+      status: "FAILED",
+      failureCode: "cielo_aborted",
+    });
+
+    // In Review (antifraud Status 4 Review, or Status 1 Authorized without capture, or Status 12 Pending)
+    expect(
+      mapCieloCardSaleToOutcome(
+        baseSale({ Status: 1, FraudAnalysis: { Status: 4 } }),
+      ),
+    ).toMatchObject({ status: "IN_REVIEW", failureCode: null });
+    expect(
+      mapCieloCardSaleToOutcome(baseSale({ Status: 1, ReturnCode: "4" })),
+    ).toMatchObject({ status: "IN_REVIEW", failureCode: null });
+    expect(mapCieloCardSaleToOutcome(baseSale({ Status: 12 }))).toMatchObject({
+      status: "IN_REVIEW",
+      failureCode: null,
+    });
+
+    // Antifraud high risk reject
+    expect(
+      mapCieloCardSaleToOutcome(
+        baseSale({ Status: 1, FraudAnalysis: { Status: 2 } }),
+      ),
+    ).toMatchObject({ status: "FAILED", failureCode: "fraud_rejected" });
+
+    // 3DS / authentication required (via AuthenticationUrl or ReturnCode 475 / MPI900)
+    expect(
+      mapCieloCardSaleToOutcome(
+        baseSale({
+          Status: 0,
+          AuthenticationUrl: "https://3ds.example.test/auth",
+        }),
+      ),
+    ).toMatchObject({ status: "FAILED", failureCode: "authentication_required" });
+    expect(
+      mapCieloCardSaleToOutcome(baseSale({ Status: 3, ReturnCode: "475" })),
+    ).toMatchObject({ status: "FAILED", failureCode: "authentication_required" });
+    expect(
+      mapCieloCardSaleToOutcome(baseSale({ Status: 3, ReturnCode: "MPI900" })),
+    ).toMatchObject({ status: "FAILED", failureCode: "authentication_required" });
+
+    // Unknown status -> controlled error, NEVER PAID
+    expect(() =>
+      mapCieloCardSaleToOutcome(baseSale({ Status: 99 })),
+    ).toThrow(CieloUnknownStatusError);
+    expect(() =>
+      mapCieloCardSaleToOutcome(baseSale({ Status: -1 })),
+    ).toThrow(CieloUnknownStatusError);
+
+    // Void status mapping (same-day 10, next-day 11, partial 2+ReturnCode 0/9, failed)
+    expect(mapCieloVoidStatusToRefundStatus({ Status: 10, ReturnCode: "9" })).toBe("done");
+    expect(mapCieloVoidStatusToRefundStatus({ Status: 11, ReturnCode: "0" })).toBe("done");
+    expect(mapCieloVoidStatusToRefundStatus({ Status: 2, ReturnCode: "0" })).toBe("done");
+    expect(mapCieloVoidStatusToRefundStatus({ Status: 2, ReturnCode: "51" })).toBe("failed");
+    expect(mapCieloVoidStatusToRefundStatus({ Status: 3, ReturnCode: "51" })).toBe("failed");
+    expect(() => mapCieloVoidStatusToRefundStatus({ Status: 77 })).toThrow(
+      CieloUnknownStatusError,
+    );
+  });
+
+  it("Unit: validates, sanitizes, truncates, and rejects invalid SoftDescriptor (<= 13 chars)", () => {
+    expect(sanitizeCieloSoftDescriptor("SANTA LUZIA")).toBe("SANTA LUZIA");
+    expect(sanitizeCieloSoftDescriptor("Farmácia Santa Luzia")).toBe(
+      "Farmacia Sant",
+    );
+    expect(sanitizeCieloSoftDescriptor("Farmácia Santa Luzia")?.length).toBeLessThanOrEqual(
+      13,
+    );
+    expect(sanitizeCieloSoftDescriptor("  ")).toBeUndefined();
+    expect(sanitizeCieloSoftDescriptor(undefined)).toBeUndefined();
+    expect(() => sanitizeCieloSoftDescriptor("!!!@@@###")).toThrow(
+      CieloInvalidSoftDescriptorError,
+    );
+  });
+
+  it("Unit: createCardCharge sends zero PII, Capture=true, ByMerchant, SoftDescriptor, and is idempotent by MerchantOrderId", async () => {
+    const provider = new CieloPaymentProvider({
+      apiUrl: mockServer.apiUrl,
+      queryUrl: mockServer.queryUrl,
+      merchantId: mockServer.merchantId,
+      merchantKey: mockServer.merchantKey,
+      clock: createFixedClock("2026-12-08T12:00:00.000Z"),
+    });
+
+    const charge1 = await provider.createCardCharge({
+      orderId: "00000000-0000-4000-8000-000000000101",
+      orderNumber: "SL-000101",
+      amountCents: 12_000,
+      installments: 3,
+      cardToken: "tok_cielo_approve_idem_0001",
+      idempotencyKey: "order:00000000-0000-4000-8000-000000000101:card:1",
+      statementDescriptor: "Farmácia Santa Luzia",
+    });
+
+    expect(charge1.status).toBe("PAID");
+    expect(charge1.amountCents).toBe(12_000);
+
+    const postSale = mockServer.requests.find(
+      (r) => r.server === "api" && r.method === "POST" && r.url === "/1/sales",
+    );
+    expect(postSale).toBeDefined();
+    const sent = JSON.parse(postSale!.body) as {
+      Customer: Record<string, unknown>;
+      Payment: Record<string, unknown>;
+    };
+    expect(sent.Customer).toEqual({ Name: "Pedido SL-000101" });
+    expect("Identity" in sent.Customer).toBe(false);
+    expect("Email" in sent.Customer).toBe(false);
+    expect("Address" in sent.Customer).toBe(false);
+    expect(sent.Payment.Type).toBe("CreditCard");
+    expect(sent.Payment.Capture).toBe(true);
+    expect(sent.Payment.Interest).toBe("ByMerchant");
+    expect(sent.Payment.Installments).toBe(3);
+    expect(sent.Payment.SoftDescriptor).toBe("Farmacia Sant");
+    expect("FraudAnalysis" in sent.Payment).toBe(false);
+
+    // Retry with same idempotencyKey reuses existing sale via Query API without calling POST /1/sales again
+    const postCountBefore = mockServer.requests.filter(
+      (r) => r.server === "api" && r.method === "POST",
+    ).length;
+    const charge2 = await provider.createCardCharge({
+      orderId: "00000000-0000-4000-8000-000000000101",
+      orderNumber: "SL-000101",
+      amountCents: 12_000,
+      installments: 3,
+      cardToken: "tok_cielo_approve_idem_0001",
+      idempotencyKey: "order:00000000-0000-4000-8000-000000000101:card:1",
+    });
+    const postCountAfter = mockServer.requests.filter(
+      (r) => r.server === "api" && r.method === "POST",
+    ).length;
+    expect(charge2.providerRef).toBe(charge1.providerRef);
+    expect(postCountAfter).toBe(postCountBefore);
+
+    // Partial refund + remaining refund = full refund (same-day Voided + idempotent retry)
+    mockServer.setVoidSettlementMode("same_day");
+    const rPartial = await provider.refund({
+      providerRef: charge1.providerRef,
+      amountCents: 4_000,
+      idempotencyKey: "refund:101:part1",
+      reason: "partial_return",
+    });
+    expect(rPartial.status).toBe("done");
+    expect(rPartial.amountCents).toBe(4_000);
+    const snapPartial = await provider.getPayment(charge1.providerRef);
+    expect(snapPartial.status).toBe("PARTIALLY_REFUNDED");
+
+    const rRest1 = await provider.refund({
+      providerRef: charge1.providerRef,
+      amountCents: 8_000,
+      idempotencyKey: "refund:101:part2",
+      reason: "remaining_return",
+    });
+    const rRest2 = await provider.refund({
+      providerRef: charge1.providerRef,
+      amountCents: 8_000,
+      idempotencyKey: "refund:101:part2",
+      reason: "remaining_return",
+    });
+    expect(rRest1.status).toBe("done");
+    expect(rRest2.providerRefundRef).toBe(rRest1.providerRefundRef);
+    const snapFull = await provider.getPayment(charge1.providerRef);
+    expect(snapFull.status).toBe("CANCELLED");
+  });
+
+  it("AC-2 & AC-4: card timeout/5xx/invalid Zod/token reused errors are controlled and NEVER leak PaymentToken or MerchantKey", async () => {
+    const logLines: string[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, cb) {
+        logLines.push(chunk.toString("utf8"));
+        cb();
+      },
+    });
+    const capturedLogger = createLogger({ level: "debug", destination });
+
+    const provider = new CieloPaymentProvider({
+      apiUrl: mockServer.apiUrl,
+      queryUrl: mockServer.queryUrl,
+      merchantId: mockServer.merchantId,
+      merchantKey: mockServer.merchantKey,
+      timeoutMs: 80,
+      logger: capturedLogger,
+    });
+
+    const secretCardToken = "tok_cielo_approve_super_secret_token_987654";
+    const thrownMessages: string[] = [];
+
+    // Timeout -> retriable
+    mockServer.setFault("createSale", { type: "delay", delayMs: 250, remaining: 1 });
+    await expect(
+      provider.createCardCharge({
+        orderId: "00000000-0000-4000-8000-000000000201",
+        orderNumber: "SL-000201",
+        amountCents: 5_000,
+        installments: 1,
+        cardToken: secretCardToken,
+        idempotencyKey: "order:00000000-0000-4000-8000-000000000201:card:1",
+      }),
+    ).rejects.toSatisfy((e: unknown) => {
+      thrownMessages.push(e instanceof Error ? e.message : String(e));
+      return e instanceof CieloTimeoutError && e.retriable === true;
+    });
+
+    // 500 -> retriable
+    mockServer.setFault("createSale", { type: "http", status: 500, remaining: 1 });
+    await expect(
+      provider.createCardCharge({
+        orderId: "00000000-0000-4000-8000-000000000202",
+        orderNumber: "SL-000202",
+        amountCents: 5_000,
+        installments: 1,
+        cardToken: secretCardToken,
+        idempotencyKey: "order:00000000-0000-4000-8000-000000000202:card:1",
+      }),
+    ).rejects.toSatisfy((e: unknown) => {
+      thrownMessages.push(e instanceof Error ? e.message : String(e));
+      return e instanceof CieloHttpError && e.retriable === true;
+    });
+
+    // Invalid Zod payload -> non-retriable
+    mockServer.setFault("createSale", {
+      type: "http",
+      status: 201,
+      body: { broken: true },
+      remaining: 1,
+    });
+    await expect(
+      provider.createCardCharge({
+        orderId: "00000000-0000-4000-8000-000000000203",
+        orderNumber: "SL-000203",
+        amountCents: 5_000,
+        installments: 1,
+        cardToken: secretCardToken,
+        idempotencyKey: "order:00000000-0000-4000-8000-000000000203:card:1",
+      }),
+    ).rejects.toSatisfy((e: unknown) => {
+      thrownMessages.push(e instanceof Error ? e.message : String(e));
+      return e instanceof CieloInvalidResponseError && e.retriable === false;
+    });
+
+    // Consume token once, then reuse with different idempotencyKey -> CieloTokenReusedError
+    await provider.createCardCharge({
+      orderId: "00000000-0000-4000-8000-000000000204",
+      orderNumber: "SL-000204",
+      amountCents: 5_000,
+      installments: 1,
+      cardToken: secretCardToken,
+      idempotencyKey: "order:00000000-0000-4000-8000-000000000204:card:1",
+    });
+    await expect(
+      provider.createCardCharge({
+        orderId: "00000000-0000-4000-8000-000000000205",
+        orderNumber: "SL-000205",
+        amountCents: 5_000,
+        installments: 1,
+        cardToken: secretCardToken,
+        idempotencyKey: "order:00000000-0000-4000-8000-000000000205:card:1",
+      }),
+    ).rejects.toSatisfy((e: unknown) => {
+      thrownMessages.push(e instanceof Error ? e.message : String(e));
+      return e instanceof CieloTokenReusedError && e.code === "TokenReused";
+    });
+
+    // Also test SOP access token issuance and logger redaction of Cielo card fields
+    const sopAccessToken = await issueCieloSopAccessToken({
+      authUrl: `${mockServer.sopUrl}/oauth2/token`,
+      sopUrl: mockServer.sopUrl,
+      merchantId: mockServer.merchantId,
+      clientId: mockServer.sopClientId,
+      clientSecret: mockServer.sopClientSecret,
+      logger: capturedLogger,
+    });
+    expect(sopAccessToken).toBe("synthetic-sop-access-token-123456");
+
+    capturedLogger.info(
+      {
+        PaymentToken: secretCardToken,
+        AccessToken: sopAccessToken,
+        ClientSecret: mockServer.sopClientSecret,
+        MerchantKey: mockServer.merchantKey,
+      },
+      "Synthetic Cielo card redaction check",
+    );
+
+    const allOutput = [...logLines, ...thrownMessages].join("\n");
+    expect(allOutput).not.toContain(secretCardToken);
+    expect(allOutput).not.toContain(sopAccessToken);
+    expect(allOutput).not.toContain(mockServer.sopClientSecret);
+    expect(allOutput).not.toContain(mockServer.merchantKey);
+    expect(allOutput).not.toContain(mockServer.merchantId);
+  });
+
+  it("Unit: parses synthetic Cielo credit card JSON fixtures cleanly", () => {
+    const now = new Date("2026-12-08T12:00:00.000Z");
+    const approved = JSON.parse(
+      readFileSync(resolve(FIXTURES_DIR, "card-approved.json"), "utf8"),
+    );
+    const declined = JSON.parse(
+      readFileSync(resolve(FIXTURES_DIR, "card-declined.json"), "utf8"),
+    );
+    const inReview = JSON.parse(
+      readFileSync(resolve(FIXTURES_DIR, "card-in-review.json"), "utf8"),
+    );
+    const req3ds = JSON.parse(
+      readFileSync(resolve(FIXTURES_DIR, "card-3ds-required.json"), "utf8"),
+    );
+    const voidPartial = JSON.parse(
+      readFileSync(resolve(FIXTURES_DIR, "card-void-partial.json"), "utf8"),
+    );
+    const voidFull = JSON.parse(
+      readFileSync(resolve(FIXTURES_DIR, "card-void-full.json"), "utf8"),
+    );
+
+    expect(mapCieloSaleToSnapshot(approved, now)).toMatchObject({
+      status: "PAID",
+      amountCents: 10_000,
+    });
+    expect(mapCieloSaleToSnapshot(declined, now)).toMatchObject({
+      status: "FAILED",
+      failureCode: "cielo_05",
+    });
+    expect(mapCieloSaleToSnapshot(inReview, now)).toMatchObject({
+      status: "IN_REVIEW",
+      failureCode: null,
+    });
+    expect(mapCieloSaleToSnapshot(req3ds, now)).toMatchObject({
+      status: "FAILED",
+      failureCode: "authentication_required",
+    });
+    expect(mapCieloVoidStatusToRefundStatus(voidPartial)).toBe("done");
+    expect(mapCieloVoidStatusToRefundStatus(voidFull)).toBe("done");
   });
 });

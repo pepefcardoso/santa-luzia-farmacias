@@ -1,0 +1,10 @@
+{
+  "Status": 2,
+  "ReturnCode": "0",
+  "ReturnMessage": "Operation Successful",
+  "ReasonCode": 0,
+  "ReasonMessage": "Successful",
+  "AuthorizationCode": "VOIDPARTIAL0001",
+  "Tid": "00000000000000000001",
+  "ProofOfSale": "00000101"
+}

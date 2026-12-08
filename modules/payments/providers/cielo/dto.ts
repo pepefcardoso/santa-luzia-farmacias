@@ -32,15 +32,44 @@ export interface CieloCreatePixRequestDto {
   };
 }
 
+export interface CieloCreateCreditCardRequestDto {
+  readonly MerchantOrderId: string;
+  readonly Customer: {
+    readonly Name: string;
+  };
+  readonly Payment: {
+    readonly Type: "CreditCard";
+    readonly Amount: number;
+    readonly Installments: number;
+    readonly Interest: "ByMerchant";
+    readonly Capture: true;
+    readonly SoftDescriptor?: string;
+    readonly CreditCard: {
+      readonly PaymentToken: string;
+    };
+  };
+}
+
+export const cieloFraudAnalysisResponseSchema = z.object({
+  Id: z.string().optional(),
+  Status: z.number().int().optional(),
+  StatusDescription: z.string().optional(),
+  FraudAnalysisReasonCode: z.union([z.string(), z.number()]).optional(),
+});
+
 export const cieloSalePaymentSchema = z.object({
   PaymentId: z.uuid(),
   Type: z.string().min(1),
   Provider: z.string().optional(),
   Amount: z.number().int().nonnegative(),
+  Installments: z.number().int().positive().optional(),
+  Capture: z.boolean().optional(),
+  SoftDescriptor: z.string().optional(),
   Status: z.number().int(),
   Currency: z.string().min(3).max(8).optional(),
   Country: z.string().optional(),
   ReceivedDate: z.string().optional(),
+  CapturedDate: z.string().optional(),
   QrCodeString: z.string().optional(),
   QrCodeBase64Image: z.string().optional(),
   SentOrderId: z.string().optional(),
@@ -48,11 +77,14 @@ export const cieloSalePaymentSchema = z.object({
   EndToEndId: z.string().optional(),
   ProofOfSale: z.string().optional(),
   Tid: z.string().optional(),
+  AuthorizationCode: z.string().optional(),
+  AuthenticationUrl: z.string().optional(),
   ReturnCode: z.union([z.string(), z.number()]).optional(),
   ReturnMessage: z.string().optional(),
   ProviderReturnCode: z.union([z.string(), z.number()]).optional(),
   ProviderReturnMessage: z.string().optional(),
   VoidedAmount: z.number().int().nonnegative().optional(),
+  FraudAnalysis: cieloFraudAnalysisResponseSchema.optional(),
 });
 
 export type CieloSalePaymentDto = z.infer<typeof cieloSalePaymentSchema>;
@@ -115,3 +147,27 @@ export const cieloNotificationSchema = z.object({
 });
 
 export type CieloNotificationDto = z.infer<typeof cieloNotificationSchema>;
+
+/**
+ * Cielo/Braspag OAuth2 token response used to request a Silent Order Post AccessToken.
+ */
+export const cieloSopOAuthResponseSchema = z.object({
+  access_token: z.string().min(1),
+  expires_in: z.number().int().positive().optional(),
+});
+
+export type CieloSopOAuthResponseDto = z.infer<typeof cieloSopOAuthResponseSchema>;
+
+/**
+ * Cielo/Braspag Silent Order Post `POST /post/api/public/v2/accesstoken` response.
+ */
+export const cieloSopAccessTokenResponseSchema = z.object({
+  MerchantId: z.string().min(1).optional(),
+  AccessToken: z.string().min(1),
+  ExpiresIn: z.union([z.string(), z.number()]).optional(),
+  Issued: z.string().optional(),
+});
+
+export type CieloSopAccessTokenResponseDto = z.infer<
+  typeof cieloSopAccessTokenResponseSchema
+>;

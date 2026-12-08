@@ -3,7 +3,6 @@ import type { Logger } from "pino";
 import { systemClock, type Clock } from "@/lib/time";
 import type { PaymentEventMinimalPayload } from "../../dto";
 import {
-  ProviderMethodNotSupportedError,
   type CreateCardChargeInput,
   type CreateCardChargeResult,
   type CreatePixInput,
@@ -24,9 +23,11 @@ import { cieloNotificationSchema, type CieloPixProviderCode } from "./dto";
 import {
   computeCieloQrCodeExpirationSeconds,
   deriveCieloMerchantOrderId,
+  mapCieloCardSaleToOutcome,
   mapCieloNotificationToMinimalPayload,
   mapCieloSaleToSnapshot,
-  mapCieloStatus,
+  mapCieloVoidStatusToRefundStatus,
+  sanitizeCieloSoftDescriptor,
 } from "./mapper";
 
 export interface CieloPaymentProviderOptions {
@@ -61,8 +62,8 @@ export class CieloPaymentProvider implements PaymentProvider {
   readonly name = "cielo" as const;
   readonly capabilities: PaymentProviderCapabilities = Object.freeze({
     pix: true,
-    creditCard: false,
-    maxInstallments: 1,
+    creditCard: true,
+    maxInstallments: 12,
     supportsPartialRefund: true,
   });
 
@@ -153,11 +154,57 @@ export class CieloPaymentProvider implements PaymentProvider {
     };
   }
 
+  /**
+   * Creates a credit card charge with immediate capture (`Capture: true`) and merchant-borne
+   * interest-free installments (`Interest: "ByMerchant"`) using an opaque Silent Order Post
+   * `PaymentToken` (F3c-03, ADR-004).
+   *
+   * - Sends ZERO customer PII (`Customer.Name = "Pedido <orderNumber>"`; no CPF/email/address).
+   * - Idempotent by deterministic `MerchantOrderId` (pre-checks Query API before creating).
+   * - Validates and sanitizes `SoftDescriptor` (<= 13 alphanumeric chars per Cielo docs).
+   */
   async createCardCharge(
-    _input: CreateCardChargeInput,
+    input: CreateCardChargeInput,
   ): Promise<CreateCardChargeResult> {
-    void _input;
-    throw new ProviderMethodNotSupportedError("cielo", "createCardCharge");
+    const merchantOrderId = deriveCieloMerchantOrderId(input.idempotencyKey);
+
+    // Idempotency guard: Cielo POST /1/sales does not deduplicate by MerchantOrderId,
+    // so check Query API first and return any existing sale created for this attempt.
+    const existingList =
+      await this.client.findSalesByMerchantOrderId(merchantOrderId);
+    const existingPaymentId = existingList?.Payments[0]?.PaymentId;
+    if (existingPaymentId) {
+      const existingSale =
+        await this.client.getSaleByPaymentId(existingPaymentId);
+      return mapCieloCardSaleToOutcome(existingSale);
+    }
+
+    const softDescriptor = sanitizeCieloSoftDescriptor(
+      input.statementDescriptor,
+    );
+
+    const sale = await this.client.createCreditCardSale(
+      {
+        MerchantOrderId: merchantOrderId,
+        Customer: {
+          Name: `Pedido ${input.orderNumber}`,
+        },
+        Payment: {
+          Type: "CreditCard",
+          Amount: input.amountCents,
+          Installments: input.installments,
+          Interest: "ByMerchant",
+          Capture: true,
+          ...(softDescriptor ? { SoftDescriptor: softDescriptor } : {}),
+          CreditCard: {
+            PaymentToken: input.cardToken,
+          },
+        },
+      },
+      merchantOrderId,
+    );
+
+    return mapCieloCardSaleToOutcome(sale);
   }
 
   async getPayment(providerRef: string): Promise<ProviderPaymentSnapshot> {
@@ -173,13 +220,7 @@ export class CieloPaymentProvider implements PaymentProvider {
       requestId,
     );
 
-    const mappedStatus = mapCieloStatus(voided.Status);
-    const refundStatus: ProviderRefundResult["status"] =
-      mappedStatus === "REFUNDED" || mappedStatus === "CANCELLED"
-        ? "done"
-        : mappedStatus === "FAILED"
-          ? "failed"
-          : "pending";
+    const refundStatus = mapCieloVoidStatusToRefundStatus(voided);
 
     const providerRefundRef =
       voided.AuthorizationCode ??
