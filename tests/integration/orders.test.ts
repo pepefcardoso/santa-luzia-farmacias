@@ -10,6 +10,7 @@ import {
   publishProduct,
   updateProductPrice,
 } from "@/modules/catalog/commands";
+import { productImage } from "@/modules/catalog/schema";
 import type { CustomerActor, StaffActor } from "@/modules/identity/dto";
 import { ANON_ACTOR } from "@/modules/identity/queries";
 import { applyStock, expireReservations } from "@/modules/inventory/commands";
@@ -101,6 +102,7 @@ async function seedUnitAndProduct(
     {
       name: `Perfumaria ${randomUUID().slice(0, 6)}`,
       sellable: true,
+      published: true,
       requiresReview: false,
     },
     { db: ctx.appDb },
@@ -111,12 +113,24 @@ async function seedUnitAndProduct(
     admin,
     {
       name: "Shampoo Neutro 300ml",
+      description:
+        "Shampoo neutro hidratante para uso diário em testes de integração de pedidos.",
       categoryId: catRes.value.id,
       maxPerCart: 10,
     },
     { db: ctx.appDb },
   );
   if (isErr(prodRes)) throw new Error(prodRes.error.message);
+
+  await ctx.appDb.insert(productImage).values({
+    productId: prodRes.value.id,
+    storageKey: `products/${prodRes.value.id}/primary.webp`,
+    width: 800,
+    height: 800,
+    alt: "Imagem sintética",
+    sort: 0,
+    isPrimary: true,
+  });
 
   const priceRes = await updateProductPrice(
     admin,
@@ -323,7 +337,12 @@ describe.skipIf(!hasDatabase)(
       const now = new Date("2026-12-04T12:00:00.000Z");
       const clock = { now: () => now };
 
-      const ord = await makeOrder(ctx, { unitId, productId, quantity: 4 });
+      const ord = await makeOrder(ctx, {
+        unitId,
+        productId,
+        quantity: 4,
+        unitPriceCents: 1500,
+      });
       await confirmOrder(attendant, ord.id, { db: ctx.appDb, clock });
 
       // AC-18: reviseOrder in CONFIRMED_PAY_AT_STORE is rejected
@@ -426,7 +445,12 @@ describe.skipIf(!hasDatabase)(
       });
       const attendant = makeStaff("attendant", [unitId]);
 
-      const ord = await makeOrder(ctx, { unitId, productId, quantity: 4 });
+      const ord = await makeOrder(ctx, {
+        unitId,
+        productId,
+        quantity: 4,
+        unitPriceCents: 1500,
+      });
       await confirmOrder(attendant, ord.id, { db: ctx.appDb });
       await startPreparing(attendant, ord.id, { db: ctx.appDb });
 
@@ -504,6 +528,11 @@ describe.skipIf(!hasDatabase)(
       const attendantB = makeStaff("attendant", [unitB]);
       const managerA = makeStaff("manager", [unitA]);
       const customer = makeCustomer();
+      await ctx.migratorPool.query(
+        `INSERT INTO "customer_user" ("id", "name", "email", "email_verified")
+         VALUES ($1, $2, $3, true)`,
+        [customer.id, customer.name, customer.email],
+      );
 
       const ord = await makeOrder(ctx, {
         unitId: unitA,

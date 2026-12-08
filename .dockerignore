@@ -18,3 +18,5 @@ docs/integrations/trier/vendor
 README.md
 docs/
 tests/
+**/*.test.ts
+**/*.test.tsx

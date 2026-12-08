@@ -196,7 +196,10 @@ export default async function AdminAuditoriaPage({
                     {item.unitId ? (unitMap.get(item.unitId) ?? item.unitId) : "Global"}
                   </td>
                   <td className="max-w-xs px-4 py-3">
-                    <pre className="overflow-x-auto rounded bg-surface p-2 font-mono text-[11px] text-ink">
+                    <pre
+                      tabIndex={0}
+                      className="overflow-x-auto rounded bg-surface p-2 font-mono text-[11px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
+                    >
                       {JSON.stringify(item.payload)}
                     </pre>
                   </td>

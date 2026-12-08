@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { unstable_cache } from "next/cache";
 import { normalizeTimeHHMM } from "@/lib/business-hours";
 import { getDb } from "@/lib/db/client";
@@ -40,16 +40,30 @@ export function settingCacheTags(key: SettingKey, unitId?: string): string[] {
   return tags;
 }
 
+function decodeJsonbTextValue(rawText: string): unknown {
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return rawText;
+  }
+}
+
 async function querySettingWithMetaUncached<K extends SettingKey>(
   key: K,
   unitId: string | undefined,
   db: DbExecutor,
 ): Promise<SettingRecordDto<SettingValue<K>>> {
   const def = getSettingDefinition(key);
+  const selectCols = {
+    valueText: sql<string>`${appSetting.value}::text`,
+    version: appSetting.version,
+    updatedBy: appSetting.updatedBy,
+    updatedAt: appSetting.updatedAt,
+  };
 
   if (def.scope === "unit" && unitId) {
     const [unitRow] = await db
-      .select()
+      .select(selectCols)
       .from(appSetting)
       .where(
         and(
@@ -61,7 +75,9 @@ async function querySettingWithMetaUncached<K extends SettingKey>(
       .limit(1);
 
     if (unitRow) {
-      const parsed = def.schema.safeParse(unitRow.value);
+      const parsed = def.schema.safeParse(
+        decodeJsonbTextValue(unitRow.valueText),
+      );
       return {
         key,
         scope: "unit",
@@ -76,7 +92,7 @@ async function querySettingWithMetaUncached<K extends SettingKey>(
 
     if (def.fallbackToGlobal) {
       const [globalRow] = await db
-        .select()
+        .select(selectCols)
         .from(appSetting)
         .where(
           and(
@@ -88,7 +104,9 @@ async function querySettingWithMetaUncached<K extends SettingKey>(
         .limit(1);
 
       if (globalRow) {
-        const parsed = def.schema.safeParse(globalRow.value);
+        const parsed = def.schema.safeParse(
+          decodeJsonbTextValue(globalRow.valueText),
+        );
         return {
           key,
           scope: "global",
@@ -115,7 +133,7 @@ async function querySettingWithMetaUncached<K extends SettingKey>(
   }
 
   const [globalRow] = await db
-    .select()
+    .select(selectCols)
     .from(appSetting)
     .where(
       and(
@@ -127,7 +145,9 @@ async function querySettingWithMetaUncached<K extends SettingKey>(
     .limit(1);
 
   if (globalRow) {
-    const parsed = def.schema.safeParse(globalRow.value);
+    const parsed = def.schema.safeParse(
+      decodeJsonbTextValue(globalRow.valueText),
+    );
     return {
       key,
       scope: "global",

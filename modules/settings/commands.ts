@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { validateNoOverlappingHours } from "@/lib/business-hours";
 import { invalidateTags } from "@/lib/cache-tags";
 import { recordAudit } from "@/lib/db/audit";
@@ -233,7 +233,7 @@ export async function setSetting(
           key,
           scope: targetScope,
           scopeId: targetScopeId,
-          value: parsed.data,
+          value: sql`${JSON.stringify(parsed.data)}::jsonb`,
           version: 1,
           updatedBy: actorId,
         })
@@ -262,7 +262,7 @@ export async function setSetting(
       const [updated] = await tx
         .update(appSetting)
         .set({
-          value: parsed.data,
+          value: sql`${JSON.stringify(parsed.data)}::jsonb`,
           version: existing.version + 1,
           updatedBy: actorId,
           updatedAt: new Date(),
