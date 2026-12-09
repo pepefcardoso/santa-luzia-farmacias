@@ -238,7 +238,9 @@ describe.skipIf(!hasDatabase)(
         },
         { db: ctx.appDb },
       );
-      if (!isOk(catRes)) throw new Error("Failed to seed category");
+      if (!isOk(catRes)) {
+        throw new Error(`Failed to seed category: ${catRes.error.message}`);
+      }
 
       productName = "Protetor Solar FPS 60 SegredoProduto";
       const prodRes = await createProduct(
@@ -246,14 +248,15 @@ describe.skipIf(!hasDatabase)(
         {
           name: productName,
           categoryId: catRes.value.id,
-          ean: "7891234560401",
           description:
             "Protetor solar hidratante sintético para testes de operação de entregas.",
           maxPerCart: 10,
         },
         { db: ctx.appDb },
       );
-      if (!isOk(prodRes)) throw new Error("Failed to seed product");
+      if (!isOk(prodRes)) {
+        throw new Error(`Failed to seed product: ${prodRes.error.message}`);
+      }
       productId = prodRes.value.id;
 
       await ctx.appDb.insert(productImage).values({
@@ -549,6 +552,24 @@ describe.skipIf(!hasDatabase)(
       expect(isOk(crossA)).toBe(true);
       expect(isOk(crossB)).toBe(true);
 
+      // Optimistic lock: stale revision after reschedule is rejected with StaleTransition
+      if (isOk(crossA)) {
+        expect(crossA.value.order.revision).toBe(1);
+        const staleRes = await rescheduleDelivery(
+          attendantKm60,
+          {
+            orderId: a1.orderId,
+            slot: SLOT_A,
+            expectedRevision: 0,
+          },
+          { db: ctx.appDb, clock, jobQueue },
+        );
+        expect(isErr(staleRes)).toBe(true);
+        if (isErr(staleRes)) {
+          expect(staleRes.error.code).toBe("StaleTransition");
+        }
+      }
+
       // Verify audit_log & domain_event (PII-free) and single rescheduled email per order
       const audits = await ctx.appDb
         .select()
@@ -584,6 +605,25 @@ describe.skipIf(!hasDatabase)(
         expect(mail.text).not.toContain("456");
         expect(mail.text).not.toContain(productName);
       }
+
+      // A->B->A round-trip reschedule still enqueues a new email (keyed by revision, not destination slot)
+      const backToA = await rescheduleDelivery(
+        attendantKm60,
+        { orderId: a1.orderId, slot: SLOT_A, expectedRevision: 1 },
+        { db: ctx.appDb, clock, jobQueue },
+      );
+      expect(isOk(backToA)).toBe(true);
+      const backToB = await rescheduleDelivery(
+        attendantKm60,
+        { orderId: a1.orderId, slot: SLOT_B, expectedRevision: 2 },
+        { db: ctx.appDb, clock, jobQueue },
+      );
+      expect(isOk(backToB)).toBe(true);
+      await drainQueue(jobQueue, 20);
+      const rescheduledAfterRoundTrip = transport.sent.filter((m) =>
+        m.subject.includes("Janela de entrega alterada"),
+      );
+      expect(rescheduledAfterRoundTrip).toHaveLength(4);
 
       // 5. Concurrent race for the last remaining spot in SLOT_B (1/2 occupied by a1)
       const c1 = await createDeliveryOrder({ slot: SLOT_A, advanceTo: "PAID" });

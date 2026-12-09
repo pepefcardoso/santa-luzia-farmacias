@@ -1798,12 +1798,14 @@ export async function rescheduleDelivery(
       : null;
     const newSlotStart = slotRes.value.newSlot.startsAt;
     const newSlotEnd = slotRes.value.newSlot.endsAt;
+    const nextRevision = current.revision + 1;
 
     const [updated] = await tx
       .update(order)
       .set({
         deliverySlotStart: newSlotStart,
         deliverySlotEnd: newSlotEnd,
+        revision: nextRevision,
         updatedAt: now,
       })
       .where(eq(order.id, current.id))
@@ -1818,6 +1820,7 @@ export async function rescheduleDelivery(
       unitId: current.unitId,
       payload: {
         orderId: current.id,
+        revision: nextRevision,
         fromSlotStart: previousSlotStart,
         fromSlotEnd: previousSlotEnd,
         toSlotStart: newSlotStart.toISOString(),
@@ -1837,13 +1840,13 @@ export async function rescheduleDelivery(
       },
     });
 
-    const dedupeKey = `email:order.rescheduled:${current.id}:${slotRes.value.newSlot.slotDate}:${slotRes.value.newSlot.starts}-${slotRes.value.newSlot.ends}`;
+    const dedupeKey = `email:order.rescheduled:${current.id}:${nextRevision}`;
     await enqueueOrderEmail(
       tx,
       {
         template: "order.rescheduled",
         orderId: current.id,
-        revision: current.revision,
+        revision: nextRevision,
         dedupeKey,
       },
       deps?.jobQueue,

@@ -84,28 +84,28 @@ test.describe("F3d-04 AC-7 & AC-8: mobile 390x844 delivery operations, printable
 
     // Seed category & product & stock (NEVER writes global app_setting)
     const catRes = await pool.query<{ id: string }>(
-      `INSERT INTO "category" ("name", "slug", "sellable", "requires_review")
-       VALUES ($1, $2, true, false) RETURNING id`,
+      `INSERT INTO "category" ("name", "slug", "sellable", "requires_review", "published")
+       VALUES ($1, $2, true, false, true) RETURNING id`,
       [`Cat Entregas ${runId}`, `cat-entregas-${runId}`],
     );
     seededCategoryId = catRes.rows[0]!.id;
 
     const prodRes = await pool.query<{ id: string }>(
-      `INSERT INTO "product" ("name", "slug", "category_id", "ean", "published")
-       VALUES ($1, $2, $3, $4, true) RETURNING id`,
+      `INSERT INTO "product" ("name", "slug", "description", "category_id", "price_cents", "status")
+       VALUES ($1, $2, $3, $4, 2500, 'published') RETURNING id`,
       [
         secretProductName,
         `prod-entregas-${runId}`,
+        "Produto sintético para teste E2E de operação de entregas.",
         seededCategoryId,
-        `7899${Math.floor(100000000 + Math.random() * 899999999)}`,
       ],
     );
     seededProductId = prodRes.rows[0]!.id;
 
     await pool.query(
-      `INSERT INTO "stock_balance" ("unit_id", "product_id", "on_hand", "reserved")
-       VALUES ($1, $2, 10, 2)
-       ON CONFLICT ("unit_id", "product_id") DO UPDATE SET "on_hand" = 10, "reserved" = 2`,
+      `INSERT INTO "stock_level" ("unit_id", "product_id", "on_hand")
+       VALUES ($1, $2, 10)
+       ON CONFLICT ("unit_id", "product_id") DO UPDATE SET "on_hand" = 10`,
       [km60UnitId, seededProductId],
     );
 
@@ -179,7 +179,7 @@ test.describe("F3d-04 AC-7 & AC-8: mobile 390x844 delivery operations, printable
     await pool.query(
       `INSERT INTO "stock_reservation" (
          "unit_id", "product_id", "reference_type", "reference_id",
-         "quantity", "status", "expires_at"
+         "qty", "status", "expires_at"
        )
        VALUES ($1, $2, 'order', $3, 2, 'active', now() + interval '24 hours')`,
       [km60UnitId, seededProductId, seededOrderId],
@@ -204,21 +204,6 @@ test.describe("F3d-04 AC-7 & AC-8: mobile 390x844 delivery operations, printable
 
   test.afterAll(async () => {
     if (!pool) return;
-    if (seededOrderId) {
-      await pool.query(`DELETE FROM "delivery_slot_booking" WHERE "order_id" = $1`, [seededOrderId]);
-      await pool.query(`DELETE FROM "stock_reservation" WHERE "reference_id" = $1`, [seededOrderId]);
-      await pool.query(`DELETE FROM "order_status_history" WHERE "order_id" = $1`, [seededOrderId]);
-      await pool.query(`DELETE FROM "order_item" WHERE "order_id" = $1`, [seededOrderId]);
-      await pool.query(`DELETE FROM "order" WHERE "id" = $1`, [seededOrderId]);
-    }
-    if (seededProductId) {
-      await pool.query(`DELETE FROM "stock_movement" WHERE "product_id" = $1`, [seededProductId]);
-      await pool.query(`DELETE FROM "stock_balance" WHERE "product_id" = $1`, [seededProductId]);
-      await pool.query(`DELETE FROM "product" WHERE "id" = $1`, [seededProductId]);
-    }
-    if (seededCategoryId) {
-      await pool.query(`DELETE FROM "category" WHERE "id" = $1`, [seededCategoryId]);
-    }
     await pool.end();
   });
 
