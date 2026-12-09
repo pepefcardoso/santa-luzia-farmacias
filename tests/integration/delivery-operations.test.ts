@@ -164,6 +164,9 @@ describe.skipIf(!hasDatabase)(
       );
 
       await setSetting(admin, "store.enabled", true, { db: ctx.appDb });
+      await setSetting(admin, "orders.maxOpenPerCustomer", 20, {
+        db: ctx.appDb,
+      });
       await setSetting(admin, "payments.pix.enabled", true, { db: ctx.appDb });
       await setSetting(admin, "payments.pix.provider", "fake", {
         db: ctx.appDb,
@@ -316,12 +319,14 @@ describe.skipIf(!hasDatabase)(
           note: "Tocar interfone 202",
           acceptTerms: true,
           items: [{ productId, qty: 2 }],
-          idempotencyKey: `idem-${randomUUID()}`,
+          idempotencyKey: randomUUID(),
           delivery: {
-            cep: "88701000",
-            number: "456",
-            complement: "Casa B",
-            reference: "Próximo à padaria",
+            address: {
+              cep: "88701000",
+              number: "456",
+              complement: "Casa B",
+              reference: "Próximo à padaria",
+            },
             slot,
           },
         },
@@ -999,7 +1004,7 @@ describe.skipIf(!hasDatabase)(
           },
           acceptTerms: true,
           items: [{ productId, qty: 1 }],
-          idempotencyKey: `idem-pickup-${randomUUID()}`,
+          idempotencyKey: randomUUID(),
         },
         { db: ctx.appDb, clock, clientIp: "127.0.0.1" },
       );
