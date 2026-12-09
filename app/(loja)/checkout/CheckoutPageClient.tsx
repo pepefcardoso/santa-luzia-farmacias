@@ -218,6 +218,12 @@ export function CheckoutPageClient({
     }
 
     if (effectiveFulfillmentType === "delivery") {
+      if (deliveryState?.isQuoting) {
+        setSubmitError(
+          "Aguarde o cálculo do frete para o endereço selecionado.",
+        );
+        return;
+      }
       if (!deliveryState?.quote?.eligible) {
         setSubmitError(
           "Informe um endereço elegível em Tubarão e calcule o frete antes de continuar.",
@@ -807,7 +813,9 @@ export function CheckoutPageClient({
                 submitting ||
                 loadingQuote ||
                 isCheckoutBlocked ||
-                Boolean(quote && !quote.canCheckout)
+                Boolean(quote && !quote.canCheckout) ||
+                (effectiveFulfillmentType === "delivery" &&
+                  Boolean(deliveryState?.isQuoting))
               }
               className="w-full"
             >
@@ -860,12 +868,14 @@ export function CheckoutPageClient({
                   <div className="flex justify-between">
                     <dt className="text-ink-muted">Frete</dt>
                     <dd className="font-semibold text-brand-700">
-                      {deliveryState?.quote?.eligible
-                        ? deliveryState.quote.freeDelivery ||
-                          deliveryState.quote.feeCents === 0
-                          ? "Grátis"
-                          : formatBrl(cents(deliveryState.quote.feeCents))
-                        : "A calcular"}
+                      {deliveryState?.isQuoting
+                        ? "Calculando..."
+                        : deliveryState?.quote?.eligible
+                          ? deliveryState.quote.freeDelivery ||
+                            deliveryState.quote.feeCents === 0
+                            ? "Grátis"
+                            : formatBrl(cents(deliveryState.quote.feeCents))
+                          : "A calcular"}
                     </dd>
                   </div>
                 ) : (

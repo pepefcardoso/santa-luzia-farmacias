@@ -33,6 +33,7 @@ export interface SelectedDeliveryState {
     readonly ends: string;
   } | null;
   readonly quote: DeliveryQuoteResultDto | null;
+  readonly isQuoting: boolean;
 }
 
 function formatSlotDatePt(dateYmd: string): string {
@@ -107,6 +108,7 @@ export function DeliverySection({
   const quoting =
     manualQuoting ||
     (savedQuoteKey !== null && loadedSavedQuoteKey !== savedQuoteKey);
+  const effectiveQuoteResult = quoting ? null : quoteResult;
 
   // Load 7-day available delivery slots for the unit
   useEffect(() => {
@@ -138,6 +140,7 @@ export function DeliverySection({
   const runManualQuote = useCallback(
     async (params: { cep: string; street?: string; number: string }) => {
       setManualQuoting(true);
+      setQuoteResult(null);
       setQuoteError(null);
       const res = await quoteDeliveryAction({
         unitId,
@@ -203,7 +206,8 @@ export function DeliverySection({
       onChange({
         savedAddressId: selectedSavedId,
         slot: slotValue,
-        quote: quoteResult,
+        quote: effectiveQuoteResult,
+        isQuoting: quoting,
       });
     } else {
       onChange({
@@ -214,7 +218,8 @@ export function DeliverySection({
           reference: reference.trim() || undefined,
         },
         slot: slotValue,
-        quote: quoteResult,
+        quote: effectiveQuoteResult,
+        isQuoting: quoting,
       });
     }
   }, [
@@ -226,7 +231,8 @@ export function DeliverySection({
     reference,
     selectedSlotKey,
     slots,
-    quoteResult,
+    effectiveQuoteResult,
+    quoting,
     onChange,
   ]);
 
@@ -249,8 +255,8 @@ export function DeliverySection({
   }
 
   const waHref =
-    quoteResult && !quoteResult.eligible
-      ? buildWhatsAppHref(quoteResult.whatsapp)
+    effectiveQuoteResult && !effectiveQuoteResult.eligible
+      ? buildWhatsAppHref(effectiveQuoteResult.whatsapp)
       : null;
 
   return (
@@ -283,6 +289,8 @@ export function DeliverySection({
                     value={addr.id}
                     checked={checked}
                     onChange={() => {
+                      setQuoteResult(null);
+                      setQuoteError(null);
                       setAddressMode("saved");
                       setSelectedSavedId(addr.id);
                     }}
@@ -422,12 +430,12 @@ export function DeliverySection({
           </div>
         )}
 
-        {quoteResult && !quoteResult.eligible && (
+        {effectiveQuoteResult && !effectiveQuoteResult.eligible && (
           <div
             role="alert"
             className="space-y-2 rounded-lg border border-accent-700/30 bg-accent-50 p-3 text-xs text-accent-900"
           >
-            <p className="font-semibold">{quoteResult.message}</p>
+            <p className="font-semibold">{effectiveQuoteResult.message}</p>
             {waHref && (
               <p>
                 <a
@@ -443,24 +451,25 @@ export function DeliverySection({
           </div>
         )}
 
-        {quoteResult && quoteResult.eligible && (
+        {effectiveQuoteResult && effectiveQuoteResult.eligible && (
           <div
             role="status"
             className="rounded-lg border border-brand-200 bg-white p-3 text-xs space-y-1"
           >
             <p className="font-semibold text-brand-800">
               Entrega disponível · Frete:{" "}
-              {quoteResult.freeDelivery || quoteResult.feeCents === 0
+              {effectiveQuoteResult.freeDelivery ||
+              effectiveQuoteResult.feeCents === 0
                 ? "Grátis"
-                : formatBrl(cents(quoteResult.feeCents))}
+                : formatBrl(cents(effectiveQuoteResult.feeCents))}
             </p>
             <p className="text-ink-muted">
-              {quoteResult.resolvedAddress.street}
-              {quoteResult.resolvedAddress.neighborhood
-                ? ` — ${quoteResult.resolvedAddress.neighborhood}`
+              {effectiveQuoteResult.resolvedAddress.street}
+              {effectiveQuoteResult.resolvedAddress.neighborhood
+                ? ` — ${effectiveQuoteResult.resolvedAddress.neighborhood}`
                 : ""}
-              , {quoteResult.resolvedAddress.city}/
-              {quoteResult.resolvedAddress.state}
+              , {effectiveQuoteResult.resolvedAddress.city}/
+              {effectiveQuoteResult.resolvedAddress.state}
             </p>
           </div>
         )}
