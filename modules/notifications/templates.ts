@@ -2,8 +2,23 @@ import { buildAppUrl } from "@/lib/url";
 import type {
   EmailTemplateDataMap,
   EmailTemplateName,
+  OrderEmailData,
   RenderedEmail,
 } from "./dto";
+
+function buildDeliveryEmailParagraphs(d: OrderEmailData): string[] {
+  if (d.fulfillmentType !== "delivery") return [];
+  const lines: string[] = [];
+  const shippingText = d.shippingBrl ? ` (Frete: ${d.shippingBrl})` : "";
+  lines.push(`Tipo de recebimento: Entrega em domicílio${shippingText}.`);
+  if (d.deliverySlotLabel) {
+    lines.push(`Janela de entrega agendada: ${d.deliverySlotLabel}.`);
+  }
+  if (d.deliveryAddressMasked) {
+    lines.push(`Endereço (parcial): ${d.deliveryAddressMasked}.`);
+  }
+  return lines;
+}
 
 const FOOTER_TEXT = "Farmácias Santa Luzia — Tubarão/SC";
 
@@ -190,6 +205,7 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
           bodyParagraphs: [
             `Recebemos o seu pedido ${d.orderNumber} no valor total de ${d.totalBrl}.`,
             contactLine,
+            ...buildDeliveryEmailParagraphs(d),
             "Nossa equipe vai conferir os itens em estoque e enviar uma confirmação em breve.",
           ],
           ctaLabel: "Acompanhar pedido",
@@ -210,6 +226,11 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
           greeting: `Equipe ${d.unitName},`,
           bodyParagraphs: [
             `Um novo pedido (${d.orderNumber}) no valor de ${d.totalBrl} aguarda confirmação no painel.`,
+            ...(d.fulfillmentType === "delivery"
+              ? [
+                  `Modalidade: Entrega em domicílio${d.deliverySlotLabel ? ` — Janela: ${d.deliverySlotLabel}` : ""}.`,
+                ]
+              : []),
             "Acesse o painel administrativo para conferir a disponibilidade e confirmar o pedido.",
           ],
           ctaLabel: "Abrir pedido no painel",
@@ -250,9 +271,10 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
           greeting: `Olá, ${d.contactName}!`,
           bodyParagraphs: [
             `Seu pedido ${d.orderNumber} (${d.totalBrl}) foi confirmado pela unidade ${d.unitName}.`,
-            `Para garantir a reserva dos itens, conclua o pagamento via Pix pelo link abaixo${deadlineClause}.`,
+            ...buildDeliveryEmailParagraphs(d),
+            `Para garantir a reserva dos itens, conclua o pagamento pelo link abaixo${deadlineClause}.`,
           ],
-          ctaLabel: "Pagar pedido com Pix",
+          ctaLabel: "Pagar pedido",
           ctaUrl: actionUrl,
           footnote:
             "Por segurança, este link é pessoal e não deve ser compartilhado.",
@@ -263,6 +285,10 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
 
     case "order.paid": {
       const d = data as EmailTemplateDataMap["order.paid"];
+      const nextStepLine =
+        d.fulfillmentType === "delivery"
+          ? "Nossa equipe iniciará a separação dos itens para envio na janela de entrega agendada."
+          : "Nossa equipe iniciará a separação dos itens e avisará por e-mail assim que o pedido estiver pronto para retirada.";
       return {
         subject: `Pagamento confirmado — Pedido ${d.orderNumber}`,
         ...renderLayout({
@@ -270,7 +296,8 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
           greeting: `Olá, ${d.contactName}!`,
           bodyParagraphs: [
             `Recebemos a confirmação do pagamento do seu pedido ${d.orderNumber} (${d.totalBrl}) na unidade ${d.unitName}.`,
-            "Nossa equipe iniciará a separação dos itens e avisará por e-mail assim que o pedido estiver pronto para retirada.",
+            ...buildDeliveryEmailParagraphs(d),
+            nextStepLine,
           ],
           ctaLabel: "Acompanhar pedido",
           ctaUrl: actionUrl,

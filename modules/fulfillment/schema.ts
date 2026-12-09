@@ -1,9 +1,11 @@
 import { sql } from "drizzle-orm";
 import {
   check,
+  date,
   index,
   integer,
   numeric,
+  pgEnum,
   pgTable,
   text,
   time,
@@ -12,6 +14,12 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { unit } from "@/lib/db/schema";
+import { order } from "@/modules/orders/schema";
+
+export const deliverySlotBookingStatusEnum = pgEnum(
+  "delivery_slot_booking_status",
+  ["tentative", "confirmed", "released"],
+);
 
 export const deliveryFeeBand = pgTable(
   "delivery_fee_band",
@@ -152,7 +160,50 @@ export const routeCache = pgTable(
   ],
 );
 
+export const deliverySlotBooking = pgTable(
+  "delivery_slot_booking",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    orderId: uuid("order_id")
+      .notNull()
+      .unique()
+      .references(() => order.id, { onDelete: "restrict" }),
+    unitId: uuid("unit_id")
+      .notNull()
+      .references(() => unit.id, { onDelete: "restrict" }),
+    slotDate: date("slot_date", { mode: "string" }).notNull(),
+    starts: time("starts").notNull(),
+    ends: time("ends").notNull(),
+    status: deliverySlotBookingStatusEnum("status")
+      .notNull()
+      .default("tentative"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("delivery_slot_booking_unit_date_slot_status_idx").on(
+      table.unitId,
+      table.slotDate,
+      table.starts,
+      table.ends,
+      table.status,
+    ),
+    index("delivery_slot_booking_active_slot_idx")
+      .on(table.unitId, table.slotDate, table.starts, table.ends)
+      .where(sql`${table.status} IN ('tentative', 'confirmed')`),
+    check(
+      "delivery_slot_booking_starts_before_ends_chk",
+      sql`${table.starts} < ${table.ends}`,
+    ),
+  ],
+);
+
 export type DeliveryFeeBandRow = typeof deliveryFeeBand.$inferSelect;
 export type DeliverySlotRuleRow = typeof deliverySlotRule.$inferSelect;
+export type DeliverySlotBookingRow = typeof deliverySlotBooking.$inferSelect;
 export type GeocodeCacheRow = typeof geocodeCache.$inferSelect;
 export type RouteCacheRow = typeof routeCache.$inferSelect;

@@ -1,5 +1,10 @@
 import { z } from "zod";
 import type { PublicProductImageDto } from "@/modules/catalog/dto";
+import {
+  deliveryAddressSnapshotSchema,
+  type DeliveryAddressSnapshot,
+} from "@/modules/fulfillment/dto";
+import type { CustomerAddressDto } from "@/modules/identity/dto";
 import type {
   AvailabilityStatus,
   CommitShortfallItem,
@@ -108,6 +113,27 @@ export const createOrderInputSchema = z
       .trim()
       .min(8, "Chave de idempotência inválida.")
       .max(128),
+    /**
+     * Server-resolved delivery metadata passed from `placeOrder` after `quoteDelivery` (F3d-03).
+     * Never accepted from untrusted client payloads (see `placeOrderInputSchema`).
+     */
+    delivery: z
+      .object({
+        addressSnapshot: deliveryAddressSnapshotSchema,
+        distanceM: z.number().int().min(0),
+        shippingCents: z.number().int().min(0),
+        approx: z.boolean(),
+        slot: z
+          .object({
+            date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data da janela inválida."),
+            starts: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário inicial inválido."),
+            ends: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário final inválido."),
+          })
+          .strict(),
+        savedAddressId: z.uuid().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -254,6 +280,11 @@ export interface OrderDto {
   storePaymentAmountCents: number | null;
   storePaymentRecordedAt: string | null;
   customerNote: string | null;
+  deliveryAddress: DeliveryAddressSnapshot | Record<string, unknown> | null;
+  deliveryDistanceM: number | null;
+  deliverySlotStart: string | null;
+  deliverySlotEnd: string | null;
+  deliveryApprox: boolean;
   expiresAt: string | null;
   confirmedAt: string | null;
   paidAt: string | null;
@@ -297,6 +328,7 @@ export type OrderErrorCode =
   | "IdempotencyConflict"
   | "PaymentMethodUnavailable"
   | "FulfillmentUnavailable"
+  | "SlotUnavailable"
   | "EmptyOrder"
   | "InvalidTransition"
   | "StaleTransition"
@@ -434,7 +466,6 @@ export interface StaffOrderDetailDto {
   trierInvoiceNumber: string | null;
   trierInvoiceKey: string | null;
   hasInvoiceCpf: boolean;
-  deliveryAddress: Record<string, unknown> | null;
   subtotalCents: number;
   discountCents: number;
   shippingCents: number;
@@ -444,6 +475,11 @@ export interface StaffOrderDetailDto {
   storePaymentAmountCents: number | null;
   storePaymentRecordedAt: string | null;
   customerNote: string | null;
+  deliveryAddress: DeliveryAddressSnapshot | Record<string, unknown> | null;
+  deliveryDistanceM: number | null;
+  deliverySlotStart: string | null;
+  deliverySlotEnd: string | null;
+  deliveryApprox: boolean;
   expiresAt: string | null;
   confirmedAt: string | null;
   paidAt: string | null;
@@ -518,6 +554,9 @@ export interface PublicOrderDto {
   discountCents: number;
   shippingCents: number;
   totalCents: number;
+  deliveryAddressMasked: string | null;
+  deliverySlotStart: string | null;
+  deliverySlotEnd: string | null;
   expiresAt: string | null;
   pickupHoldHours: number;
   createdAt: string;
@@ -571,8 +610,13 @@ export interface OrderEmailContextDto {
   unitWhatsapp: string;
   contactName: string;
   contactEmail: string;
+  fulfillmentType: FulfillmentType;
   status: OrderStatus;
+  shippingCents: number;
   totalCents: number;
+  deliveryAddressMasked: string | null;
+  deliverySlotStart: string | null;
+  deliverySlotEnd: string | null;
   pickupHoldHours: number;
   expiresAt: string | null;
   reasonCode: OrderReasonCode | null;
@@ -767,6 +811,55 @@ export const placeOrderInputSchema = z
       .min(1, "Seu carrinho está vazio.")
       .max(200),
     idempotencyKey: z.uuid("Chave de idempotência inválida."),
+    /**
+     * Delivery selection for `fulfillmentType === "delivery"` (F3d-03).
+     * Strips any client-tampered fee/distance/approx/street/city fields (AC-3).
+     */
+    delivery: z
+      .object({
+        savedAddressId: z.uuid("Endereço salvo inválido.").optional(),
+        address: z
+          .object({
+            cep: z
+              .string()
+              .trim()
+              .min(8, "Informe um CEP válido.")
+              .max(12, "CEP inválido."),
+            number: z
+              .string()
+              .trim()
+              .min(1, "Informe o número do endereço.")
+              .max(30, "Número muito longo."),
+            complement: z
+              .string()
+              .trim()
+              .max(100, "Complemento muito longo.")
+              .optional()
+              .transform((v) => (v && v.length > 0 ? v : undefined)),
+            reference: z
+              .string()
+              .trim()
+              .max(200, "Referência muito longa.")
+              .optional()
+              .transform((v) => (v && v.length > 0 ? v : undefined)),
+          })
+          .optional(),
+        slot: z.object({
+          date: z
+            .string()
+            .trim()
+            .regex(/^\d{4}-\d{2}-\d{2}$/, "Data da janela inválida."),
+          starts: z
+            .string()
+            .trim()
+            .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário inicial da janela inválido."),
+          ends: z
+            .string()
+            .trim()
+            .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário final da janela inválido."),
+        }),
+      })
+      .optional(),
     /** Honeypot field — must stay empty for real users (AC-7). */
     website: z.string().max(200).optional(),
   })
@@ -778,6 +871,21 @@ export const placeOrderInputSchema = z
         message:
           "Confirme o consentimento específico para incluir o CPF na nota fiscal.",
       });
+    }
+    if (data.fulfillmentType === "delivery") {
+      if (!data.delivery) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["delivery"],
+          message: "Informe o endereço e a janela de entrega.",
+        });
+      } else if (!data.delivery.savedAddressId && !data.delivery.address) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["delivery", "address"],
+          message: "Selecione um endereço salvo ou informe o CEP e número.",
+        });
+      }
     }
   });
 
@@ -806,17 +914,20 @@ export interface CheckoutPageUnitDto {
   isOpenNow: boolean;
   nextOpening: string | null;
   minAmountCents: number;
+  deliveryEnabled: boolean;
 }
 
 export interface CheckoutPageDataDto {
   storeEnabled: boolean;
   onlinePixEnabled: boolean;
+  onlinePaymentEnabled: boolean;
   units: CheckoutPageUnitDto[];
   prefill: {
     name: string;
     email: string;
     phone: string;
   } | null;
+  savedAddresses: CustomerAddressDto[];
   legalVersions: {
     termsVersion: string;
     privacyVersion: string;

@@ -304,3 +304,9 @@ export async function replaceDeliverySlotRules(
 }
 
 export { purgeExpiredFulfillmentCaches } from "./cache";
+export {
+  confirmDeliverySlotBooking,
+  reacquireDeliverySlotBooking,
+  releaseDeliverySlotBooking,
+  reserveDeliverySlot,
+} from "./booking";

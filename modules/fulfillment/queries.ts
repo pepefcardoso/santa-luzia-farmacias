@@ -97,3 +97,4 @@ export {
   quoteDelivery,
   type QuoteDeliveryDeps,
 } from "./quote";
+export { getAvailableDeliverySlots } from "./booking";

@@ -1,8 +1,14 @@
 "use server";
 
 import { isOk, ok, err } from "@/lib/result";
-import { quoteDeliveryInputSchema } from "@/modules/fulfillment/dto";
-import { quoteDelivery } from "@/modules/fulfillment/queries";
+import {
+  availableDeliverySlotsInputSchema,
+  quoteDeliveryInputSchema,
+} from "@/modules/fulfillment/dto";
+import {
+  getAvailableDeliverySlots,
+  quoteDelivery,
+} from "@/modules/fulfillment/queries";
 import { withPublicAction } from "@/modules/identity/commands";
 import { placeOrder } from "@/modules/orders/commands";
 import {
@@ -43,6 +49,33 @@ export const quoteDeliveryAction = withPublicAction(
       key: ({ clientIp }) => `quote_delivery:${clientIp}`,
       limit: 20,
       windowSeconds: 600,
+    },
+  },
+);
+
+export const getDeliverySlotsAction = withPublicAction(
+  availableDeliverySlotsInputSchema,
+  async ({ input }) => {
+    const result = await getAvailableDeliverySlots(input.unitId);
+    return ok({
+      deliveryEnabled: result.deliveryEnabled,
+      slots: result.slots.map((s) => ({
+        date: s.date,
+        starts: s.starts,
+        ends: s.ends,
+        startsAt: s.startsAt.toISOString(),
+        endsAt: s.endsAt.toISOString(),
+        capacity: s.capacity,
+        bookedCount: s.bookedCount,
+        remainingCapacity: s.remainingCapacity,
+      })),
+    });
+  },
+  {
+    rateLimit: {
+      key: ({ clientIp }) => `delivery_slots:${clientIp}`,
+      limit: 60,
+      windowSeconds: 60,
     },
   },
 );

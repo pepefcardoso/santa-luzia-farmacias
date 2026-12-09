@@ -127,7 +127,12 @@ export function wireOrderEmailHandler(
         unitPhone: ctx.unitPhone,
         contactName: ctx.contactName,
         contactEmail: ctx.contactEmail,
+        fulfillmentType: ctx.fulfillmentType,
+        shippingCents: ctx.shippingCents,
         totalCents: ctx.totalCents,
+        deliveryAddressMasked: ctx.deliveryAddressMasked,
+        deliverySlotStart: ctx.deliverySlotStart,
+        deliverySlotEnd: ctx.deliverySlotEnd,
         pickupHoldHours: ctx.pickupHoldHours,
         expiresAt: ctx.expiresAt,
         reasonLabel: ctx.reasonCode

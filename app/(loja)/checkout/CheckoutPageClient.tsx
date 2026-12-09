@@ -19,6 +19,10 @@ import {
 } from "@/modules/orders/dto";
 import { useCart } from "../CartProvider";
 import { placeOrderAction, quoteCartAction } from "./actions";
+import {
+  DeliverySection,
+  type SelectedDeliveryState,
+} from "./DeliverySection";
 
 function formatNextOpeningPt(iso: string | null): string | null {
   if (!iso) return null;
@@ -82,6 +86,11 @@ export function CheckoutPageClient({
   const [invoiceCpf, setInvoiceCpf] = useState("");
   const [acceptInvoiceCpfConsent, setAcceptInvoiceCpfConsent] = useState(false);
   const [note, setNote] = useState("");
+  const [fulfillmentType, setFulfillmentType] = useState<"pickup" | "delivery">(
+    "pickup",
+  );
+  const [deliveryState, setDeliveryState] =
+    useState<SelectedDeliveryState | null>(null);
   const [paymentMode, setPaymentMode] = useState<"pay_at_store" | "online">(
     "pay_at_store",
   );
@@ -157,6 +166,18 @@ export function CheckoutPageClient({
   const unitInfo =
     initialData.units.find((u) => u.slug === cart.unitSlug) ??
     initialData.units[0];
+  const isDeliveryAllowed = Boolean(
+    unitInfo?.deliveryEnabled && initialData.onlinePaymentEnabled,
+  );
+  const effectiveFulfillmentType: "pickup" | "delivery" = isDeliveryAllowed
+    ? fulfillmentType
+    : "pickup";
+  const effectivePaymentMode: "pay_at_store" | "online" =
+    effectiveFulfillmentType === "delivery"
+      ? "online"
+      : initialData.onlinePaymentEnabled
+        ? paymentMode
+        : "pay_at_store";
   const isCheckoutBlocked = quote
     ? !quote.unit.storeEnabled ||
       !quote.unit.checkoutEnabled ||
@@ -196,13 +217,32 @@ export function CheckoutPageClient({
       return;
     }
 
+    if (effectiveFulfillmentType === "delivery") {
+      if (deliveryState?.isQuoting) {
+        setSubmitError(
+          "Aguarde o cálculo do frete para o endereço selecionado.",
+        );
+        return;
+      }
+      if (!deliveryState?.quote?.eligible) {
+        setSubmitError(
+          "Informe um endereço elegível em Tubarão e calcule o frete antes de continuar.",
+        );
+        return;
+      }
+      if (!deliveryState.slot) {
+        setSubmitError("Selecione uma janela de entrega disponível.");
+        return;
+      }
+    }
+
     setSubmitting(true);
     const idempotencyKey = getOrCreateIdempotencyKey();
 
     const res = await placeOrderAction({
       unitSlug: cart.unitSlug,
-      fulfillmentType: "pickup",
-      paymentMode: initialData.onlinePixEnabled ? paymentMode : "pay_at_store",
+      fulfillmentType: effectiveFulfillmentType,
+      paymentMode: effectivePaymentMode,
       contact: {
         name: name.trim(),
         email: email.trim(),
@@ -218,6 +258,16 @@ export function CheckoutPageClient({
         qty: item.qty,
       })),
       idempotencyKey,
+      ...(effectiveFulfillmentType === "delivery" && deliveryState?.slot
+        ? {
+            delivery: {
+              ...(deliveryState.savedAddressId
+                ? { savedAddressId: deliveryState.savedAddressId }
+                : { address: deliveryState.address }),
+              slot: deliveryState.slot,
+            },
+          }
+        : {}),
       website,
     });
 
@@ -330,13 +380,19 @@ export function CheckoutPageClient({
                 Escolha como deseja receber
               </legend>
 
-              <label className="flex cursor-pointer items-start gap-3 rounded-lg border-2 border-brand-700 bg-brand-50/50 p-3">
+              <label
+                className={`flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border-2 p-3 ${
+                  effectiveFulfillmentType === "pickup"
+                    ? "border-brand-700 bg-brand-50/50"
+                    : "border-brand-200 bg-white"
+                }`}
+              >
                 <input
                   type="radio"
                   name="fulfillmentType"
                   value="pickup"
-                  checked
-                  readOnly
+                  checked={effectiveFulfillmentType === "pickup"}
+                  onChange={() => setFulfillmentType("pickup")}
                   className="mt-0.5 h-4 w-4 accent-brand-700"
                 />
                 <span className="space-y-0.5 text-sm">
@@ -350,25 +406,66 @@ export function CheckoutPageClient({
                 </span>
               </label>
 
-              <label className="flex cursor-not-allowed items-start gap-3 rounded-lg border border-brand-100 bg-surface/60 p-3 opacity-70">
-                <input
-                  type="radio"
-                  name="fulfillmentType"
-                  value="delivery"
-                  disabled
-                  className="mt-0.5 h-4 w-4"
-                />
-                <span className="space-y-0.5 text-sm">
-                  <span className="flex items-center gap-2 font-semibold text-ink-muted">
-                    <span>Entrega em Tubarão-SC</span>
-                    <Badge tone="neutral">Em breve</Badge>
+              {isDeliveryAllowed ? (
+                <label
+                  className={`flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border-2 p-3 ${
+                    effectiveFulfillmentType === "delivery"
+                      ? "border-brand-700 bg-brand-50/50"
+                      : "border-brand-200 bg-white"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="fulfillmentType"
+                    value="delivery"
+                    checked={effectiveFulfillmentType === "delivery"}
+                    onChange={() => {
+                      setFulfillmentType("delivery");
+                      setPaymentMode("online");
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-brand-700"
+                  />
+                  <span className="space-y-0.5 text-sm">
+                    <span className="block font-semibold text-ink">
+                      Entrega em Tubarão-SC
+                    </span>
+                    <span className="block text-xs text-ink-muted">
+                      Calcule o frete por CEP e escolha a janela de entrega.
+                      Exige pagamento online.
+                    </span>
                   </span>
-                  <span className="block text-xs text-ink-muted">
-                    A entrega local será liberada em breve.
+                </label>
+              ) : (
+                <label className="flex cursor-not-allowed items-start gap-3 rounded-lg border border-brand-100 bg-surface/60 p-3 opacity-70">
+                  <input
+                    type="radio"
+                    name="fulfillmentType"
+                    value="delivery"
+                    disabled
+                    className="mt-0.5 h-4 w-4"
+                  />
+                  <span className="space-y-0.5 text-sm">
+                    <span className="flex items-center gap-2 font-semibold text-ink-muted">
+                      <span>Entrega em Tubarão-SC</span>
+                      <Badge tone="neutral">Em breve</Badge>
+                    </span>
+                    <span className="block text-xs text-ink-muted">
+                      Entrega indisponível nesta unidade no momento.
+                    </span>
                   </span>
-                </span>
-              </label>
+                </label>
+              )}
             </fieldset>
+
+            {effectiveFulfillmentType === "delivery" && unitInfo && (
+              <DeliverySection
+                unitId={unitInfo.id}
+                subtotalCents={quote?.subtotalCents ?? 0}
+                savedAddresses={initialData.savedAddresses}
+                onChange={setDeliveryState}
+                slotRefreshKey={quoteTick}
+              />
+            )}
           </section>
 
           {/* Step 2: Contact */}
@@ -540,36 +637,38 @@ export function CheckoutPageClient({
 
             <fieldset className="space-y-2.5">
               <legend className="sr-only">Escolha a forma de pagamento</legend>
-              <label
-                className={`flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border-2 p-3 ${
-                  paymentMode === "pay_at_store"
-                    ? "border-brand-700 bg-brand-50/50"
-                    : "border-brand-200 bg-white"
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="paymentMode"
-                  value="pay_at_store"
-                  checked={paymentMode === "pay_at_store"}
-                  onChange={() => setPaymentMode("pay_at_store")}
-                  className="mt-0.5 h-4 w-4 accent-brand-700"
-                />
-                <span className="space-y-0.5 text-sm">
-                  <span className="block font-semibold text-ink">
-                    Pagar na loja
-                  </span>
-                  <span className="block text-xs text-ink-muted">
-                    Você paga no balcão ao retirar o pedido (dinheiro, Pix ou
-                    cartão).
-                  </span>
-                </span>
-              </label>
-
-              {initialData.onlinePixEnabled && (
+              {effectiveFulfillmentType === "pickup" && (
                 <label
                   className={`flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border-2 p-3 ${
-                    paymentMode === "online"
+                    effectivePaymentMode === "pay_at_store"
+                      ? "border-brand-700 bg-brand-50/50"
+                      : "border-brand-200 bg-white"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="paymentMode"
+                    value="pay_at_store"
+                    checked={effectivePaymentMode === "pay_at_store"}
+                    onChange={() => setPaymentMode("pay_at_store")}
+                    className="mt-0.5 h-4 w-4 accent-brand-700"
+                  />
+                  <span className="space-y-0.5 text-sm">
+                    <span className="block font-semibold text-ink">
+                      Pagar na loja
+                    </span>
+                    <span className="block text-xs text-ink-muted">
+                      Você paga no balcão ao retirar o pedido (dinheiro, Pix ou
+                      cartão).
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              {initialData.onlinePaymentEnabled && (
+                <label
+                  className={`flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border-2 p-3 ${
+                    effectivePaymentMode === "online"
                       ? "border-brand-700 bg-brand-50/50"
                       : "border-brand-200 bg-white"
                   }`}
@@ -578,17 +677,22 @@ export function CheckoutPageClient({
                     type="radio"
                     name="paymentMode"
                     value="online"
-                    checked={paymentMode === "online"}
+                    checked={effectivePaymentMode === "online"}
                     onChange={() => setPaymentMode("online")}
                     className="mt-0.5 h-4 w-4 accent-brand-700"
                   />
                   <span className="space-y-0.5 text-sm">
                     <span className="block font-semibold text-ink">
-                      Pagar online (Pix)
+                      {initialData.onlinePixEnabled
+                        ? "Pagar online (Pix / Cartão)"
+                        : "Pagar online (Cartão)"}
                     </span>
                     <span className="block text-xs text-ink-muted">
                       Após a loja confirmar os itens em estoque, você receberá
-                      um link seguro para pagar com Pix.
+                      um link seguro para pagar online.
+                      {effectiveFulfillmentType === "delivery"
+                        ? " Pedidos para entrega exigem pagamento online."
+                        : ""}
                     </span>
                   </span>
                 </label>
@@ -709,7 +813,9 @@ export function CheckoutPageClient({
                 submitting ||
                 loadingQuote ||
                 isCheckoutBlocked ||
-                Boolean(quote && !quote.canCheckout)
+                Boolean(quote && !quote.canCheckout) ||
+                (effectiveFulfillmentType === "delivery" &&
+                  Boolean(deliveryState?.isQuoting))
               }
               className="w-full"
             >
@@ -758,14 +864,38 @@ export function CheckoutPageClient({
                     {formatBrl(cents(quote.subtotalCents))}
                   </dd>
                 </div>
-                <div className="flex justify-between">
-                  <dt className="text-ink-muted">Retirada</dt>
-                  <dd className="font-semibold text-brand-700">Grátis</dd>
-                </div>
+                {effectiveFulfillmentType === "delivery" ? (
+                  <div className="flex justify-between">
+                    <dt className="text-ink-muted">Frete</dt>
+                    <dd className="font-semibold text-brand-700">
+                      {deliveryState?.isQuoting
+                        ? "Calculando..."
+                        : deliveryState?.quote?.eligible
+                          ? deliveryState.quote.freeDelivery ||
+                            deliveryState.quote.feeCents === 0
+                            ? "Grátis"
+                            : formatBrl(cents(deliveryState.quote.feeCents))
+                          : "A calcular"}
+                    </dd>
+                  </div>
+                ) : (
+                  <div className="flex justify-between">
+                    <dt className="text-ink-muted">Retirada</dt>
+                    <dd className="font-semibold text-brand-700">Grátis</dd>
+                  </div>
+                )}
                 <div className="flex justify-between border-t border-brand-100 pt-2 text-base font-bold text-ink">
                   <dt>Total</dt>
                   <dd className="text-brand-800">
-                    {formatBrl(cents(quote.totalCents))}
+                    {formatBrl(
+                      cents(
+                        quote.subtotalCents +
+                          (effectiveFulfillmentType === "delivery" &&
+                          deliveryState?.quote?.eligible
+                            ? deliveryState.quote.feeCents
+                            : 0),
+                      ),
+                    )}
                   </dd>
                 </div>
               </dl>

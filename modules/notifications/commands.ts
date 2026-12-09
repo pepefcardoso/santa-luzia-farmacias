@@ -9,6 +9,7 @@ import { cents, formatBrl } from "@/lib/money";
 import { consume, type RateLimitOptions } from "@/lib/rate-limit";
 import { err, isErr, ok, type Result } from "@/lib/result";
 import { formatDateTimeBr, systemClock, type Clock } from "@/lib/time";
+import { formatDeliverySlotLabel } from "@/modules/fulfillment/dto";
 import type { Actor } from "@/modules/identity/queries";
 import { defaultJobQueue } from "@/modules/jobs/commands";
 import type { JobQueue } from "@/modules/jobs/dto";
@@ -263,7 +264,12 @@ export interface OrderEmailHandlerContext {
   unitPhone: string;
   contactName: string;
   contactEmail: string;
+  fulfillmentType?: "pickup" | "delivery";
+  shippingCents?: number;
   totalCents: number;
+  deliveryAddressMasked?: string | null;
+  deliverySlotStart?: string | null;
+  deliverySlotEnd?: string | null;
   pickupHoldHours: number;
   expiresAt?: string | null;
   reasonLabel: string | null;
@@ -411,6 +417,33 @@ export function registerOrderEmailJobHandler(
 
       const legalFooter = await deps.getLegalFooterText();
       const totalBrl = formatBrl(cents(ctx.totalCents));
+      const deliveryEmailFields =
+        ctx.fulfillmentType === "delivery"
+          ? {
+              fulfillmentType: "delivery" as const,
+              ...(typeof ctx.shippingCents === "number"
+                ? {
+                    shippingBrl:
+                      ctx.shippingCents === 0
+                        ? "Grátis"
+                        : formatBrl(cents(ctx.shippingCents)),
+                  }
+                : {}),
+              ...(ctx.deliveryAddressMasked
+                ? { deliveryAddressMasked: ctx.deliveryAddressMasked }
+                : {}),
+              ...(ctx.deliverySlotStart && ctx.deliverySlotEnd
+                ? {
+                    deliverySlotLabel: formatDeliverySlotLabel(
+                      ctx.deliverySlotStart,
+                      ctx.deliverySlotEnd,
+                    ),
+                  }
+                : {}),
+            }
+          : ctx.fulfillmentType === "pickup"
+            ? { fulfillmentType: "pickup" as const }
+            : {};
 
       if (
         payload.template === "order.staff_new" ||
@@ -449,6 +482,7 @@ export function registerOrderEmailJobHandler(
                 unitName: ctx.unitName,
                 unitPhone: ctx.unitPhone,
                 pickupHoldHours: ctx.pickupHoldHours,
+                ...deliveryEmailFields,
                 actionPath: internalActionPath,
                 legalFooter,
               },
@@ -486,6 +520,7 @@ export function registerOrderEmailJobHandler(
             unitName: ctx.unitName,
             unitPhone: ctx.unitPhone,
             pickupHoldHours: ctx.pickupHoldHours,
+            ...deliveryEmailFields,
             ...(paymentLinkDeadline ? { paymentLinkDeadline } : {}),
             ...(ctx.reasonLabel ? { reasonLabel: ctx.reasonLabel } : {}),
             actionPath,

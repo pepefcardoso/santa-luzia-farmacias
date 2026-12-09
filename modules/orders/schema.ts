@@ -1,5 +1,6 @@
 import { desc, sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   customType,
   index,
@@ -113,6 +114,7 @@ export const order = pgTable(
     deliveryDistanceM: integer("delivery_distance_m"),
     deliverySlotStart: timestamp("delivery_slot_start", { withTimezone: true }),
     deliverySlotEnd: timestamp("delivery_slot_end", { withTimezone: true }),
+    deliveryApprox: boolean("delivery_approx").notNull().default(false),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),

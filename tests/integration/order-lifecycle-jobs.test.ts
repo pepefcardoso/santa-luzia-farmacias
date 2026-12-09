@@ -315,14 +315,13 @@ describe.skipIf(!hasDatabase)(
         onHand: 5,
       });
       const staff = makeStaff("attendant", [unitId]);
-      const queue = createJobQueue();
+      const clock = makeFixedClock("2026-12-07T13:00:00.000Z"); // Mon 10:00 BRT
+      const queue = createJobQueue({ clock });
       const transport = new MemoryTransport();
       wireOrderEmailHandler(queue, {
         db: ctx.appDb,
         sendEmailDeps: { transport, from: "loja@santaluzia.test" },
       });
-
-      const clock = makeFixedClock("2026-12-07T13:00:00.000Z"); // Mon 10:00 BRT
       const created = await createOrder(
         { realm: "anon" },
         {
@@ -515,14 +514,13 @@ describe.skipIf(!hasDatabase)(
         db: ctx.appDb,
       });
 
-      const queue = createJobQueue();
+      const clock = makeFixedClock("2026-12-07T13:00:00.000Z");
+      const queue = createJobQueue({ clock });
       const transport = new MemoryTransport();
       wireOrderEmailHandler(queue, {
         db: ctx.appDb,
         sendEmailDeps: { transport, from: "loja@santaluzia.test" },
       });
-
-      const clock = makeFixedClock("2026-12-07T13:00:00.000Z");
 
       // 1. Unpaid pay_at_store order -> READY (qty 2 deducted from on_hand: 10 -> 8)
       const unpaid = await createOrder(
@@ -962,16 +960,15 @@ describe.skipIf(!hasDatabase)(
         admin,
       );
 
-      const queue = createJobQueue();
+      const now = new Date("2026-12-20T06:35:00.000Z"); // 03:35 BRT (past 03:30 dailyAt)
+      const clock = makeFixedClock(now.toISOString());
+      const queue = createJobQueue({ clock });
       wireOrderEmailHandler(queue, { db: ctx.appDb });
       registerLifecycleJobs(queue, {
         db: ctx.appDb,
         uploadsDir: tempUploadsDir,
         batchSize: 2,
       });
-
-      const now = new Date("2026-12-20T06:35:00.000Z"); // 03:35 BRT (past 03:30 dailyAt)
-      const clock = makeFixedClock(now.toISOString());
 
       // Seed an order to attach access tokens
       const created = await createOrder(
