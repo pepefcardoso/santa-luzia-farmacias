@@ -22,6 +22,7 @@ import {
   confirmDeliverySlotBooking,
   reacquireDeliverySlotBooking,
   releaseDeliverySlotBooking,
+  rescheduleDeliverySlotBooking,
   reserveDeliverySlot,
 } from "@/modules/fulfillment/commands";
 import { deliveryAddressSnapshotSchema } from "@/modules/fulfillment/dto";
@@ -61,14 +62,18 @@ import {
   createOrderInputSchema,
   formatCpf,
   getPreviousFiscalStatus,
+  isReschedulableDeliveryStatus,
   markOrderEnteredInputSchema,
   markOrderInvoicedInputSchema,
   normalizeCpf,
   normalizeNfeAccessKey,
+  optionalDeliveryNoteSchema,
   placeOrderInputSchema,
   PUBLIC_ORDER_ID_REGEX,
+  recordDeliveryAttemptFailedInputSchema,
   recordStorePaymentInputSchema,
   rejectOrderInputSchema,
+  rescheduleDeliveryInputSchema,
   revealOrderCpfInputSchema,
   revertOrderFiscalInputSchema,
   reviseOrderInputSchema,
@@ -85,8 +90,12 @@ import {
   type OrderStatus,
   type OrderViewer,
   type PlaceOrderResultDto,
+  type RecordDeliveryAttemptFailedInput,
+  type RecordDeliveryAttemptFailedResult,
   type RecordStorePaymentInput,
   type RejectOrderInput,
+  type RescheduleDeliveryInput,
+  type RescheduleDeliveryResult,
   type RevealOrderCpfInput,
   type RevealedOrderCpfDto,
   type RevertOrderFiscalInput,
@@ -1440,8 +1449,22 @@ async function markFulfillmentCommitted(
   actor: OrderActor,
   orderId: string,
   targetStatus: "READY" | "OUT_FOR_DELIVERY",
-  deps?: OrderCommandDeps,
+  deps?: OrderCommandDeps & { dispatchNote?: string },
 ): Promise<Result<MarkReadyResult, OrderError>> {
+  let cleanDispatchNote: string | undefined;
+  if (deps?.dispatchNote !== undefined) {
+    const parsedNote = optionalDeliveryNoteSchema.safeParse(deps.dispatchNote);
+    if (!parsedNote.success) {
+      return err({
+        code: "ValidationError",
+        message:
+          parsedNote.error.issues[0]?.message ??
+          "Observação de entrega inválida.",
+      });
+    }
+    cleanDispatchNote = parsedNote.data;
+  }
+
   const db = deps?.db ?? getDb();
   const now = (deps?.clock ?? systemClock).now();
 
@@ -1488,6 +1511,13 @@ async function markFulfillmentCommitted(
     }
 
     const hasShortfall = committed.value.shortfall.length > 0;
+    const historyNote =
+      targetStatus === "OUT_FOR_DELIVERY"
+        ? (cleanDispatchNote ?? (hasShortfall ? "shortfall" : null))
+        : hasShortfall
+          ? "shortfall"
+          : null;
+
     const transitioned = await transitionOrderRow(
       tx,
       current,
@@ -1496,12 +1526,15 @@ async function markFulfillmentCommitted(
       now,
       {
         patch: { readyAt: now },
-        historyNote: hasShortfall ? "shortfall" : null,
+        historyNote,
         auditAction:
           targetStatus === "READY"
             ? "order.mark_ready"
             : "order.mark_out_for_delivery",
-        auditExtra: { hasShortfall },
+        auditExtra:
+          targetStatus === "OUT_FOR_DELIVERY"
+            ? { hasShortfall, hasDispatchNote: Boolean(cleanDispatchNote) }
+            : { hasShortfall },
       },
     );
     if (isErr(transitioned)) return transitioned;
@@ -1547,13 +1580,284 @@ export async function markReady(
 
 /**
  * Transitions `PREPARING -> OUT_FOR_DELIVERY` (delivery) and commits stock reservations.
+ * Accepts an optional staff-only `dispatchNote` (≤ 100 chars, trimmed, no control chars; F3d-04 Decision b)
+ * stored strictly in `order_status_history.note` (never in audit_log, domain_event, or customer e-mail).
  */
 export async function markOutForDelivery(
   actor: OrderActor,
   orderId: string,
-  deps?: OrderCommandDeps,
+  deps?: OrderCommandDeps & { dispatchNote?: string },
 ): Promise<Result<MarkReadyResult, OrderError>> {
   return markFulfillmentCommitted(actor, orderId, "OUT_FOR_DELIVERY", deps);
+}
+
+/**
+ * Records a failed delivery attempt on an `OUT_FOR_DELIVERY` delivery order (F3d-04 AC-3, Decision d).
+ *
+ * - Keeps `order.status === "OUT_FOR_DELIVERY"` (event, NOT a status transition).
+ * - Stores the staff-only note in `order_status_history` (`OUT_FOR_DELIVERY -> OUT_FOR_DELIVERY`,
+ *   excluded from the public tracking timeline).
+ * - Writes PII-free `audit_log` (`order.delivery_attempt_failed`) and PII-free `domain_event`
+ *   (`order.delivery_attempt_failed`) with the derived attempt count.
+ * - Does NOT send any e-mail to the customer.
+ */
+export async function recordDeliveryAttemptFailed(
+  actor: OrderActor,
+  rawInput: RecordDeliveryAttemptFailedInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<RecordDeliveryAttemptFailedResult, OrderError>> {
+  const parsed = recordDeliveryAttemptFailedInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ??
+        "Dados de tentativa de entrega inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.update_fulfillment",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: input.expectedStatus ?? deps?.expectedStatus,
+      expectedRevision: input.expectedRevision ?? deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
+    if (
+      current.fulfillmentType !== "delivery" ||
+      current.status !== "OUT_FOR_DELIVERY"
+    ) {
+      return err({
+        code: "InvalidTransition",
+        message:
+          "Tentativa de entrega não concluída só pode ser registrada em pedidos de entrega com status 'Saiu para entrega'.",
+      });
+    }
+
+    const [countRow] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(orderStatusHistory)
+      .where(
+        and(
+          eq(orderStatusHistory.orderId, current.id),
+          eq(orderStatusHistory.fromStatus, "OUT_FOR_DELIVERY"),
+          eq(orderStatusHistory.toStatus, "OUT_FOR_DELIVERY"),
+        ),
+      );
+    const attemptCount = Number(countRow?.count ?? 0) + 1;
+
+    const meta = getOrderActorMeta(actor);
+    await tx.insert(orderStatusHistory).values({
+      orderId: current.id,
+      fromStatus: "OUT_FOR_DELIVERY",
+      toStatus: "OUT_FOR_DELIVERY",
+      actorType: meta.actorType,
+      actorId: meta.actorId,
+      note: input.note,
+      createdAt: now,
+    });
+
+    await tx
+      .update(order)
+      .set({ updatedAt: now })
+      .where(eq(order.id, current.id));
+
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.delivery_attempt_failed",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        orderId: current.id,
+        status: current.status,
+        attemptCount,
+      },
+    });
+
+    await emitOrderEvent(tx, {
+      type: "order.delivery_attempt_failed",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        attemptCount,
+      },
+    });
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok({
+      order: mapOrder({ ...current, updatedAt: now }, items),
+      attemptCount,
+    });
+  });
+}
+
+/**
+ * Reschedules a delivery order to a new delivery slot in a single transaction (F3d-04 AC-2, Decision e).
+ *
+ * - Requires `order.update_fulfillment` (atendente+) on the order's unit (cross-unit -> `NotFound`).
+ * - Allowed only for delivery orders in `RESCHEDULABLE_DELIVERY_STATUSES` (refuses `OUT_FOR_DELIVERY`
+ *   and terminal/cancelled statuses).
+ * - Delegates slot revalidation, deadlock-free dual advisory locking, and atomic swap to
+ *   `rescheduleDeliverySlotBooking` in `modules/fulfillment/commands`.
+ * - Records PII-free `audit_log` (`order.rescheduled`), emits `order.rescheduled` domain event,
+ *   and enqueues idempotent `order.rescheduled` e-mail (never sent when slot didn't change).
+ */
+export async function rescheduleDelivery(
+  actor: OrderActor,
+  rawInput: RescheduleDeliveryInput,
+  deps?: OrderCommandDeps,
+): Promise<Result<RescheduleDeliveryResult, OrderError>> {
+  const parsed = rescheduleDeliveryInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "ValidationError",
+      message:
+        parsed.error.issues[0]?.message ??
+        "Dados de reagendamento inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+
+  return db.transaction(async (tx) => {
+    const current = await lockOrderForUpdate(tx, input.orderId);
+    if (!current) {
+      return err({ code: "NotFound", message: "Pedido não encontrado." });
+    }
+
+    const authz = authorizeStaffOrderAction(
+      actor,
+      "order.update_fulfillment",
+      current.unitId,
+    );
+    if (isErr(authz)) return authz;
+
+    const lockCheck = await checkOptimisticLock(tx, current, {
+      expectedStatus: input.expectedStatus ?? deps?.expectedStatus,
+      expectedRevision: input.expectedRevision ?? deps?.expectedRevision,
+    });
+    if (isErr(lockCheck)) return lockCheck;
+
+    if (current.fulfillmentType !== "delivery") {
+      return err({
+        code: "ValidationError",
+        message: "Apenas pedidos de entrega possuem janela para reagendamento.",
+      });
+    }
+
+    if (!isReschedulableDeliveryStatus(current.status)) {
+      return err({
+        code: "InvalidTransition",
+        message: `Não é possível reagendar a entrega quando o pedido está em "${current.status}".`,
+      });
+    }
+
+    const slotRes = await rescheduleDeliverySlotBooking(tx, {
+      orderId: current.id,
+      unitId: current.unitId,
+      slotDate: input.slot.date,
+      starts: input.slot.starts,
+      ends: input.slot.ends,
+      now,
+    });
+
+    if (isErr(slotRes)) {
+      return err({
+        code:
+          slotRes.error.code === "SAME_SLOT"
+            ? "ValidationError"
+            : "SlotUnavailable",
+        message: slotRes.error.message,
+      });
+    }
+
+    const previousSlotStart = current.deliverySlotStart
+      ? current.deliverySlotStart.toISOString()
+      : null;
+    const previousSlotEnd = current.deliverySlotEnd
+      ? current.deliverySlotEnd.toISOString()
+      : null;
+    const newSlotStart = slotRes.value.newSlot.startsAt;
+    const newSlotEnd = slotRes.value.newSlot.endsAt;
+
+    const [updated] = await tx
+      .update(order)
+      .set({
+        deliverySlotStart: newSlotStart,
+        deliverySlotEnd: newSlotEnd,
+        updatedAt: now,
+      })
+      .where(eq(order.id, current.id))
+      .returning();
+
+    const meta = getOrderActorMeta(actor);
+    await recordAudit(tx, {
+      actor: { id: meta.actorId, role: meta.auditRole },
+      action: "order.rescheduled",
+      entityType: "order",
+      entityId: current.id,
+      unitId: current.unitId,
+      payload: {
+        orderId: current.id,
+        fromSlotStart: previousSlotStart,
+        fromSlotEnd: previousSlotEnd,
+        toSlotStart: newSlotStart.toISOString(),
+        toSlotEnd: newSlotEnd.toISOString(),
+      },
+    });
+
+    await emitOrderEvent(tx, {
+      type: "order.rescheduled",
+      orderId: current.id,
+      payload: {
+        unitId: current.unitId,
+        fromSlotStart: previousSlotStart,
+        fromSlotEnd: previousSlotEnd,
+        toSlotStart: newSlotStart.toISOString(),
+        toSlotEnd: newSlotEnd.toISOString(),
+      },
+    });
+
+    const dedupeKey = `email:order.rescheduled:${current.id}:${slotRes.value.newSlot.slotDate}:${slotRes.value.newSlot.starts}-${slotRes.value.newSlot.ends}`;
+    await enqueueOrderEmail(
+      tx,
+      {
+        template: "order.rescheduled",
+        orderId: current.id,
+        revision: current.revision,
+        dedupeKey,
+      },
+      deps?.jobQueue,
+    );
+
+    const items = await loadOrderItems(tx, current.id);
+    return ok({
+      order: mapOrder(updated!, items),
+      previousSlotStart,
+      previousSlotEnd,
+      newSlotStart: newSlotStart.toISOString(),
+      newSlotEnd: newSlotEnd.toISOString(),
+    });
+  });
 }
 
 /**

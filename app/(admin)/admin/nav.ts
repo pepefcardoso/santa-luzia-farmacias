@@ -18,6 +18,13 @@ const ALL_ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     implemented: true,
   },
   {
+    id: "deliveries",
+    label: "Entregas",
+    href: "/admin/entregas",
+    requiredAction: "order.view_unit",
+    implemented: true,
+  },
+  {
     id: "payment-pendencies",
     label: "Pendências",
     href: "/admin/pagamentos/pendencias",

@@ -18,9 +18,13 @@ import {
 import { cents, formatBrl } from "@/lib/money";
 import { isErr } from "@/lib/result";
 import { formatDateTimeBr } from "@/lib/time";
+import { formatDeliverySlotLabel } from "@/modules/fulfillment/dto";
 import type { InsufficientStockItem } from "@/modules/inventory/dto";
 import {
+  DELIVERY_NOTE_MAX_LENGTH,
   FISCAL_STATUS_LABELS_PT,
+  formatDistancePt,
+  formatFullDeliveryAddress,
   FULFILLMENT_TYPE_LABELS_PT,
   ORDER_REASON_CODES,
   ORDER_REASON_LABELS_PT,
@@ -39,9 +43,13 @@ import {
   cancelOrderAction,
   completeOrderAction,
   confirmOrderAction,
+  getAvailableSlotsForRescheduleAction,
+  markOutForDeliveryAction,
   markReadyAction,
+  recordDeliveryAttemptFailedAction,
   rejectOrderAction,
   reopenOrderAction,
+  rescheduleDeliveryAction,
   resendPaymentLinkEmailAction,
   reviseOrderAction,
   startPreparingAction,
@@ -56,6 +64,9 @@ type ActiveModal =
   | "revise_and_confirm"
   | "reject"
   | "ready"
+  | "out_for_delivery"
+  | "attempt_failed"
+  | "reschedule"
   | "complete"
   | "cancel"
   | "reopen";
@@ -153,6 +164,18 @@ export function OrderDetailClient({
   const [amountInput, setAmountInput] = useState(() =>
     formatCentsForInput(order.totalCents),
   );
+  const [dispatchNote, setDispatchNote] = useState("");
+  const [attemptNote, setAttemptNote] = useState("");
+  const [rescheduleSlots, setRescheduleSlots] = useState<
+    Array<{
+      date: string;
+      starts: string;
+      ends: string;
+      remainingCapacity: number;
+    }>
+  >([]);
+  const [loadingRescheduleSlots, setLoadingRescheduleSlots] = useState(false);
+  const [selectedSlotKey, setSelectedSlotKey] = useState("");
 
   const adjustments = useMemo(() => {
     return order.items
@@ -198,6 +221,17 @@ export function OrderDetailClient({
     }> = [];
 
     for (const h of order.history) {
+      if (h.entryKind === "delivery_attempt_failed") {
+        entries.push({
+          key: `h-${h.id}`,
+          createdAt: h.createdAt,
+          title: `Tentativa de entrega #${h.attemptNumber ?? 1} não concluída`,
+          subtitle: `Por ${h.actorName} (mantido em Saiu para entrega)`,
+          details: h.note ? [`Observação: ${h.note}`] : undefined,
+          kind: "status",
+        });
+        continue;
+      }
       const fromLabel = h.fromStatus
         ? ORDER_STATUS_LABELS_PT[h.fromStatus]
         : "Criação";
@@ -391,6 +425,108 @@ export function OrderDetailClient({
     });
   };
 
+  const handleMarkOutForDelivery = () => {
+    clearAlerts();
+    startTransition(async () => {
+      const res = await markOutForDeliveryAction({
+        orderId: order.id,
+        orderNumber: order.number,
+        expectedStatus: order.status,
+        expectedRevision: order.revision,
+        dispatchNote: dispatchNote.trim() || undefined,
+      });
+      if (isErr(res)) {
+        handleActionError(res.error);
+        return;
+      }
+      setActiveModal(null);
+      setDispatchNote("");
+      const hasShortfall = res.value.shortfall.length > 0;
+      setFeedback({
+        tone: "brand",
+        message: hasShortfall
+          ? "Pedido despachado para entrega, com aviso de divergência de saldo na baixa."
+          : "Pedido despachado para entrega e estoque baixado.",
+      });
+      router.refresh();
+    });
+  };
+
+  const handleRecordAttemptFailed = () => {
+    clearAlerts();
+    startTransition(async () => {
+      const res = await recordDeliveryAttemptFailedAction({
+        orderId: order.id,
+        orderNumber: order.number,
+        expectedStatus: order.status,
+        expectedRevision: order.revision,
+        note: attemptNote,
+      });
+      if (isErr(res)) {
+        handleActionError(res.error);
+        return;
+      }
+      setActiveModal(null);
+      setAttemptNote("");
+      setFeedback({
+        tone: "brand",
+        message: `Tentativa #${res.value.attemptCount} registrada. O pedido segue em "Saiu para entrega".`,
+      });
+      router.refresh();
+    });
+  };
+
+  const openRescheduleModal = () => {
+    clearAlerts();
+    setSelectedSlotKey("");
+    setRescheduleSlots([]);
+    setLoadingRescheduleSlots(true);
+    setActiveModal("reschedule");
+    startTransition(async () => {
+      const res = await getAvailableSlotsForRescheduleAction({
+        unitId: order.unitId,
+      });
+      setLoadingRescheduleSlots(false);
+      if (isErr(res)) {
+        handleActionError(res.error);
+        return;
+      }
+      setRescheduleSlots(res.value.slots);
+      if (res.value.slots.length > 0) {
+        const first = res.value.slots[0]!;
+        setSelectedSlotKey(`${first.date}|${first.starts}|${first.ends}`);
+      }
+    });
+  };
+
+  const handleReschedule = () => {
+    if (!selectedSlotKey) return;
+    const [slotDate, starts, ends] = selectedSlotKey.split("|");
+    if (!slotDate || !starts || !ends) return;
+    clearAlerts();
+    startTransition(async () => {
+      const res = await rescheduleDeliveryAction({
+        orderId: order.id,
+        orderNumber: order.number,
+        expectedStatus: order.status,
+        expectedRevision: order.revision,
+        slotDate,
+        starts,
+        ends,
+      });
+      if (isErr(res)) {
+        handleActionError(res.error);
+        return;
+      }
+      setActiveModal(null);
+      setFeedback({
+        tone: "brand",
+        message: "Janela de entrega reagendada e cliente notificado por e-mail.",
+      });
+      router.refresh();
+    });
+  };
+
   const handleComplete = () => {
     clearAlerts();
     const needsStorePayment =
@@ -496,12 +632,22 @@ export function OrderDetailClient({
           >
             ← Voltar à fila de pedidos
           </Link>
-          <Link
-            href={`/admin/pedidos/${order.number}/separacao`}
-            className="inline-flex min-h-[44px] items-center rounded-lg border border-brand-200 bg-white px-3.5 py-2 text-sm font-semibold text-ink hover:bg-brand-50"
-          >
-            Imprimir separação
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            {order.fulfillmentType === "delivery" && (
+              <Link
+                href={`/admin/pedidos/${order.number}/entrega`}
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-brand-700 bg-brand-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-brand-800"
+              >
+                Ficha de entrega
+              </Link>
+            )}
+            <Link
+              href={`/admin/pedidos/${order.number}/separacao`}
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-brand-200 bg-white px-3.5 py-2 text-sm font-semibold text-ink hover:bg-brand-50"
+            >
+              Imprimir separação
+            </Link>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -591,6 +737,46 @@ export function OrderDetailClient({
               }}
             >
               Pronto
+            </Button>
+          )}
+          {allowedActions.canMarkOutForDelivery && (
+            <Button
+              type="button"
+              className="min-h-[44px]"
+              disabled={isPending}
+              onClick={() => {
+                clearAlerts();
+                setDispatchNote("");
+                setActiveModal("out_for_delivery");
+              }}
+            >
+              Saiu para entrega
+            </Button>
+          )}
+          {allowedActions.canRecordDeliveryAttemptFailed && (
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-[44px]"
+              disabled={isPending}
+              onClick={() => {
+                clearAlerts();
+                setAttemptNote("");
+                setActiveModal("attempt_failed");
+              }}
+            >
+              Entrega não concluída
+            </Button>
+          )}
+          {allowedActions.canRescheduleDelivery && (
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-[44px]"
+              disabled={isPending}
+              onClick={openRescheduleModal}
+            >
+              Reagendar janela
             </Button>
           )}
           {allowedActions.canComplete && (
@@ -1038,6 +1224,83 @@ export function OrderDetailClient({
             </dl>
           </section>
 
+          {order.fulfillmentType === "delivery" && (() => {
+            const addr = formatFullDeliveryAddress(order.deliveryAddress);
+            const dist = formatDistancePt(order.deliveryDistanceM);
+            const slotLabel =
+              order.deliverySlotStart && order.deliverySlotEnd
+                ? formatDeliverySlotLabel(
+                    order.deliverySlotStart,
+                    order.deliverySlotEnd,
+                  )
+                : null;
+            return (
+              <section className="rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-base font-bold text-ink">
+                    Dados de entrega
+                  </h2>
+                  {order.deliveryApprox && (
+                    <Badge tone="warning">Distância estimada</Badge>
+                  )}
+                </div>
+                <dl className="mt-3 space-y-2 text-sm">
+                  {slotLabel && (
+                    <div>
+                      <dt className="text-xs text-ink-muted">Janela</dt>
+                      <dd className="font-semibold text-ink">{slotLabel}</dd>
+                    </div>
+                  )}
+                  {addr && (
+                    <div>
+                      <dt className="text-xs text-ink-muted">Endereço</dt>
+                      <dd className="font-semibold text-ink">{addr.line1}</dd>
+                      {addr.line2 && (
+                        <dd className="text-xs text-ink-muted">{addr.line2}</dd>
+                      )}
+                      {addr.reference && (
+                        <dd className="mt-1 text-xs text-ink">
+                          <span className="font-semibold">Ref.:</span>{" "}
+                          {addr.reference}
+                        </dd>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <dt className="text-ink-muted">Distância</dt>
+                    <dd className="font-semibold text-ink">{dist ?? "—"}</dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-ink-muted">Frete</dt>
+                    <dd className="font-semibold text-ink">
+                      {order.shippingCents === 0
+                        ? "Grátis"
+                        : formatCents(order.shippingCents)}
+                    </dd>
+                  </div>
+                  {order.dispatchNote && (
+                    <div>
+                      <dt className="text-xs text-ink-muted">
+                        Observação do despacho (equipe)
+                      </dt>
+                      <dd className="text-ink">{order.dispatchNote}</dd>
+                    </div>
+                  )}
+                  {order.deliveryAttemptsCount > 0 && (
+                    <div>
+                      <dt className="text-xs text-ink-muted">
+                        Tentativas falhas
+                      </dt>
+                      <dd className="font-semibold text-accent-900">
+                        {order.deliveryAttemptsCount}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              </section>
+            );
+          })()}
+
           <section className="rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
             <h2 className="font-display text-base font-bold text-ink">
               Contato do cliente
@@ -1474,6 +1737,160 @@ export function OrderDetailClient({
               onClick={handleReopen}
             >
               {isPending ? "Reabrindo..." : "Confirmar reabertura"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Modal: Saiu para entrega */}
+      <Dialog
+        open={activeModal === "out_for_delivery"}
+        onClose={() => setActiveModal(null)}
+        title={`Saiu para entrega — ${order.number}`}
+      >
+        <div className="space-y-4 text-sm">
+          <p className="text-ink">
+            Ao confirmar, o estoque será baixado, o status mudará para{" "}
+            <strong>Saiu para entrega</strong> e o cliente receberá um e-mail de
+            aviso (sem a observação interna).
+          </p>
+          <FormField
+            id="order-dispatch-note"
+            label="Observação interna (opcional, máx. 100 caracteres)"
+            hint="Ex.: nome ou telefone do motoboy. Visível apenas para a equipe."
+          >
+            <Input
+              id="order-dispatch-note"
+              value={dispatchNote}
+              maxLength={DELIVERY_NOTE_MAX_LENGTH}
+              onChange={(e) => setDispatchNote(e.target.value)}
+              placeholder="Ex.: Motoboy João"
+              className="min-h-[44px]"
+            />
+          </FormField>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-[44px]"
+              onClick={() => setActiveModal(null)}
+            >
+              Voltar
+            </Button>
+            <Button
+              type="button"
+              className="min-h-[44px]"
+              disabled={isPending}
+              onClick={handleMarkOutForDelivery}
+            >
+              {isPending ? "Despachando..." : "Confirmar saída"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Modal: Entrega não concluída */}
+      <Dialog
+        open={activeModal === "attempt_failed"}
+        onClose={() => setActiveModal(null)}
+        title={`Entrega não concluída — ${order.number}`}
+      >
+        <div className="space-y-4 text-sm">
+          <p className="text-ink">
+            O pedido permanece em <strong>Saiu para entrega</strong>. A nota
+            fica visível apenas para a equipe.
+          </p>
+          <FormField
+            id="order-attempt-note"
+            label="Motivo / observação da tentativa (obrigatório, máx. 100 caracteres)"
+          >
+            <Textarea
+              id="order-attempt-note"
+              value={attemptNote}
+              maxLength={DELIVERY_NOTE_MAX_LENGTH}
+              rows={3}
+              onChange={(e) => setAttemptNote(e.target.value)}
+              placeholder="Ex.: Portão fechado, sem resposta no telefone"
+            />
+          </FormField>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-[44px]"
+              onClick={() => setActiveModal(null)}
+            >
+              Voltar
+            </Button>
+            <Button
+              type="button"
+              className="min-h-[44px]"
+              disabled={isPending || attemptNote.trim().length === 0}
+              onClick={handleRecordAttemptFailed}
+            >
+              {isPending ? "Registrando..." : "Registrar tentativa"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Modal: Reagendar janela */}
+      <Dialog
+        open={activeModal === "reschedule"}
+        onClose={() => setActiveModal(null)}
+        title={`Reagendar janela — ${order.number}`}
+      >
+        <div className="space-y-4 text-sm">
+          <p className="text-ink">
+            Selecione uma nova janela disponível. A vaga anterior será liberada
+            e o cliente será notificado por e-mail.
+          </p>
+          {loadingRescheduleSlots ? (
+            <p className="text-ink-muted">Carregando janelas disponíveis...</p>
+          ) : rescheduleSlots.length === 0 ? (
+            <p className="text-accent-900">
+              Nenhuma janela disponível nos próximos dias para esta unidade.
+            </p>
+          ) : (
+            <FormField id="order-reschedule-slot" label="Nova janela">
+              <Select
+                id="order-reschedule-slot"
+                value={selectedSlotKey}
+                onChange={(e) => setSelectedSlotKey(e.target.value)}
+                className="min-h-[44px]"
+              >
+                {rescheduleSlots.map((slot) => {
+                  const key = `${slot.date}|${slot.starts}|${slot.ends}`;
+                  const [y, m, d] = slot.date.split("-");
+                  return (
+                    <option key={key} value={key}>
+                      {d}/{m}/{y} · {slot.starts}–{slot.ends} (
+                      {slot.remainingCapacity}{" "}
+                      {slot.remainingCapacity === 1 ? "vaga" : "vagas"})
+                    </option>
+                  );
+                })}
+              </Select>
+            </FormField>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-[44px]"
+              onClick={() => setActiveModal(null)}
+            >
+              Voltar
+            </Button>
+            <Button
+              type="button"
+              className="min-h-[44px]"
+              disabled={
+                isPending || loadingRescheduleSlots || !selectedSlotKey
+              }
+              onClick={handleReschedule}
+            >
+              {isPending ? "Reagendando..." : "Confirmar reagendamento"}
             </Button>
           </div>
         </div>

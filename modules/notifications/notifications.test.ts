@@ -395,4 +395,42 @@ describe("F1-02: transactional email (transport, templates, env)", () => {
       expect(rendered.html).toContain("11.222.333/0001-81");
     }
   });
+
+  it("F3d-04 AC-6: order.out_for_delivery and order.rescheduled include masked address and slot without product names or internal notes", () => {
+    const fakeToken = "B".repeat(43);
+    const sharedData = {
+      contactName: "Ana Paula",
+      orderNumber: "SL-000777",
+      totalBrl: "R$\u00a089,90",
+      unitName: "Unidade KM 60",
+      unitPhone: "(48) 3622-0000",
+      pickupHoldHours: 120,
+      fulfillmentType: "delivery" as const,
+      shippingBrl: "R$\u00a08,00",
+      deliveryAddressMasked: "Rua das Palmeiras — Centro, Tubarão/SC",
+      deliverySlotLabel: "10/12/2026, 14:00–16:00",
+      actionPath: `/acesso/${fakeToken}`,
+      legalFooter: "Santa Luzia Ltda · CNPJ 11.222.333/0001-81 · Tubarão/SC",
+    };
+
+    for (const template of [
+      "order.out_for_delivery",
+      "order.rescheduled",
+    ] as const) {
+      const rendered = renderEmailTemplate(template, sharedData, {
+        baseUrl: "https://loja.example.test",
+      });
+
+      expect(rendered.subject).toContain("SL-000777");
+      expect(rendered.text).toContain("10/12/2026, 14:00–16:00");
+      expect(rendered.text).toContain("Rua das Palmeiras — Centro, Tubarão/SC");
+      expect(rendered.text).toContain(`/acesso/${fakeToken}`);
+      expect(rendered.html).toContain("10/12/2026, 14:00–16:00");
+      expect(rendered.html).toContain("Rua das Palmeiras — Centro, Tubarão/SC");
+      expect(rendered.html).not.toContain("Motoboy");
+      expect(rendered.text).not.toContain("Motoboy");
+      expect(rendered.html).not.toContain("Shampoo");
+      expect(rendered.text).not.toContain("Shampoo");
+    }
+  });
 });

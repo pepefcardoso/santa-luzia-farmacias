@@ -15,6 +15,7 @@ import type {
   PaymentMode,
   StaffOrderAllowedActionsDto,
 } from "./dto";
+import { isReschedulableDeliveryStatus } from "./delivery-ops";
 import { isRevisableStatus, nextStatuses } from "./state-machine";
 
 export interface SystemActor {
@@ -124,6 +125,16 @@ export function computeAllowedStaffOrderActions(
     next.includes("PREPARING") && can("order.update_fulfillment");
   const canMarkReady =
     next.includes("READY") && can("order.update_fulfillment");
+  const canMarkOutForDelivery =
+    next.includes("OUT_FOR_DELIVERY") && can("order.update_fulfillment");
+  const canRecordDeliveryAttemptFailed =
+    order.fulfillmentType === "delivery" &&
+    order.status === "OUT_FOR_DELIVERY" &&
+    can("order.update_fulfillment");
+  const canRescheduleDelivery =
+    order.fulfillmentType === "delivery" &&
+    isReschedulableDeliveryStatus(order.status) &&
+    can("order.update_fulfillment");
 
   const needsStorePayment =
     order.paymentMode === "pay_at_store" && !order.storePaymentRecordedAt;
@@ -171,6 +182,9 @@ export function computeAllowedStaffOrderActions(
     canReject,
     canStartPreparing,
     canMarkReady,
+    canMarkOutForDelivery,
+    canRecordDeliveryAttemptFailed,
+    canRescheduleDelivery,
     canRecordStorePayment,
     canComplete,
     canCancel,

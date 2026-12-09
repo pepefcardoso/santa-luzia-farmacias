@@ -510,4 +510,36 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
       ),
     ).toBe(true);
   });
+
+  it("F3d-04: enforces admin deliveries UI and orders only access fulfillment via public API", async () => {
+    const appImportFulfillmentSlots = await lintSnippet(
+      'import { buildDeliverySlotScheduleView } from "@/modules/fulfillment/slots";\nexport const fn = buildDeliverySlotScheduleView;\n',
+      "app/(admin)/admin/entregas/page.tsx",
+    );
+    expect(
+      appImportFulfillmentSlots.some(
+        (m) => m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(true);
+
+    const appImportFulfillmentPublicQuery = await lintSnippet(
+      'import { getDeliverySlotSchedule } from "@/modules/fulfillment/queries";\nexport const fn = getDeliverySlotSchedule;\n',
+      "app/(admin)/admin/entregas/page.tsx",
+    );
+    expect(
+      appImportFulfillmentPublicQuery.some(
+        (m) => m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(false);
+
+    const ordersImportReschedulePublic = await lintSnippet(
+      'import { rescheduleDeliverySlotBooking } from "@/modules/fulfillment/commands";\nexport const fn = rescheduleDeliverySlotBooking;\n',
+      "modules/orders/commands.ts",
+    );
+    expect(
+      ordersImportReschedulePublic.some(
+        (m) => m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(false);
+  });
 });

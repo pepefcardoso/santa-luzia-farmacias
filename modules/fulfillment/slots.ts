@@ -9,6 +9,9 @@ import {
   type WeeklyHourInterval,
 } from "@/lib/business-hours";
 import type {
+  DeliveryScheduleDayDto,
+  DeliveryScheduleSlotDto,
+  DeliveryScheduleViewMode,
   DeliverySlotBookingInput,
   DeliverySlotRuleInput,
   GeneratedDeliverySlot,
@@ -340,4 +343,209 @@ export function generateSlots(
   });
 
   return result;
+}
+
+function parseYmdParts(
+  dateStr: string,
+): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() + 1 !== month ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+/**
+ * Resolves the date range `[startDate, endDate]` in `America/Sao_Paulo` for the
+ * admin deliveries day/week view (F3d-04 AC-1, Decision f).
+ *
+ * Week starts on **Monday** (segunda-feira, ISO-8601 / Brazilian commercial standard).
+ */
+export function resolveScheduleDateRange(params: {
+  view: DeliveryScheduleViewMode;
+  date?: string;
+  now: Date;
+}): { anchorDate: string; startDate: string; endDate: string; daysCount: number } {
+  const localNow = getSaoPauloParts(params.now);
+  const parsed = params.date ? parseYmdParts(params.date) : null;
+  const baseYear = parsed ? parsed.year : localNow.year;
+  const baseMonth = parsed ? parsed.month : localNow.month;
+  const baseDay = parsed ? parsed.day : localNow.day;
+
+  const anchorInfo = addCalendarDays(baseYear, baseMonth, baseDay, 0);
+
+  if (params.view === "day") {
+    return {
+      anchorDate: anchorInfo.dateStr,
+      startDate: anchorInfo.dateStr,
+      endDate: anchorInfo.dateStr,
+      daysCount: 1,
+    };
+  }
+
+  // Monday = 1 .. Saturday = 6, Sunday = 0 -> offset back to Monday
+  const daysSinceMonday = (anchorInfo.weekday + 6) % 7;
+  const monday = addCalendarDays(
+    anchorInfo.year,
+    anchorInfo.month,
+    anchorInfo.day,
+    -daysSinceMonday,
+  );
+  const sunday = addCalendarDays(monday.year, monday.month, monday.day, 6);
+
+  return {
+    anchorDate: anchorInfo.dateStr,
+    startDate: monday.dateStr,
+    endDate: sunday.dateStr,
+    daysCount: 7,
+  };
+}
+
+/**
+ * Pure builder for the admin deliveries schedule view by day or week (F3d-04 AC-1, Decision f).
+ *
+ * - Counts ONLY active (`tentative` + `confirmed`) bookings; `released` bookings never count.
+ * - Capacity comes from current `delivery_slot_rule` rules (for past dates or altered rules,
+ *   current rules are shown; active bookings whose slot is no longer in current rules are
+ *   still included with `capacity = 0` and `fromLegacyRule = true` so no delivery is hidden).
+ */
+export function buildDeliverySlotScheduleView(params: {
+  view: DeliveryScheduleViewMode;
+  date?: string;
+  rules: readonly DeliverySlotRuleInput[];
+  bookings: readonly DeliverySlotBookingInput[];
+  now: Date;
+}): {
+  anchorDate: string;
+  startDate: string;
+  endDate: string;
+  days: DeliveryScheduleDayDto[];
+} {
+  const range = resolveScheduleDateRange({
+    view: params.view,
+    date: params.date,
+    now: params.now,
+  });
+
+  const startParts = parseYmdParts(range.startDate)!;
+
+  // Group active bookings ("tentative" | "confirmed") by date -> "starts|ends" -> count
+  const activeByDate = new Map<string, Map<string, number>>();
+  for (const booking of params.bookings) {
+    if (booking.status !== "tentative" && booking.status !== "confirmed") {
+      continue;
+    }
+    const dateKey = booking.slotDate.trim();
+    const slotKey = `${normalizeTimeHHMM(booking.starts)}|${normalizeTimeHHMM(booking.ends)}`;
+    let map = activeByDate.get(dateKey);
+    if (!map) {
+      map = new Map<string, number>();
+      activeByDate.set(dateKey, map);
+    }
+    map.set(slotKey, (map.get(slotKey) ?? 0) + 1);
+  }
+
+  const days: DeliveryScheduleDayDto[] = [];
+
+  for (let offset = 0; offset < range.daysCount; offset += 1) {
+    const dayInfo = addCalendarDays(
+      startParts.year,
+      startParts.month,
+      startParts.day,
+      offset,
+    );
+    const dayBookings = activeByDate.get(dayInfo.dateStr) ?? new Map<string, number>();
+    const seenKeys = new Set<string>();
+    const slots: DeliveryScheduleSlotDto[] = [];
+
+    const dayRules = params.rules
+      .filter((r) => r.weekday === dayInfo.weekday)
+      .sort((a, b) => a.starts.localeCompare(b.starts));
+
+    for (const rule of dayRules) {
+      if (rule.slotMinutes <= 0 || rule.capacity < 1) {
+        continue;
+      }
+      const ruleStartMin = parseTimeToMinutes(rule.starts);
+      const ruleEndMin = parseTimeToMinutes(rule.ends);
+      if (ruleStartMin >= ruleEndMin) {
+        continue;
+      }
+
+      for (
+        let slotStartMin = ruleStartMin;
+        slotStartMin + rule.slotMinutes <= ruleEndMin;
+        slotStartMin += rule.slotMinutes
+      ) {
+        const starts = formatMinutesAsHHMM(slotStartMin);
+        const ends = formatMinutesAsHHMM(slotStartMin + rule.slotMinutes);
+        const key = `${starts}|${ends}`;
+        seenKeys.add(key);
+
+        const bookedCount = dayBookings.get(key) ?? 0;
+        slots.push({
+          date: dayInfo.dateStr,
+          starts,
+          ends,
+          capacity: rule.capacity,
+          bookedCount,
+          remainingCapacity: Math.max(0, rule.capacity - bookedCount),
+          isFull: bookedCount >= rule.capacity,
+          fromLegacyRule: false,
+        });
+      }
+    }
+
+    // Include any active bookings from slots that were later removed/modified in rules
+    for (const [key, bookedCount] of dayBookings.entries()) {
+      if (seenKeys.has(key) || bookedCount <= 0) continue;
+      const [starts, ends] = key.split("|");
+      if (!starts || !ends) continue;
+      slots.push({
+        date: dayInfo.dateStr,
+        starts,
+        ends,
+        capacity: 0,
+        bookedCount,
+        remainingCapacity: 0,
+        isFull: true,
+        fromLegacyRule: true,
+      });
+    }
+
+    slots.sort((a, b) =>
+      a.starts !== b.starts
+        ? a.starts.localeCompare(b.starts)
+        : a.ends.localeCompare(b.ends),
+    );
+
+    const totalBooked = slots.reduce((sum, s) => sum + s.bookedCount, 0);
+    const totalCapacity = slots.reduce((sum, s) => sum + s.capacity, 0);
+
+    days.push({
+      date: dayInfo.dateStr,
+      weekday: dayInfo.weekday,
+      weekdayLabel: WEEKDAY_NAMES_PT[dayInfo.weekday] ?? `Dia ${dayInfo.weekday}`,
+      slots,
+      totalBooked,
+      totalCapacity,
+    });
+  }
+
+  return {
+    anchorDate: range.anchorDate,
+    startDate: range.startDate,
+    endDate: range.endDate,
+    days,
+  };
 }
