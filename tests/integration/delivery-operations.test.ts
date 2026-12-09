@@ -163,7 +163,17 @@ describe.skipIf(!hasDatabase)(
         [km60Id, morrotesId],
       );
 
-      await setSetting(admin, "store.enabled", true, { db: ctx.appDb });
+      await ctx.migratorPool.query(
+        `INSERT INTO "app_setting" ("key", "scope", "scope_id", "value", "version")
+         VALUES
+           ('store.enabled', 'global', '00000000-0000-0000-0000-000000000000', 'true'::jsonb, 1),
+           ('checkout.enabled', 'unit', $1, 'true'::jsonb, 1),
+           ('unit.temporarilyClosed', 'unit', $1, 'false'::jsonb, 1),
+           ('checkout.enabled', 'unit', $2, 'true'::jsonb, 1),
+           ('unit.temporarilyClosed', 'unit', $2, 'false'::jsonb, 1)
+         ON CONFLICT ("key", "scope", "scope_id") DO UPDATE SET "value" = EXCLUDED."value"`,
+        [km60Id, morrotesId],
+      );
       await setSetting(admin, "orders.maxOpenPerCustomer", 20, {
         db: ctx.appDb,
       });
@@ -173,10 +183,6 @@ describe.skipIf(!hasDatabase)(
       });
 
       for (const uid of [km60Id, morrotesId]) {
-        await setSetting(admin, "checkout.enabled", true, {
-          unitId: uid,
-          db: ctx.appDb,
-        });
         await setSetting(admin, "delivery.enabled", true, {
           unitId: uid,
           db: ctx.appDb,
