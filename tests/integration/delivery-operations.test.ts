@@ -339,6 +339,7 @@ describe.skipIf(!hasDatabase)(
         {
           db: ctx.appDb,
           clock,
+          actor: { realm: "anon" },
           fulfillmentProviders,
           jobQueue: options?.jobQueue,
           clientIp: "127.0.0.1",
@@ -1012,7 +1013,12 @@ describe.skipIf(!hasDatabase)(
           items: [{ productId, qty: 1 }],
           idempotencyKey: randomUUID(),
         },
-        { db: ctx.appDb, clock, clientIp: "127.0.0.1" },
+        {
+          db: ctx.appDb,
+          clock,
+          actor: { realm: "anon" },
+          clientIp: "127.0.0.1",
+        },
       );
       expect(isOk(pickupPlaced)).toBe(true);
       if (isOk(pickupPlaced)) {
