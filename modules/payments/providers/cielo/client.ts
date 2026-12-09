@@ -17,6 +17,14 @@ import {
 
 export const CIELO_DEFAULT_TIMEOUT_MS = 5_000;
 
+function isAbortError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "AbortError" ||
+      (error as { code?: string }).code === "ABORT_ERR")
+  );
+}
+
 export type CieloErrorCode =
   | "CieloTimeout"
   | "CieloNetworkError"
@@ -322,50 +330,66 @@ export class CieloClient {
     }
 
     let response: Response;
+    let rawText = "";
     try {
-      response = await this.fetchFn(url, {
-        method,
-        headers,
-        body:
-          options?.body !== undefined ? JSON.stringify(options.body) : undefined,
-        signal: controller.signal,
-      });
-    } catch (error) {
-      clearTimeout(timer);
-      const isAbort =
-        error instanceof Error &&
-        (error.name === "AbortError" ||
-          (error as { code?: string }).code === "ABORT_ERR");
-      if (isAbort) {
+      try {
+        response = await this.fetchFn(url, {
+          method,
+          headers,
+          body:
+            options?.body !== undefined
+              ? JSON.stringify(options.body)
+              : undefined,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (isAbortError(error)) {
+          this.log.warn(
+            {
+              provider: "cielo",
+              operation,
+              timeoutMs: this.timeoutMs,
+              retriable: true,
+            },
+            "Cielo HTTP request timed out",
+          );
+          throw new CieloTimeoutError(operation, this.timeoutMs);
+        }
         this.log.warn(
           {
             provider: "cielo",
             operation,
-            timeoutMs: this.timeoutMs,
             retriable: true,
           },
-          "Cielo HTTP request timed out",
+          "Cielo HTTP network error",
         );
-        throw new CieloTimeoutError(operation, this.timeoutMs);
-      }
-      this.log.warn(
-        {
-          provider: "cielo",
-          operation,
+        throw new CieloError({
+          code: "CieloNetworkError",
+          message: `Cielo network error on ${operation}.`,
           retriable: true,
-        },
-        "Cielo HTTP network error",
-      );
-      throw new CieloError({
-        code: "CieloNetworkError",
-        message: `Cielo network error on ${operation}.`,
-        retriable: true,
-      });
+        });
+      }
+
+      try {
+        rawText = await response.text();
+      } catch (error) {
+        if (isAbortError(error)) {
+          this.log.warn(
+            {
+              provider: "cielo",
+              operation,
+              timeoutMs: this.timeoutMs,
+              retriable: true,
+            },
+            "Cielo HTTP body read timed out",
+          );
+          throw new CieloTimeoutError(operation, this.timeoutMs);
+        }
+        rawText = "";
+      }
     } finally {
       clearTimeout(timer);
     }
-
-    const rawText = await response.text().catch(() => "");
     let jsonBody: unknown = null;
     if (rawText.length > 0) {
       try {
@@ -449,35 +473,44 @@ export async function issueCieloSopAccessToken(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
+    let rawText = "";
     try {
-      response = await fetchFn(url, { ...init, signal: controller.signal });
-    } catch (error) {
-      clearTimeout(timer);
-      const isAbort =
-        error instanceof Error &&
-        (error.name === "AbortError" ||
-          (error as { code?: string }).code === "ABORT_ERR");
-      if (isAbort) {
+      try {
+        response = await fetchFn(url, { ...init, signal: controller.signal });
+      } catch (error) {
+        if (isAbortError(error)) {
+          log.warn(
+            { provider: "cielo", operation, timeoutMs, retriable: true },
+            "Cielo SOP HTTP request timed out",
+          );
+          throw new CieloTimeoutError(operation, timeoutMs);
+        }
         log.warn(
-          { provider: "cielo", operation, timeoutMs, retriable: true },
-          "Cielo SOP HTTP request timed out",
+          { provider: "cielo", operation, retriable: true },
+          "Cielo SOP HTTP network error",
         );
-        throw new CieloTimeoutError(operation, timeoutMs);
+        throw new CieloError({
+          code: "CieloNetworkError",
+          message: `Cielo SOP network error on ${operation}.`,
+          retriable: true,
+        });
       }
-      log.warn(
-        { provider: "cielo", operation, retriable: true },
-        "Cielo SOP HTTP network error",
-      );
-      throw new CieloError({
-        code: "CieloNetworkError",
-        message: `Cielo SOP network error on ${operation}.`,
-        retriable: true,
-      });
+
+      try {
+        rawText = await response.text();
+      } catch (error) {
+        if (isAbortError(error)) {
+          log.warn(
+            { provider: "cielo", operation, timeoutMs, retriable: true },
+            "Cielo SOP HTTP body read timed out",
+          );
+          throw new CieloTimeoutError(operation, timeoutMs);
+        }
+        rawText = "";
+      }
     } finally {
       clearTimeout(timer);
     }
-
-    const rawText = await response.text().catch(() => "");
     let jsonBody: unknown = null;
     if (rawText.length > 0) {
       try {

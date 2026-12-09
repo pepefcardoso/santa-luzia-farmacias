@@ -1,13 +1,17 @@
 import "server-only";
 import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
+import { z } from "zod";
 import { normalizeTimeHHMM } from "@/lib/business-hours";
 import { getDb } from "@/lib/db/client";
+import { unit } from "@/lib/db/schema";
 import type { CommandDeps } from "@/lib/db/types";
 import { err, isErr, ok, type Result } from "@/lib/result";
 import { systemClock, type Clock } from "@/lib/time";
 import { authorize, type Actor } from "@/modules/identity/queries";
+import { getAvailableDeliverySlots } from "./booking";
 import {
   deliverySlotScheduleInputSchema,
+  type AvailableDeliverySlotsDto,
   type DeliveryFeeBandDto,
   type DeliverySlotRuleDto,
   type DeliverySlotScheduleDto,
@@ -200,9 +204,72 @@ export async function getDeliverySlotSchedule(
   });
 }
 
+/**
+ * Loads available delivery slots for staff rescheduling (F3d-04 / REV-4).
+ *
+ * - Requires `order.update_fulfillment` on `unitId` (same permission protecting reschedule).
+ * - Cross-unit staff and non-existent units receive identical `NOT_FOUND` so unit
+ *   existence/data is never leaked.
+ */
+export async function getAvailableDeliverySlotsForStaff(
+  actor: Actor,
+  unitId: string,
+  deps?: CommandDeps & { clock?: Clock; horizonDays?: number },
+): Promise<Result<AvailableDeliverySlotsDto, FulfillmentError>> {
+  const parsedUnitId = z.uuid("Unidade inválida.").safeParse(unitId);
+  if (!parsedUnitId.success) {
+    return err({
+      code: "VALIDATION_ERROR",
+      message: parsedUnitId.error.issues[0]?.message ?? "Unidade inválida.",
+    });
+  }
+
+  if (actor.realm !== "staff") {
+    return err({
+      code: "FORBIDDEN",
+      message: "Acesso restrito à equipe autorizada.",
+    });
+  }
+
+  if (!actor.isAdmin && !actor.unitIds.includes(parsedUnitId.data)) {
+    return err({
+      code: "NOT_FOUND",
+      message: "Unidade não encontrada.",
+    });
+  }
+
+  const authz = authorize(actor, "order.update_fulfillment", {
+    unitId: parsedUnitId.data,
+  });
+  if (isErr(authz)) {
+    return err({ code: authz.error.code, message: authz.error.message });
+  }
+
+  const db = deps?.db ?? getDb();
+  const [unitRow] = await db
+    .select({ id: unit.id })
+    .from(unit)
+    .where(eq(unit.id, parsedUnitId.data))
+    .limit(1);
+
+  if (!unitRow) {
+    return err({
+      code: "NOT_FOUND",
+      message: "Unidade não encontrada.",
+    });
+  }
+
+  const data = await getAvailableDeliverySlots(parsedUnitId.data, {
+    db,
+    clock: deps?.clock,
+    horizonDays: deps?.horizonDays,
+  });
+  return ok(data);
+}
+
 export {
   OUTSIDE_CITY_MESSAGE,
   quoteDelivery,
   type QuoteDeliveryDeps,
 } from "./quote";
-export { getAvailableDeliverySlots } from "./booking";
+export { getAvailableDeliverySlots };

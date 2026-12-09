@@ -13,6 +13,14 @@ import {
 
 export const PAGBANK_DEFAULT_TIMEOUT_MS = 5_000;
 
+function isAbortError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "AbortError" ||
+      (error as { code?: string }).code === "ABORT_ERR")
+  );
+}
+
 export type PagBankErrorCode =
   | "PagBankTimeout"
   | "PagBankNetworkError"
@@ -233,50 +241,66 @@ export class PagBankClient {
     }
 
     let response: Response;
+    let rawText = "";
     try {
-      response = await this.fetchFn(url, {
-        method,
-        headers,
-        body:
-          options?.body !== undefined ? JSON.stringify(options.body) : undefined,
-        signal: controller.signal,
-      });
-    } catch (error) {
-      clearTimeout(timer);
-      const isAbort =
-        error instanceof Error &&
-        (error.name === "AbortError" ||
-          (error as { code?: string }).code === "ABORT_ERR");
-      if (isAbort) {
+      try {
+        response = await this.fetchFn(url, {
+          method,
+          headers,
+          body:
+            options?.body !== undefined
+              ? JSON.stringify(options.body)
+              : undefined,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (isAbortError(error)) {
+          this.log.warn(
+            {
+              provider: "pagbank",
+              operation,
+              timeoutMs: this.timeoutMs,
+              retriable: true,
+            },
+            "PagBank HTTP request timed out",
+          );
+          throw new PagBankTimeoutError(operation, this.timeoutMs);
+        }
         this.log.warn(
           {
             provider: "pagbank",
             operation,
-            timeoutMs: this.timeoutMs,
             retriable: true,
           },
-          "PagBank HTTP request timed out",
+          "PagBank HTTP network error",
         );
-        throw new PagBankTimeoutError(operation, this.timeoutMs);
-      }
-      this.log.warn(
-        {
-          provider: "pagbank",
-          operation,
+        throw new PagBankError({
+          code: "PagBankNetworkError",
+          message: `PagBank network error on ${operation}.`,
           retriable: true,
-        },
-        "PagBank HTTP network error",
-      );
-      throw new PagBankError({
-        code: "PagBankNetworkError",
-        message: `PagBank network error on ${operation}.`,
-        retriable: true,
-      });
+        });
+      }
+
+      try {
+        rawText = await response.text();
+      } catch (error) {
+        if (isAbortError(error)) {
+          this.log.warn(
+            {
+              provider: "pagbank",
+              operation,
+              timeoutMs: this.timeoutMs,
+              retriable: true,
+            },
+            "PagBank HTTP body read timed out",
+          );
+          throw new PagBankTimeoutError(operation, this.timeoutMs);
+        }
+        rawText = "";
+      }
     } finally {
       clearTimeout(timer);
     }
-
-    const rawText = await response.text().catch(() => "");
     let jsonBody: unknown = null;
     if (rawText.length > 0) {
       try {

@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { Writable } from "node:stream";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -406,5 +408,45 @@ describe("F3b-03 PagBank Pix provider (unit & local HTTP server)", () => {
     expect(combined).not.toContain(SYNTHETIC_TEST_PAYER.email);
     expect(combined).not.toContain(SYNTHETIC_TEST_PAYER.tax_id);
     expect(combined).not.toContain(created.pixEmv);
+  });
+
+  it("REV-3: aborts with retriable PagBankTimeoutError when response headers arrive but body stream hangs", async () => {
+    const sockets = new Set<import("node:net").Socket>();
+    const hangingServer = createHttpServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.flushHeaders();
+      // Intentionally never ends the response body
+    });
+    hangingServer.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
+
+    await new Promise<void>((resolveListen) => {
+      hangingServer.listen(0, "127.0.0.1", () => resolveListen());
+    });
+    const port = (hangingServer.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const client = new PagBankClient({
+        baseUrl,
+        token: mockServer.token,
+        timeoutMs: 120,
+      });
+
+      const startedAt = Date.now();
+      await expect(client.getOrder("ORDE_HANGING_BODY")).rejects.toMatchObject({
+        name: "PagBankTimeoutError",
+        code: "PagBankTimeout",
+        retriable: true,
+      });
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+    } finally {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise<void>((resolveClose) => hangingServer.close(() => resolveClose()));
+    }
   });
 });
