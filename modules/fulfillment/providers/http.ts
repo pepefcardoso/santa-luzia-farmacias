@@ -52,81 +52,107 @@ export async function fetchProviderJson(
   }
 
   let response: Response;
+  let rawText = "";
   try {
-    response = await fetchFn(options.url, {
-      method: options.method ?? "GET",
-      headers,
-      body:
-        options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    });
-  } catch (error) {
-    clearTimeout(timer);
-    const isAbort =
-      error instanceof Error &&
-      (error.name === "AbortError" ||
-        (error as { code?: string }).code === "ABORT_ERR");
-    if (isAbort) {
+    try {
+      response = await fetchFn(options.url, {
+        method: options.method ?? "GET",
+        headers,
+        body:
+          options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      const isAbort =
+        error instanceof Error &&
+        (error.name === "AbortError" ||
+          (error as { code?: string }).code === "ABORT_ERR");
+      if (isAbort) {
+        log.warn(
+          {
+            provider: options.provider,
+            operation: options.operation,
+            timeoutMs,
+            retriable: true,
+          },
+          "Fulfillment provider HTTP request timed out",
+        );
+        throw new ProviderTimeoutError(
+          options.provider,
+          options.operation,
+          timeoutMs,
+        );
+      }
       log.warn(
         {
           provider: options.provider,
           operation: options.operation,
-          timeoutMs,
           retriable: true,
         },
-        "Fulfillment provider HTTP request timed out",
+        "Fulfillment provider HTTP network error",
       );
-      throw new ProviderTimeoutError(
-        options.provider,
-        options.operation,
-        timeoutMs,
-      );
+      throw new ProviderNetworkError(options.provider, options.operation);
     }
-    log.warn(
-      {
-        provider: options.provider,
-        operation: options.operation,
-        retriable: true,
-      },
-      "Fulfillment provider HTTP network error",
-    );
-    throw new ProviderNetworkError(options.provider, options.operation);
-  } finally {
-    clearTimeout(timer);
-  }
 
-  if (options.allow404 && response.status === 404) {
-    return { notFound: true, data: null };
-  }
+    if (options.allow404 && response.status === 404) {
+      return { notFound: true, data: null };
+    }
 
-  if (!response.ok) {
-    const isQuota =
-      response.status === 429 ||
-      (options.treat403AsQuota === true && response.status === 403);
-    log.warn(
-      {
-        provider: options.provider,
-        operation: options.operation,
-        httpStatus: response.status,
-        isQuota,
-      },
-      "Fulfillment provider HTTP error response",
-    );
-    if (isQuota) {
-      throw new ProviderQuotaError(
+    if (!response.ok) {
+      const isQuota =
+        response.status === 429 ||
+        (options.treat403AsQuota === true && response.status === 403);
+      log.warn(
+        {
+          provider: options.provider,
+          operation: options.operation,
+          httpStatus: response.status,
+          isQuota,
+        },
+        "Fulfillment provider HTTP error response",
+      );
+      if (isQuota) {
+        throw new ProviderQuotaError(
+          options.provider,
+          options.operation,
+          response.status,
+        );
+      }
+      throw new ProviderHttpError(
         options.provider,
         options.operation,
         response.status,
       );
     }
-    throw new ProviderHttpError(
-      options.provider,
-      options.operation,
-      response.status,
-    );
-  }
 
-  const rawText = await response.text().catch(() => "");
+    try {
+      rawText = await response.text();
+    } catch (error) {
+      const isAbort =
+        error instanceof Error &&
+        (error.name === "AbortError" ||
+          (error as { code?: string }).code === "ABORT_ERR");
+      if (isAbort) {
+        log.warn(
+          {
+            provider: options.provider,
+            operation: options.operation,
+            timeoutMs,
+            retriable: true,
+          },
+          "Fulfillment provider HTTP body read timed out",
+        );
+        throw new ProviderTimeoutError(
+          options.provider,
+          options.operation,
+          timeoutMs,
+        );
+      }
+      rawText = "";
+    }
+  } finally {
+    clearTimeout(timer);
+  }
   if (rawText.trim().length === 0) {
     log.warn(
       {
