@@ -5,6 +5,7 @@ import { Badge } from "@/app/_ui";
 import { cents, formatBrl } from "@/lib/money";
 import { isErr } from "@/lib/result";
 import { formatDateTimeBr } from "@/lib/time";
+import { formatDeliverySlotLabel } from "@/modules/fulfillment/dto";
 import { PUBLIC_ORDER_ID_REGEX } from "@/modules/orders/dto";
 import {
   getOrderViewer,
@@ -69,8 +70,12 @@ export default async function PedidoPublicoPage({
 
         <p className="text-xs text-ink-muted">
           Realizado em {formatDateTimeBr(new Date(order.createdAt))} ·{" "}
+          {order.fulfillmentType === "delivery"
+            ? "Entrega em domicílio"
+            : "Retirada na loja"}{" "}
+          ·{" "}
           {order.paymentMode === "online"
-            ? "Pagamento online (Pix)"
+            ? "Pagamento online"
             : "Pagamento na retirada"}
         </p>
 
@@ -140,44 +145,110 @@ export default async function PedidoPublicoPage({
           ))}
         </ul>
 
-        <div className="border-t border-brand-200 pt-3 flex items-center justify-between text-base font-bold text-ink">
-          <span>Total</span>
-          <span>{formatBrl(cents(order.totalCents))}</span>
+        <div className="border-t border-brand-200 pt-3 space-y-1.5 text-sm">
+          {order.fulfillmentType === "delivery" && (
+            <>
+              <div className="flex items-center justify-between text-ink-muted">
+                <span>Subtotal</span>
+                <span>{formatBrl(cents(order.subtotalCents))}</span>
+              </div>
+              <div className="flex items-center justify-between text-ink-muted">
+                <span>Frete</span>
+                <span>
+                  {order.shippingCents === 0
+                    ? "Grátis"
+                    : formatBrl(cents(order.shippingCents))}
+                </span>
+              </div>
+            </>
+          )}
+          <div className="flex items-center justify-between text-base font-bold text-ink">
+            <span>Total</span>
+            <span>{formatBrl(cents(order.totalCents))}</span>
+          </div>
         </div>
       </section>
 
-      <section className="rounded-xl border border-brand-200 bg-white p-6 shadow-sm space-y-2">
-        <h2 className="font-display text-base font-bold text-ink">
-          Retirada na unidade
-        </h2>
-        <p className="text-sm font-medium text-ink">{order.unit.name}</p>
-        {order.unit.addressLine && (
+      {order.fulfillmentType === "delivery" ? (
+        <section className="rounded-xl border border-brand-200 bg-white p-6 shadow-sm space-y-2">
+          <h2 className="font-display text-base font-bold text-ink">
+            Entrega em domicílio
+          </h2>
+          {order.deliveryAddressMasked && (
+            <p className="text-sm font-medium text-ink">
+              Endereço (parcial): {order.deliveryAddressMasked}
+            </p>
+          )}
+          {order.deliverySlotStart && order.deliverySlotEnd && (
+            <p className="text-xs text-ink-muted">
+              Janela agendada:{" "}
+              <strong className="text-ink">
+                {formatDeliverySlotLabel(
+                  order.deliverySlotStart,
+                  order.deliverySlotEnd,
+                )}
+              </strong>
+            </p>
+          )}
           <p className="text-xs text-ink-muted">
-            {order.unit.addressLine}
-            {order.unit.neighborhood ? ` — ${order.unit.neighborhood}` : ""},{" "}
-            {order.unit.city}/{order.unit.state}
+            Frete:{" "}
+            <strong className="text-ink">
+              {order.shippingCents === 0
+                ? "Grátis"
+                : formatBrl(cents(order.shippingCents))}
+            </strong>{" "}
+            · Unidade responsável: {order.unit.name}
           </p>
-        )}
-        <p className="text-xs text-ink-muted">
-          Após a confirmação, seu pedido fica reservado por até{" "}
-          <strong>{order.pickupHoldHours} horas</strong> para retirada.
-        </p>
-        <div className="flex flex-wrap gap-3 pt-2 text-xs">
-          {order.unit.phone && (
-            <span className="text-ink">Telefone: {order.unit.phone}</span>
+          <div className="flex flex-wrap gap-3 pt-2 text-xs">
+            {order.unit.phone && (
+              <span className="text-ink">Telefone: {order.unit.phone}</span>
+            )}
+            {waHref && (
+              <a
+                href={waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-brand-700 underline"
+              >
+                Falar pelo WhatsApp da unidade
+              </a>
+            )}
+          </div>
+        </section>
+      ) : (
+        <section className="rounded-xl border border-brand-200 bg-white p-6 shadow-sm space-y-2">
+          <h2 className="font-display text-base font-bold text-ink">
+            Retirada na unidade
+          </h2>
+          <p className="text-sm font-medium text-ink">{order.unit.name}</p>
+          {order.unit.addressLine && (
+            <p className="text-xs text-ink-muted">
+              {order.unit.addressLine}
+              {order.unit.neighborhood ? ` — ${order.unit.neighborhood}` : ""},{" "}
+              {order.unit.city}/{order.unit.state}
+            </p>
           )}
-          {waHref && (
-            <a
-              href={waHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-semibold text-brand-700 underline"
-            >
-              Falar pelo WhatsApp da unidade
-            </a>
-          )}
-        </div>
-      </section>
+          <p className="text-xs text-ink-muted">
+            Após a confirmação, seu pedido fica reservado por até{" "}
+            <strong>{order.pickupHoldHours} horas</strong> para retirada.
+          </p>
+          <div className="flex flex-wrap gap-3 pt-2 text-xs">
+            {order.unit.phone && (
+              <span className="text-ink">Telefone: {order.unit.phone}</span>
+            )}
+            {waHref && (
+              <a
+                href={waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-brand-700 underline"
+              >
+                Falar pelo WhatsApp da unidade
+              </a>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

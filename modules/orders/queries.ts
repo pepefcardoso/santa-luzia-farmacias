@@ -30,13 +30,18 @@ import {
 } from "@/lib/signed-cookie";
 import { systemClock, type Clock } from "@/lib/time";
 import { getPublicProductsForCart } from "@/modules/catalog/queries";
-import type { CustomerActor } from "@/modules/identity/dto";
+import {
+  isDeliveryOptionAvailable,
+  maskDeliveryAddress,
+} from "@/modules/fulfillment/dto";
+import type { CustomerActor, CustomerAddressDto } from "@/modules/identity/dto";
 import {
   ANON_ACTOR,
   authorize,
   getCustomerActor,
   getCustomerProfile,
   getStaffDisplayNames,
+  listCustomerAddresses,
   type AnonActor,
 } from "@/modules/identity/queries";
 import type { AvailabilityStatus } from "@/modules/inventory/dto";
@@ -44,7 +49,10 @@ import {
   getCartAvailabilityMap,
   hasActiveReservation,
 } from "@/modules/inventory/queries";
-import { isOnlinePixAvailable } from "@/modules/payments/queries";
+import {
+  isOnlineCardAvailable,
+  isOnlinePixAvailable,
+} from "@/modules/payments/queries";
 import {
   getSetting,
   getUnitHours,
@@ -314,6 +322,15 @@ export async function getOrderDetail(
       ? row.storePaymentRecordedAt.toISOString()
       : null,
     customerNote: row.customerNote,
+    deliveryAddress: row.deliveryAddress ?? null,
+    deliveryDistanceM: row.deliveryDistanceM,
+    deliverySlotStart: row.deliverySlotStart
+      ? row.deliverySlotStart.toISOString()
+      : null,
+    deliverySlotEnd: row.deliverySlotEnd
+      ? row.deliverySlotEnd.toISOString()
+      : null,
+    deliveryApprox: row.deliveryApprox,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
     confirmedAt: row.confirmedAt ? row.confirmedAt.toISOString() : null,
     paidAt: row.paidAt ? row.paidAt.toISOString() : null,
@@ -497,6 +514,9 @@ export async function getPublicOrderByViewer(
       discountCents: order.discountCents,
       shippingCents: order.shippingCents,
       totalCents: order.totalCents,
+      deliveryAddress: order.deliveryAddress,
+      deliverySlotStart: order.deliverySlotStart,
+      deliverySlotEnd: order.deliverySlotEnd,
       expiresAt: order.expiresAt,
       createdAt: order.createdAt,
     })
@@ -547,6 +567,16 @@ export async function getPublicOrderByViewer(
     discountCents: row.discountCents,
     shippingCents: row.shippingCents,
     totalCents: row.totalCents,
+    deliveryAddressMasked:
+      row.fulfillmentType === "delivery"
+        ? maskDeliveryAddress(row.deliveryAddress)
+        : null,
+    deliverySlotStart: row.deliverySlotStart
+      ? row.deliverySlotStart.toISOString()
+      : null,
+    deliverySlotEnd: row.deliverySlotEnd
+      ? row.deliverySlotEnd.toISOString()
+      : null,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
     pickupHoldHours,
     createdAt: row.createdAt.toISOString(),
@@ -595,8 +625,13 @@ export async function loadOrderEmailContext(
       unitId: order.unitId,
       contactName: order.contactName,
       contactEmail: order.contactEmail,
+      fulfillmentType: order.fulfillmentType,
       status: order.status,
+      shippingCents: order.shippingCents,
       totalCents: order.totalCents,
+      deliveryAddress: order.deliveryAddress,
+      deliverySlotStart: order.deliverySlotStart,
+      deliverySlotEnd: order.deliverySlotEnd,
       expiresAt: order.expiresAt,
       cancelReason: order.cancelReason,
       revision: order.revision,
@@ -624,8 +659,20 @@ export async function loadOrderEmailContext(
     unitWhatsapp: unitProfile?.whatsapp ?? "",
     contactName: row.contactName,
     contactEmail: row.contactEmail,
+    fulfillmentType: row.fulfillmentType,
     status: row.status,
+    shippingCents: row.shippingCents,
     totalCents: row.totalCents,
+    deliveryAddressMasked:
+      row.fulfillmentType === "delivery"
+        ? maskDeliveryAddress(row.deliveryAddress)
+        : null,
+    deliverySlotStart: row.deliverySlotStart
+      ? row.deliverySlotStart.toISOString()
+      : null,
+    deliverySlotEnd: row.deliverySlotEnd
+      ? row.deliverySlotEnd.toISOString()
+      : null,
     pickupHoldHours,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
     reasonCode: isReasonCode(row.cancelReason) ? row.cancelReason : null,
@@ -919,6 +966,7 @@ export async function getCheckoutPageData(deps?: {
   const [
     storeEnabled,
     onlinePixEnabled,
+    onlineCardEnabled,
     termsVersion,
     privacyVersion,
     cpfRetentionDays,
@@ -927,6 +975,7 @@ export async function getCheckoutPageData(deps?: {
   ] = await Promise.all([
     getSetting("store.enabled", { fresh: true, db }),
     isOnlinePixAvailable({ db, clock: deps?.clock }),
+    isOnlineCardAvailable({ db, clock: deps?.clock }),
     getSetting("legal.termsVersion", { fresh: true, db }),
     getSetting("legal.privacyVersion", { fresh: true, db }),
     getSetting("privacy.cpfRetentionDays", { fresh: true, db }),
@@ -934,15 +983,21 @@ export async function getCheckoutPageData(deps?: {
     getCustomerActor({ db, headers: deps?.headers }),
   ]);
 
+  const onlinePaymentEnabled = onlinePixEnabled || onlineCardEnabled;
+
   let prefill: CheckoutPageDataDto["prefill"] = null;
+  let savedAddresses: CustomerAddressDto[] = [];
   if (customer) {
-    const profileRes = await getCustomerProfile(customer, customer.id, {
-      db: deps?.db as Parameters<typeof getCustomerProfile>[2] extends
-        | { db?: infer D }
-        | undefined
-        ? D
-        : never,
-    });
+    const [profileRes, addressesRes] = await Promise.all([
+      getCustomerProfile(customer, customer.id, {
+        db: deps?.db as Parameters<typeof getCustomerProfile>[2] extends
+          | { db?: infer D }
+          | undefined
+          ? D
+          : never,
+      }),
+      listCustomerAddresses(customer, customer.id, { db }),
+    ]);
     if (!isErr(profileRes)) {
       prefill = {
         name: profileRes.value.name,
@@ -956,6 +1011,9 @@ export async function getCheckoutPageData(deps?: {
         phone: "",
       };
     }
+    if (!isErr(addressesRes)) {
+      savedAddresses = addressesRes.value;
+    }
   }
 
   const activeProfiles = profiles.filter(
@@ -964,25 +1022,37 @@ export async function getCheckoutPageData(deps?: {
 
   const units: CheckoutPageUnitDto[] = await Promise.all(
     activeProfiles.map(async (p) => {
-      const [checkoutEnabled, temporarilyClosed, minAmountCents, hours, closures] =
-        await Promise.all([
-          getSetting("checkout.enabled", { unitId: p.unitId, fresh: true, db }),
-          getSetting("unit.temporarilyClosed", {
-            unitId: p.unitId,
-            fresh: true,
-            db,
-          }),
-          getSetting("orders.minAmountCents", {
-            unitId: p.unitId,
-            fresh: true,
-            db,
-          }),
-          getUnitHours(p.unitId, { db }),
-          listUnitClosures({ unitId: p.unitId, includeGlobal: true, db }),
-        ]);
+      const [
+        checkoutEnabled,
+        temporarilyClosed,
+        minAmountCents,
+        unitDeliveryEnabled,
+        hours,
+        closures,
+      ] = await Promise.all([
+        getSetting("checkout.enabled", { unitId: p.unitId, fresh: true, db }),
+        getSetting("unit.temporarilyClosed", {
+          unitId: p.unitId,
+          fresh: true,
+          db,
+        }),
+        getSetting("orders.minAmountCents", {
+          unitId: p.unitId,
+          fresh: true,
+          db,
+        }),
+        getSetting("delivery.enabled", { unitId: p.unitId, fresh: true, db }),
+        getUnitHours(p.unitId, { db }),
+        listUnitClosures({ unitId: p.unitId, includeGlobal: true, db }),
+      ]);
 
       const isOpenNow = !temporarilyClosed && isOpenAt(hours, closures, now);
       const nextOpen = isOpenNow ? null : nextOpening(hours, closures, now);
+      const hasUnitCoordinates =
+        p.lat !== null &&
+        p.lng !== null &&
+        Number.isFinite(p.lat) &&
+        Number.isFinite(p.lng);
 
       return {
         id: p.unitId,
@@ -1000,6 +1070,11 @@ export async function getCheckoutPageData(deps?: {
         isOpenNow,
         nextOpening: nextOpen ? nextOpen.toISOString() : null,
         minAmountCents,
+        deliveryEnabled: isDeliveryOptionAvailable({
+          deliveryEnabled: unitDeliveryEnabled,
+          hasUnitCoordinates,
+          onlinePaymentAvailable: onlinePaymentEnabled,
+        }),
       };
     }),
   );
@@ -1007,8 +1082,10 @@ export async function getCheckoutPageData(deps?: {
   return {
     storeEnabled,
     onlinePixEnabled,
+    onlinePaymentEnabled,
     units,
     prefill,
+    savedAddresses,
     legalVersions: {
       termsVersion,
       privacyVersion,
@@ -1444,7 +1521,6 @@ export async function getStaffOrderDetail(
     trierInvoiceNumber: row.trierInvoiceNumber,
     trierInvoiceKey: row.trierInvoiceKey,
     hasInvoiceCpf: Boolean(row.invoiceCpfEnc),
-    deliveryAddress: row.deliveryAddress ?? null,
     subtotalCents: row.subtotalCents,
     discountCents: row.discountCents,
     shippingCents: row.shippingCents,
@@ -1456,6 +1532,15 @@ export async function getStaffOrderDetail(
       ? row.storePaymentRecordedAt.toISOString()
       : null,
     customerNote: row.customerNote,
+    deliveryAddress: row.deliveryAddress ?? null,
+    deliveryDistanceM: row.deliveryDistanceM,
+    deliverySlotStart: row.deliverySlotStart
+      ? row.deliverySlotStart.toISOString()
+      : null,
+    deliverySlotEnd: row.deliverySlotEnd
+      ? row.deliverySlotEnd.toISOString()
+      : null,
+    deliveryApprox: row.deliveryApprox,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
     confirmedAt: row.confirmedAt ? row.confirmedAt.toISOString() : null,
     paidAt: row.paidAt ? row.paidAt.toISOString() : null,

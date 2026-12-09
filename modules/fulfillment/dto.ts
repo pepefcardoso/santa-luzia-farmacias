@@ -234,3 +234,56 @@ export type DeliveryQuoteResultDto =
       readonly distanceM?: number;
       readonly approx?: boolean;
     };
+
+export const availableDeliverySlotsInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+});
+
+export type AvailableDeliverySlotsInput = z.infer<
+  typeof availableDeliverySlotsInputSchema
+>;
+
+export interface AvailableDeliverySlotsDto {
+  readonly deliveryEnabled: boolean;
+  readonly slots: GeneratedDeliverySlot[];
+}
+
+export interface ReserveDeliverySlotInput {
+  readonly orderId: string;
+  readonly unitId: string;
+  /** Local date in America/Sao_Paulo as "YYYY-MM-DD" */
+  readonly slotDate: string;
+  /** "HH:MM" */
+  readonly starts: string;
+  /** "HH:MM" */
+  readonly ends: string;
+}
+
+export interface ReserveDeliverySlotResultDto {
+  readonly bookingId: string;
+  readonly slotDate: string;
+  readonly starts: string;
+  readonly ends: string;
+  readonly startsAt: Date;
+  readonly endsAt: Date;
+}
+
+export type DeliverySlotBookingErrorCode =
+  | "DELIVERY_DISABLED"
+  | "SLOT_IN_PAST"
+  | "SLOT_WITHIN_LEAD_TIME"
+  | "SLOT_UNAVAILABLE"
+  | "SLOT_FULL";
+
+export interface DeliverySlotBookingError {
+  readonly code: DeliverySlotBookingErrorCode;
+  readonly message: string;
+}
+
+export {
+  deliveryAddressSnapshotSchema,
+  formatDeliverySlotLabel,
+  isDeliveryOptionAvailable,
+  maskDeliveryAddress,
+  type DeliveryAddressSnapshot,
+} from "./address";

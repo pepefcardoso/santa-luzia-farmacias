@@ -468,4 +468,46 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
       ),
     ).toBe(false);
   });
+
+  it("F3d-03: enforces orders <-> fulfillment communication strictly via public commands/queries/dto API", async () => {
+    const ordersImportBookingInternal = await lintSnippet(
+      'import { reserveDeliverySlot } from "@/modules/fulfillment/booking";\nexport const fn = reserveDeliverySlot;\n',
+      "modules/orders/commands.ts",
+    );
+    expect(
+      ordersImportBookingInternal.some(
+        (m) => m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(true);
+
+    const ordersImportSlotLockInternal = await lintSnippet(
+      'import { deriveSlotLockKeys } from "@/modules/fulfillment/slot-lock";\nexport const fn = deriveSlotLockKeys;\n',
+      "modules/orders/commands.ts",
+    );
+    expect(
+      ordersImportSlotLockInternal.some(
+        (m) => m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(true);
+
+    const ordersImportPublicCommands = await lintSnippet(
+      'import { reserveDeliverySlot } from "@/modules/fulfillment/commands";\nexport const fn = reserveDeliverySlot;\n',
+      "modules/orders/commands.ts",
+    );
+    expect(
+      ordersImportPublicCommands.some(
+        (m) => m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(false);
+
+    const fulfillmentImportOrdersSchemaOutsideSchema = await lintSnippet(
+      'import { order } from "@/modules/orders/schema";\nexport const o = order;\n',
+      "modules/fulfillment/booking.ts",
+    );
+    expect(
+      fulfillmentImportOrdersSchemaOutsideSchema.some(
+        (m) => m.ruleId === "boundaries/dependencies",
+      ),
+    ).toBe(true);
+  });
 });

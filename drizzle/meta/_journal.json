@@ -162,6 +162,13 @@
       "when": 1796763127334,
       "tag": "0022_f3d_02_geocode_route_cache",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796826814892,
+      "tag": "0023_f3d_03_delivery_slot_booking",
+      "breakpoints": true
     }
   ]
 }

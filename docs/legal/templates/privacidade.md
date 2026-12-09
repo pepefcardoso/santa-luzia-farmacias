@@ -49,6 +49,7 @@ A loja utiliza apenas cookies estritamente necessários ao funcionamento de aute
 ## 5. Prazos de retenção
 - **Conta e registros de consentimento:** `[[PREENCHER / CONFIRMAR COM JURÍDICO]]`.
 - **Registros de pedidos e obrigações fiscais:** `[[PREENCHER / CONFIRMAR COM JURÍDICO]]`.
+- **Endereço de entrega (snapshot do pedido e endereços salvos):** utilizado exclusivamente para cotação de frete, agendamento e realização da entrega em Tubarão-SC; retido pelo prazo do pedido/conta e anonimizado em solicitações de eliminação (LGPD) (`[[PREENCHER: prazo de retenção — CONFIRMAR COM JURÍDICO]]`).
 - **CPF opcional informado em pedido:** apagado automaticamente após `[[PREENCHER: N dias — confirmar com jurídico/contador]]`.
 - **Logs técnicos de segurança e auditoria:** `[[PREENCHER / CONFIRMAR COM JURÍDICO]]`.
 

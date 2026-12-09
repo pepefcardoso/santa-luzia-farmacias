@@ -18,7 +18,22 @@ import {
 import { systemClock, type Clock } from "@/lib/time";
 import { buildAppUrl } from "@/lib/url";
 import { getProductsForOrder } from "@/modules/catalog/queries";
-import { authorize, getStaffDisplayNames } from "@/modules/identity/queries";
+import {
+  confirmDeliverySlotBooking,
+  reacquireDeliverySlotBooking,
+  releaseDeliverySlotBooking,
+  reserveDeliverySlot,
+} from "@/modules/fulfillment/commands";
+import { deliveryAddressSnapshotSchema } from "@/modules/fulfillment/dto";
+import {
+  quoteDelivery,
+  type QuoteDeliveryDeps,
+} from "@/modules/fulfillment/queries";
+import {
+  authorize,
+  getStaffDisplayNames,
+  listCustomerAddresses,
+} from "@/modules/identity/queries";
 import {
   adjustReservation,
   applyStockBatch,
@@ -34,7 +49,10 @@ import {
   enqueueOrderPush,
 } from "@/modules/notifications/commands";
 import { requestAutomaticOrderRefund } from "@/modules/payments/commands";
-import { isOnlinePixAvailable } from "@/modules/payments/queries";
+import {
+  isOnlineCardAvailable,
+  isOnlinePixAvailable,
+} from "@/modules/payments/queries";
 import { recordConsent } from "@/modules/privacy/commands";
 import { getSetting } from "@/modules/settings/queries";
 import {
@@ -122,6 +140,25 @@ const OPEN_ORDER_STATUSES: readonly OrderStatus[] = [
   "READY",
   "OUT_FOR_DELIVERY",
 ];
+
+class SlotReservationAbortError extends Error {
+  constructor(readonly orderError: OrderError) {
+    super(orderError.message);
+    this.name = "SlotReservationAbortError";
+  }
+}
+
+async function isAnyOnlinePaymentAvailable(deps: {
+  db: DbExecutor;
+  clock: Clock;
+  env?: Record<string, string | undefined>;
+}): Promise<boolean> {
+  const [pix, card] = await Promise.all([
+    isOnlinePixAvailable(deps),
+    isOnlineCardAvailable(deps),
+  ]);
+  return pix || card;
+}
 
 export interface OrderCommandDeps {
   db?: AppDatabase;
@@ -262,6 +299,26 @@ export function computeOrderRequestHash(input: CreateOrderInput): string {
     // F3a-05 AC-2: NEVER include raw CPF in requestHash — only a presence boolean
     hasInvoiceCpf: Boolean(input.invoiceCpf),
     items: sortedItems,
+    ...(input.fulfillmentType === "delivery" && input.delivery
+      ? {
+          delivery: {
+            savedAddressId: input.delivery.savedAddressId ?? null,
+            cep: input.delivery.addressSnapshot.cep,
+            number: input.delivery.addressSnapshot.number.trim().toLowerCase(),
+            complement:
+              input.delivery.addressSnapshot.complement?.trim().toLowerCase() ??
+              null,
+            reference:
+              input.delivery.addressSnapshot.reference?.trim().toLowerCase() ??
+              null,
+            slot: {
+              date: input.delivery.slot.date,
+              starts: input.delivery.slot.starts,
+              ends: input.delivery.slot.ends,
+            },
+          },
+        }
+      : {}),
   });
 
   return createHash("sha256").update(canonical).digest("hex");
@@ -314,6 +371,15 @@ function mapOrder(row: OrderRow, items: OrderItemRow[]): OrderDto {
       ? row.storePaymentRecordedAt.toISOString()
       : null,
     customerNote: row.customerNote,
+    deliveryAddress: row.deliveryAddress ?? null,
+    deliveryDistanceM: row.deliveryDistanceM,
+    deliverySlotStart: row.deliverySlotStart
+      ? row.deliverySlotStart.toISOString()
+      : null,
+    deliverySlotEnd: row.deliverySlotEnd
+      ? row.deliverySlotEnd.toISOString()
+      : null,
+    deliveryApprox: row.deliveryApprox,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
     confirmedAt: row.confirmedAt ? row.confirmedAt.toISOString() : null,
     paidAt: row.paidAt ? row.paidAt.toISOString() : null,
@@ -447,34 +513,55 @@ export async function createOrder(
 
   const input = parsed.data;
 
-  // F3a-01 AC-22: Phase 3a only supports pickup + pay_at_store
-  if (input.fulfillmentType === "delivery") {
-    return err({
-      code: "FulfillmentUnavailable",
-      message: "Entrega ainda não está disponível nesta fase.",
-    });
-  }
   const db = deps?.db ?? getDb();
   const clock = deps?.clock ?? systemClock;
   const now = clock.now();
 
+  // F3d-03 AC-4 & AC-5: check delivery enabled first, then require online payment & delivery payload
+  if (input.fulfillmentType === "delivery") {
+    const deliveryEnabled = await getSetting("delivery.enabled", {
+      unitId: input.unitId,
+      fresh: true,
+      db,
+    });
+    if (!deliveryEnabled) {
+      return err({
+        code: "FulfillmentUnavailable",
+        message: "A entrega não está disponível para esta unidade no momento.",
+      });
+    }
+    if (input.paymentMode !== "online") {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "Pedidos para entrega exigem pagamento online.",
+      });
+    }
+    if (!input.delivery) {
+      return err({
+        code: "ValidationError",
+        message: "Informe o endereço e a janela de entrega.",
+      });
+    }
+  }
+
   if (input.paymentMode === "online") {
-    const pixAvailable = await isOnlinePixAvailable({
+    const onlineAvailable = await isAnyOnlinePaymentAvailable({
       db,
       clock,
       env: deps?.env,
     });
-    if (!pixAvailable) {
+    if (!onlineAvailable) {
       return err({
         code: "PaymentMethodUnavailable",
-        message: "Pagamento online via Pix não está disponível no momento.",
+        message: "Pagamento online não está disponível no momento.",
       });
     }
   }
 
   const requestHash = computeOrderRequestHash(input);
 
-  return db.transaction(async (tx) => {
+  try {
+    return await db.transaction(async (tx) => {
     // 1. Scoped idempotency check (F3a-01 AC-2, AC-14)
     const [existingByKey] = await tx
       .select()
@@ -628,7 +715,10 @@ export async function createOrder(
     }
 
     const discountCents = 0;
-    const shippingCents = 0;
+    const shippingCents =
+      input.fulfillmentType === "delivery" && input.delivery
+        ? input.delivery.shippingCents
+        : 0;
     const totalCents = subtotalCents + shippingCents - discountCents;
 
     if (totalCents < minAmountCents) {
@@ -653,7 +743,7 @@ export async function createOrder(
       ? encrypt(normalizeCpf(input.invoiceCpf), deps?.encryptionKey)
       : null;
 
-    const [created] = await tx
+    const [createdInitial] = await tx
       .insert(order)
       .values({
         number: orderNumber,
@@ -673,6 +763,18 @@ export async function createOrder(
         totalCents,
         refundedCents: 0,
         customerNote: input.note?.trim() || null,
+        deliveryAddress:
+          input.fulfillmentType === "delivery" && input.delivery
+            ? input.delivery.addressSnapshot
+            : null,
+        deliveryDistanceM:
+          input.fulfillmentType === "delivery" && input.delivery
+            ? input.delivery.distanceM
+            : null,
+        deliveryApprox:
+          input.fulfillmentType === "delivery" && input.delivery
+            ? input.delivery.approx
+            : false,
         invoiceCpfEnc,
         idempotencyKey: input.idempotencyKey,
         requestHash,
@@ -681,8 +783,49 @@ export async function createOrder(
       })
       .returning();
 
-    if (!created) {
+    if (!createdInitial) {
       throw new Error("Failed to insert order");
+    }
+
+    let created = createdInitial;
+
+    // F3d-03 AC-1 & AC-8: reserve delivery slot under pg_advisory_xact_lock in the SAME transaction
+    if (input.fulfillmentType === "delivery" && input.delivery) {
+      const slotRes = await reserveDeliverySlot(
+        tx,
+        {
+          orderId: created.id,
+          unitId: input.unitId,
+          slotDate: input.delivery.slot.date,
+          starts: input.delivery.slot.starts,
+          ends: input.delivery.slot.ends,
+        },
+        { clock },
+      );
+
+      if (isErr(slotRes)) {
+        const errorCode =
+          slotRes.error.code === "DELIVERY_DISABLED"
+            ? "FulfillmentUnavailable"
+            : "SlotUnavailable";
+        throw new SlotReservationAbortError({
+          code: errorCode,
+          message: slotRes.error.message,
+        });
+      }
+
+      const [updatedWithSlot] = await tx
+        .update(order)
+        .set({
+          deliverySlotStart: slotRes.value.startsAt,
+          deliverySlotEnd: slotRes.value.endsAt,
+        })
+        .where(eq(order.id, created.id))
+        .returning();
+
+      if (updatedWithSlot) {
+        created = updatedWithSlot;
+      }
     }
 
     const insertedItems = await tx
@@ -746,7 +889,13 @@ export async function createOrder(
     }
 
     return ok(mapOrder(created, insertedItems));
-  });
+    });
+  } catch (error) {
+    if (error instanceof SlotReservationAbortError) {
+      return err(error.orderError);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -846,6 +995,11 @@ export async function confirmOrder(
     );
     if (isErr(transitioned)) return transitioned;
 
+    // F3d-03 Decision e: confirmOrder maintains the slot booking (tentative -> confirmed)
+    if (current.fulfillmentType === "delivery") {
+      await confirmDeliverySlotBooking(tx, current.id, now);
+    }
+
     await emitOrderEvent(tx, {
       type: "order.confirmed",
       orderId: current.id,
@@ -926,6 +1080,11 @@ export async function rejectOrder(
       },
     );
     if (isErr(transitioned)) return transitioned;
+
+    // F3d-03 AC-2: release delivery slot booking on rejection
+    if (current.fulfillmentType === "delivery") {
+      await releaseDeliverySlotBooking(tx, current.id, now);
+    }
 
     await revokeAccessTokens(tx, current.id, undefined, now);
 
@@ -1669,6 +1828,11 @@ export async function cancelOrder(
       }
     }
 
+    // F3d-03 AC-2: release delivery slot booking on cancellation
+    if (current.fulfillmentType === "delivery") {
+      await releaseDeliverySlotBooking(tx, current.id, now);
+    }
+
     await revokeAccessTokens(tx, current.id, undefined, now);
 
     await emitOrderEvent(tx, {
@@ -1764,6 +1928,11 @@ export async function expireOrder(
       now,
     });
 
+    // F3d-03 AC-2: release delivery slot booking on expiration
+    if (current.fulfillmentType === "delivery") {
+      await releaseDeliverySlotBooking(tx, current.id, now);
+    }
+
     await revokeAccessTokens(tx, current.id, undefined, now);
 
     await emitOrderEvent(tx, {
@@ -1813,6 +1982,24 @@ export async function reopenOrder(
 
     const lockCheck = await checkOptimisticLock(tx, current, deps);
     if (isErr(lockCheck)) return lockCheck;
+
+    // F3d-03 Decision e / AC-2: reopening an EXPIRED delivery order revalidates slot capacity & time
+    if (current.fulfillmentType === "delivery") {
+      const reacquired = await reacquireDeliverySlotBooking(tx, {
+        orderId: current.id,
+        unitId: current.unitId,
+        now,
+      });
+      if (isErr(reacquired)) {
+        return err({
+          code:
+            reacquired.error.code === "DELIVERY_DISABLED"
+              ? "FulfillmentUnavailable"
+              : "SlotUnavailable",
+          message: reacquired.error.message,
+        });
+      }
+    }
 
     const transitioned = await transitionOrderRow(
       tx,
@@ -2113,6 +2300,11 @@ export async function cancelOrderByViewer(
     );
     if (isErr(transitioned)) return transitioned;
 
+    // F3d-03 AC-2: release delivery slot booking on viewer cancellation
+    if (current.fulfillmentType === "delivery") {
+      await releaseDeliverySlotBooking(tx, current.id, now);
+    }
+
     await revokeAccessTokens(tx, current.id, undefined, now);
 
     await emitOrderEvent(tx, {
@@ -2353,6 +2545,10 @@ export interface PlaceOrderDeps extends OrderCommandDeps {
   cookieSecret?: string;
   /** Optional test hook to capture the signed `sl_oa` cookie value outside Next.js request context. */
   onSetAccessCookie?: (signedCookieValue: string) => void;
+  /** Optional fulfillment provider overrides (tests only). */
+  fulfillmentProviders?: QuoteDeliveryDeps["providers"];
+  /** Optional fulfillment quota overrides (tests only). */
+  fulfillmentQuotaConfig?: QuoteDeliveryDeps["quotaConfig"];
 }
 
 const CHECKOUT_IP_RATE_LIMIT = {
@@ -2448,23 +2644,31 @@ export async function placeOrder(
     });
   }
 
-  // 3. Phase 3a fulfillment & payment guards
+  // 3. Fulfillment & payment mode guards (F3d-03 AC-5)
   if (input.fulfillmentType === "delivery") {
-    return err({
-      code: "FulfillmentUnavailable",
-      message: "A opção de entrega estará disponível em breve.",
-    });
+    if (input.paymentMode !== "online") {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "Pedidos para entrega exigem pagamento online.",
+      });
+    }
+    if (!input.delivery) {
+      return err({
+        code: "ValidationError",
+        message: "Informe o endereço e a janela de entrega.",
+      });
+    }
   }
   if (input.paymentMode === "online") {
-    const pixAvailable = await isOnlinePixAvailable({
+    const onlineAvailable = await isAnyOnlinePaymentAvailable({
       db,
       clock,
       env: deps?.env,
     });
-    if (!pixAvailable) {
+    if (!onlineAvailable) {
       return err({
         code: "PaymentMethodUnavailable",
-        message: "O pagamento online via Pix não está disponível no momento.",
+        message: "O pagamento online não está disponível no momento.",
       });
     }
   }
@@ -2519,8 +2723,115 @@ export async function placeOrder(
     });
   }
 
-  // 5. Resolve actor (CustomerActor | ANON_ACTOR) and delegate to `createOrder`
+  // 5. Resolve actor (CustomerActor | ANON_ACTOR), requote delivery on server (F3d-03), and delegate to `createOrder`
   const actor = deps?.actor ?? (await resolveCheckoutActor({ db }));
+
+  let deliveryForCreate: CreateOrderInput["delivery"] = undefined;
+
+  if (input.fulfillmentType === "delivery" && input.delivery) {
+    let cep: string;
+    let streetHint: string | undefined;
+    let number: string;
+    let complement: string | null = null;
+    let reference: string | null = null;
+
+    if (input.delivery.savedAddressId) {
+      // AC-7: savedAddressId is strictly scoped to the authenticated session customer
+      if (actor.realm !== "customer") {
+        return err({
+          code: "NotFound",
+          message: "Endereço não encontrado.",
+        });
+      }
+      const addrListRes = await listCustomerAddresses(actor, actor.id, { db });
+      if (isErr(addrListRes)) {
+        return err({
+          code: "NotFound",
+          message: "Endereço não encontrado.",
+        });
+      }
+      const saved = addrListRes.value.find(
+        (a) => a.id === input.delivery!.savedAddressId,
+      );
+      if (!saved) {
+        return err({
+          code: "NotFound",
+          message: "Endereço não encontrado.",
+        });
+      }
+      cep = saved.cep;
+      streetHint = saved.street || undefined;
+      number = saved.number;
+      complement = saved.complement ?? null;
+      reference = saved.reference ?? null;
+    } else if (input.delivery.address) {
+      cep = input.delivery.address.cep;
+      number = input.delivery.address.number;
+      complement = input.delivery.address.complement ?? null;
+      reference = input.delivery.address.reference ?? null;
+    } else {
+      return err({
+        code: "ValidationError",
+        message: "Selecione um endereço salvo ou informe o CEP e número.",
+      });
+    }
+
+    // AC-3, AC-4: ALWAYS requote on server, ignoring any client-supplied fee/distance/approx
+    const deliveryQuote = await quoteDelivery(
+      {
+        unitId: quote.unit.unitId,
+        cep,
+        street: streetHint,
+        number,
+        subtotalCents: quote.subtotalCents,
+      },
+      {
+        db,
+        clock,
+        providers: deps?.fulfillmentProviders,
+        quotaConfig: deps?.fulfillmentQuotaConfig,
+      },
+    );
+
+    if (!deliveryQuote.eligible) {
+      return err({
+        code: "FulfillmentUnavailable",
+        message: deliveryQuote.message,
+      });
+    }
+
+    const snapshotParsed = deliveryAddressSnapshotSchema.safeParse({
+      v: 1,
+      cep: deliveryQuote.resolvedAddress.cep,
+      street: deliveryQuote.resolvedAddress.street,
+      number,
+      complement,
+      neighborhood: deliveryQuote.resolvedAddress.neighborhood,
+      city: deliveryQuote.resolvedAddress.city,
+      state: deliveryQuote.resolvedAddress.state.toUpperCase(),
+      ibgeCode: deliveryQuote.resolvedAddress.ibgeCode,
+      reference,
+    });
+
+    if (!snapshotParsed.success) {
+      return err({
+        code: "ValidationError",
+        message: "Não foi possível validar o endereço de entrega informado.",
+      });
+    }
+
+    deliveryForCreate = {
+      addressSnapshot: snapshotParsed.data,
+      distanceM: deliveryQuote.distanceM,
+      shippingCents: deliveryQuote.feeCents,
+      approx: deliveryQuote.approx,
+      slot: input.delivery.slot,
+      ...(input.delivery.savedAddressId
+        ? { savedAddressId: input.delivery.savedAddressId }
+        : {}),
+    };
+  }
+
   const [preExisting] = await db
     .select({ id: order.id })
     .from(order)
@@ -2545,6 +2856,7 @@ export async function placeOrder(
         quantity: line.requestedQty,
       })),
       idempotencyKey: input.idempotencyKey,
+      ...(deliveryForCreate ? { delivery: deliveryForCreate } : {}),
     },
     {
       db,
@@ -2552,6 +2864,7 @@ export async function placeOrder(
       jobQueue: deps?.jobQueue,
       baseUrl: deps?.baseUrl,
       encryptionKey: deps?.encryptionKey,
+      env: deps?.env,
     },
   );
 
