@@ -1,6 +1,8 @@
 "use server";
 
 import { isOk, ok, err } from "@/lib/result";
+import { quoteDeliveryInputSchema } from "@/modules/fulfillment/dto";
+import { quoteDelivery } from "@/modules/fulfillment/queries";
 import { withPublicAction } from "@/modules/identity/commands";
 import { placeOrder } from "@/modules/orders/commands";
 import {
@@ -26,6 +28,21 @@ export const quoteCartAction = withPublicAction(
       key: ({ clientIp }) => `quote_cart:${clientIp}`,
       limit: 60,
       windowSeconds: 60,
+    },
+  },
+);
+
+export const quoteDeliveryAction = withPublicAction(
+  quoteDeliveryInputSchema,
+  async ({ input }) => {
+    const result = await quoteDelivery(input);
+    return ok(result);
+  },
+  {
+    rateLimit: {
+      key: ({ clientIp }) => `quote_delivery:${clientIp}`,
+      limit: 20,
+      windowSeconds: 600,
     },
   },
 );

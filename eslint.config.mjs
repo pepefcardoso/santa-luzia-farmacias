@@ -42,6 +42,26 @@ const BASE_RESTRICTED_IMPORTS = [
   },
   {
     group: [
+      "@/modules/fulfillment/providers/*",
+      "@/modules/fulfillment/providers/**",
+      "**/modules/fulfillment/providers/**",
+      "./providers/*",
+      "./providers/**",
+      "../providers/*",
+      "../providers/**",
+      "!@/modules/fulfillment/providers/registry",
+      "!@/modules/fulfillment/providers/index",
+      "!./providers/registry",
+      "!./providers/index",
+      "!../providers/registry",
+      "!../providers/index",
+    ],
+    ownerGlobs: ["modules/fulfillment/providers/**"],
+    message:
+      "Fulfillment provider DTOs/adapters must stay inside modules/fulfillment/providers/**; outside providers/, only providers/registry or providers/index may be imported (AGENTS.md, F3d-02).",
+  },
+  {
+    group: [
       "@/modules/integrations/*",
       "@/modules/integrations/**",
       "**/modules/integrations/**",
@@ -142,6 +162,10 @@ export function createEslintConfig(
           {
             type: "payment-provider",
             pattern: "modules/payments/providers/*",
+          },
+          {
+            type: "fulfillment-provider",
+            pattern: "modules/fulfillment/providers/*",
           },
           {
             type: "module",
@@ -250,6 +274,17 @@ export function createEslintConfig(
                 allow: [{ to: { element: { type: "payment-provider" } } }],
               },
               {
+                from: [
+                  {
+                    element: {
+                      type: "module",
+                      captured: { domain: "fulfillment" },
+                    },
+                  },
+                ],
+                allow: [{ to: { element: { type: "fulfillment-provider" } } }],
+              },
+              {
                 from: [{ element: { type: "integration-provider" } }],
                 allow: [
                   { to: { element: { type: "lib" } } },
@@ -274,6 +309,21 @@ export function createEslintConfig(
                       element: {
                         type: "module",
                         captured: { domain: "payments" },
+                      },
+                    },
+                  },
+                ],
+              },
+              {
+                from: [{ element: { type: "fulfillment-provider" } }],
+                allow: [
+                  { to: { element: { type: "lib" } } },
+                  { to: { element: { type: "fulfillment-provider" } } },
+                  {
+                    to: {
+                      element: {
+                        type: "module",
+                        captured: { domain: "fulfillment" },
                       },
                     },
                   },

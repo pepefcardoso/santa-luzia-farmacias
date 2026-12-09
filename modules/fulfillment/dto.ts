@@ -168,3 +168,69 @@ export interface GeneratedDeliverySlot {
   readonly bookedCount: number;
   readonly remainingCapacity: number;
 }
+
+export const quoteDeliveryInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  cep: z
+    .string()
+    .trim()
+    .min(1, "Informe o CEP.")
+    .max(20, "CEP inválido."),
+  street: z.string().trim().max(200).optional(),
+  number: z
+    .string()
+    .trim()
+    .min(1, "Informe o número do endereço.")
+    .max(30, "Número muito longo."),
+  subtotalCents: z
+    .number()
+    .int("Subtotal deve ser inteiro em centavos.")
+    .min(0, "Subtotal não pode ser negativo.")
+    .max(100_000_000, "Subtotal excede o limite permitido.")
+    .optional()
+    .default(0),
+});
+
+export type QuoteDeliveryInput = z.input<typeof quoteDeliveryInputSchema>;
+export type ParsedQuoteDeliveryInput = z.infer<typeof quoteDeliveryInputSchema>;
+
+export interface ResolvedDeliveryAddressDto {
+  readonly cep: string;
+  readonly street: string;
+  readonly neighborhood: string;
+  readonly city: string;
+  readonly state: string;
+  readonly ibgeCode: string | null;
+}
+
+export type DeliveryQuoteIneligibleReason =
+  | "INVALID_CEP"
+  | "CEP_NOT_FOUND"
+  | "DELIVERY_DISABLED"
+  | "UNIT_COORDINATES_MISSING"
+  | "OUTSIDE_ALLOWED_CITY"
+  | "OUT_OF_RANGE"
+  | "NO_BAND_COVERING_DISTANCE"
+  | "INVALID_DISTANCE"
+  | "UNSUPPORTED_PROVIDER"
+  | "CEP_PROVIDER_UNAVAILABLE"
+  | "SERVICE_UNAVAILABLE";
+
+export type DeliveryQuoteResultDto =
+  | {
+      readonly eligible: true;
+      readonly distanceM: number;
+      readonly durationS: number | null;
+      readonly feeCents: Cents;
+      readonly freeDelivery: boolean;
+      readonly approx: boolean;
+      readonly resolvedAddress: ResolvedDeliveryAddressDto;
+    }
+  | {
+      readonly eligible: false;
+      readonly reason: DeliveryQuoteIneligibleReason;
+      readonly message: string;
+      readonly whatsapp?: string | null;
+      readonly distanceM?: number;
+      readonly approx?: boolean;
+    };

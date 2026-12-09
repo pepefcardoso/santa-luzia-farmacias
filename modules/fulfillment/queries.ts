@@ -91,3 +91,9 @@ export async function getUnitDeliveryConfig(
     rules: rulesResult.value,
   });
 }
+
+export {
+  OUTSIDE_CITY_MESSAGE,
+  quoteDelivery,
+  type QuoteDeliveryDeps,
+} from "./quote";

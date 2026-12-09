@@ -302,3 +302,5 @@ export async function replaceDeliverySlotRules(
   ]);
   return txResult;
 }
+
+export { purgeExpiredFulfillmentCaches } from "./cache";

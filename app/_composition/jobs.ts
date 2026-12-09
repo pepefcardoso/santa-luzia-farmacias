@@ -10,6 +10,7 @@ import {
   cleanupOrphanMediaFiles,
   purgeOldImportRows,
 } from "@/modules/catalog/commands";
+import { purgeExpiredFulfillmentCaches } from "@/modules/fulfillment/commands";
 import { listStaffTeam } from "@/modules/identity/queries";
 import {
   defaultJobQueue,
@@ -354,29 +355,34 @@ export function registerLifecycleJobs(
     emptyLifecyclePayloadSchema,
     async (_data, ctx) => {
       const db = deps?.db;
-      const [tokens, jobsAndRl, importRows, orphanMedia] = await Promise.all([
-        purgeExpiredOrderAccessTokens({
-          db,
-          clock: ctx.clock,
-          batchSize: deps?.batchSize,
-        }),
-        purgeOldJobsAndRateLimits({
-          db,
-          clock: ctx.clock,
-          batchSize: deps?.batchSize,
-        }),
-        purgeOldImportRows({
-          db,
-          clock: ctx.clock,
-          batchSize: deps?.batchSize,
-        }),
-        cleanupOrphanMediaFiles({
-          db,
-          clock: ctx.clock,
-          uploadsDir: deps?.uploadsDir,
-          batchSize: deps?.batchSize,
-        }),
-      ]);
+      const [tokens, jobsAndRl, importRows, orphanMedia, fulfillmentCaches] =
+        await Promise.all([
+          purgeExpiredOrderAccessTokens({
+            db,
+            clock: ctx.clock,
+            batchSize: deps?.batchSize,
+          }),
+          purgeOldJobsAndRateLimits({
+            db,
+            clock: ctx.clock,
+            batchSize: deps?.batchSize,
+          }),
+          purgeOldImportRows({
+            db,
+            clock: ctx.clock,
+            batchSize: deps?.batchSize,
+          }),
+          cleanupOrphanMediaFiles({
+            db,
+            clock: ctx.clock,
+            uploadsDir: deps?.uploadsDir,
+            batchSize: deps?.batchSize,
+          }),
+          purgeExpiredFulfillmentCaches({
+            db,
+            clock: ctx.clock,
+          }),
+        ]);
 
       logger.info(
         {
@@ -387,6 +393,8 @@ export function registerLifecycleJobs(
           deletedImportRows: importRows.deletedCount,
           deletedOrphanMedia: orphanMedia.deletedCount,
           scannedOrphanMedia: orphanMedia.scannedCount,
+          deletedGeocodeCache: fulfillmentCaches.deletedGeocodeCount,
+          deletedRouteCache: fulfillmentCaches.deletedRouteCount,
         },
         "Daily maintenance cleanup finished",
       );
