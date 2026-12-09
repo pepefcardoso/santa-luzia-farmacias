@@ -43,6 +43,62 @@ async function waitForServerReady(url: string, timeoutMs = 30_000): Promise<void
   throw new Error(`Timed out waiting for E2E Next server at ${url}`);
 }
 
+const GLOBAL_SCOPE_ID = "00000000-0000-0000-0000-000000000000";
+
+const CIELO_E2E_GLOBAL_SETTING_KEYS = [
+  "payments.pix.enabled",
+  "payments.pix.provider",
+  "payments.card.enabled",
+  "payments.card.provider",
+  "payments.card.maxInstallments",
+  "payments.card.minInstallmentCents",
+  "payments.card.statementDescriptor",
+] as const;
+
+type GlobalSettingsSnapshot = Map<string, unknown>;
+
+async function snapshotGlobalSettings(
+  pool: Pool,
+  keys: readonly string[],
+): Promise<GlobalSettingsSnapshot> {
+  const res = await pool.query<{ key: string; value: unknown }>(
+    `SELECT "key", "value" FROM "app_setting"
+     WHERE "scope" = 'global'
+       AND "scope_id" = $1
+       AND "key" = ANY($2::text[])`,
+    [GLOBAL_SCOPE_ID, keys],
+  );
+  const snapshot: GlobalSettingsSnapshot = new Map();
+  for (const row of res.rows) {
+    snapshot.set(row.key, row.value);
+  }
+  return snapshot;
+}
+
+async function restoreGlobalSettings(
+  pool: Pool,
+  keys: readonly string[],
+  snapshot: GlobalSettingsSnapshot,
+): Promise<void> {
+  for (const key of keys) {
+    if (snapshot.has(key)) {
+      await pool.query(
+        `INSERT INTO "app_setting" ("key", "scope", "scope_id", "value", "version")
+         VALUES ($1, 'global', $2, $3::jsonb, 1)
+         ON CONFLICT ("key", "scope", "scope_id")
+         DO UPDATE SET "value" = EXCLUDED."value", "version" = "app_setting"."version" + 1, "updated_at" = now()`,
+        [key, GLOBAL_SCOPE_ID, JSON.stringify(snapshot.get(key))],
+      );
+    } else {
+      await pool.query(
+        `DELETE FROM "app_setting"
+         WHERE "key" = $1 AND "scope" = 'global' AND "scope_id" = $2`,
+        [key, GLOBAL_SCOPE_ID],
+      );
+    }
+  }
+}
+
 async function seedCieloCardOrder(pool: Pool, totalCents = 10_000) {
   const suffix = randomUUID().slice(0, 8);
   const unitRes = await pool.query<{ id: string }>(
@@ -161,7 +217,7 @@ async function seedCieloCardOrder(pool: Pool, totalCents = 10_000) {
 test.describe("F3c-03: Cielo credit card E2E (/pagar, SOP tokenization, zero PAN/CVV to app, CSP, axe 390x844)", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("AC-1..AC-4: declined and approved Cielo card flow via MockCieloServer never sends PAN/CVV to our domain and passes axe 390x844", async ({
+  test("AC-1..AC-4 & REV-1: declined and approved Cielo card flow via MockCieloServer never sends PAN/CVV to our domain, passes axe 390x844, and restores global app_setting", async ({
     page,
   }) => {
     test.skip(!hasDatabase, "DATABASE_URL not configured");
@@ -170,6 +226,10 @@ test.describe("F3c-03: Cielo credit card E2E (/pagar, SOP tokenization, zero PAN
     const appPort = await findFreePort();
     const appBaseUrl = `http://127.0.0.1:${appPort}`;
     const pool = new Pool({ connectionString: process.env.DATABASE_MIGRATOR_URL });
+    const prevGlobalSettings = await snapshotGlobalSettings(
+      pool,
+      CIELO_E2E_GLOBAL_SETTING_KEYS,
+    );
 
     const nextProc: ChildProcess = spawn(
       process.execPath,
@@ -316,9 +376,17 @@ test.describe("F3c-03: Cielo credit card E2E (/pagar, SOP tokenization, zero PAN
       expect(sopTokenizeCalls).toBe(2);
       expect(appPostBodies.length).toBeGreaterThanOrEqual(2);
     } finally {
-      nextProc.kill();
-      await mockCielo.close();
-      await pool.end();
+      try {
+        await restoreGlobalSettings(
+          pool,
+          CIELO_E2E_GLOBAL_SETTING_KEYS,
+          prevGlobalSettings,
+        );
+      } finally {
+        nextProc.kill();
+        await mockCielo.close();
+        await pool.end();
+      }
     }
   });
 });

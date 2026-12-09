@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { Writable } from "node:stream";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -729,5 +731,64 @@ describe("F3c-03 Cielo credit card adapter (AC-2, AC-4, unit)", () => {
     });
     expect(mapCieloVoidStatusToRefundStatus(voidPartial)).toBe("done");
     expect(mapCieloVoidStatusToRefundStatus(voidFull)).toBe("done");
+  });
+
+  it("REV-3: aborts with retriable CieloTimeoutError when response headers arrive but body stream hangs (CieloClient & issueCieloSopAccessToken)", async () => {
+    const sockets = new Set<import("node:net").Socket>();
+    const hangingServer = createHttpServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.flushHeaders();
+      // Intentionally never ends the response body
+    });
+    hangingServer.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
+
+    await new Promise<void>((resolveListen) => {
+      hangingServer.listen(0, "127.0.0.1", () => resolveListen());
+    });
+    const port = (hangingServer.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const client = new CieloClient({
+        apiUrl: baseUrl,
+        queryUrl: baseUrl,
+        merchantId: mockServer.merchantId,
+        merchantKey: mockServer.merchantKey,
+        timeoutMs: 120,
+      });
+
+      const startClient = Date.now();
+      await expect(client.getSaleByPaymentId("pay-hanging-body")).rejects.toMatchObject({
+        name: "CieloTimeoutError",
+        code: "CieloTimeout",
+        retriable: true,
+      });
+      expect(Date.now() - startClient).toBeLessThan(2_000);
+
+      const startSop = Date.now();
+      await expect(
+        issueCieloSopAccessToken({
+          authUrl: `${baseUrl}/oauth2/token`,
+          sopUrl: baseUrl,
+          merchantId: mockServer.merchantId,
+          clientId: mockServer.sopClientId,
+          clientSecret: mockServer.sopClientSecret,
+          timeoutMs: 120,
+        }),
+      ).rejects.toMatchObject({
+        name: "CieloTimeoutError",
+        code: "CieloTimeout",
+        retriable: true,
+      });
+      expect(Date.now() - startSop).toBeLessThan(2_000);
+    } finally {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise<void>((resolveClose) => hangingServer.close(() => resolveClose()));
+    }
   });
 });

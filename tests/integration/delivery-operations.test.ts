@@ -17,6 +17,7 @@ import {
   replaceDeliverySlotRules,
 } from "@/modules/fulfillment/commands";
 import {
+  getAvailableDeliverySlotsForStaff,
   getDeliverySlotSchedule,
   type QuoteDeliveryDeps,
 } from "@/modules/fulfillment/queries";
@@ -1048,6 +1049,64 @@ describe.skipIf(!hasDatabase)(
         .from(order)
         .where(inArray(order.id, [o.orderId]));
       expect(rows).toHaveLength(1);
+    });
+
+    it("REV-4: getAvailableDeliverySlotsForStaff enforces unit authorization in domain with uniform NOT_FOUND for cross-unit and non-existent units", async () => {
+      const clock = createFixedClock(BASE_ISO);
+      const nonExistentUnitId = randomUUID();
+
+      // Attendant of KM 60 querying Morrotes (unit B) vs non-existent unit -> identical NOT_FOUND
+      const crossUnitRes = await getAvailableDeliverySlotsForStaff(
+        attendantKm60,
+        morrotesId,
+        { db: ctx.appDb, clock },
+      );
+      const nonExistentRes = await getAvailableDeliverySlotsForStaff(
+        attendantKm60,
+        nonExistentUnitId,
+        { db: ctx.appDb, clock },
+      );
+
+      expect(isErr(crossUnitRes)).toBe(true);
+      expect(isErr(nonExistentRes)).toBe(true);
+      if (isErr(crossUnitRes) && isErr(nonExistentRes)) {
+        expect(crossUnitRes.error).toEqual({
+          code: "NOT_FOUND",
+          message: "Unidade não encontrada.",
+        });
+        expect(nonExistentRes.error).toEqual(crossUnitRes.error);
+      }
+
+      // Admin querying non-existent unit also receives identical NOT_FOUND
+      const adminNonExistentRes = await getAvailableDeliverySlotsForStaff(
+        admin,
+        nonExistentUnitId,
+        { db: ctx.appDb, clock },
+      );
+      expect(isErr(adminNonExistentRes)).toBe(true);
+      if (isErr(adminNonExistentRes) && isErr(crossUnitRes)) {
+        expect(adminNonExistentRes.error).toEqual(crossUnitRes.error);
+      }
+
+      // Attendant of own unit (KM 60) and Admin both receive the available slots
+      const ownUnitRes = await getAvailableDeliverySlotsForStaff(
+        attendantKm60,
+        km60Id,
+        { db: ctx.appDb, clock },
+      );
+      const adminOwnUnitRes = await getAvailableDeliverySlotsForStaff(
+        admin,
+        km60Id,
+        { db: ctx.appDb, clock },
+      );
+
+      expect(isOk(ownUnitRes)).toBe(true);
+      expect(isOk(adminOwnUnitRes)).toBe(true);
+      if (isOk(ownUnitRes) && isOk(adminOwnUnitRes)) {
+        expect(ownUnitRes.value.deliveryEnabled).toBe(true);
+        expect(ownUnitRes.value.slots.length).toBeGreaterThan(0);
+        expect(adminOwnUnitRes.value).toEqual(ownUnitRes.value);
+      }
     });
   },
 );

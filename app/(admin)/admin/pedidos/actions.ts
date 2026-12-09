@@ -2,8 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { err, isErr, isOk, ok } from "@/lib/result";
-import { getAvailableDeliverySlots } from "@/modules/fulfillment/queries";
+import { isErr, isOk, ok } from "@/lib/result";
+import { getAvailableDeliverySlotsForStaff } from "@/modules/fulfillment/queries";
 import { withStaffAction } from "@/modules/identity/commands";
 import {
   buildWhatsAppShareLink,
@@ -684,13 +684,13 @@ export const getAvailableSlotsForRescheduleAction = withStaffAction(
   "order.update_fulfillment",
   listRescheduleSlotsFormSchema,
   async ({ actor, input }) => {
-    if (!actor.isAdmin && !actor.unitIds.includes(input.unitId)) {
-      return err({ code: "NotFound", message: "Unidade não encontrada." });
+    const res = await getAvailableDeliverySlotsForStaff(actor, input.unitId);
+    if (isErr(res)) {
+      return res;
     }
-    const data = await getAvailableDeliverySlots(input.unitId);
     return ok({
-      deliveryEnabled: data.deliveryEnabled,
-      slots: data.slots.map((s) => ({
+      deliveryEnabled: res.value.deliveryEnabled,
+      slots: res.value.slots.map((s) => ({
         date: s.date,
         starts: s.starts,
         ends: s.ends,

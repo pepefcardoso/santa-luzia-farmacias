@@ -20,10 +20,12 @@ test.describe("F3d-03 AC-9: mobile 390x844 delivery checkout with Pix (fake) & m
   let km60UnitId = "";
   let seededProductId = "";
 
-  // Snapshot of global/unit settings to restore cleanly in afterAll
+  // Snapshot of global/unit settings and unit_profile to restore cleanly in afterAll
   let prevPixEnabled: unknown = null;
   let prevPixProvider: unknown = null;
   let prevDeliveryEnabled: unknown = null;
+  let prevUnitProfile: { exists: boolean; lat: string | null; lng: string | null } =
+    { exists: false, lat: null, lng: null };
 
   test.beforeAll(async () => {
     pool = new Pool({ connectionString: DATABASE_MIGRATOR_URL });
@@ -50,11 +52,32 @@ test.describe("F3d-03 AC-9: mobile 390x844 delivery checkout with Pix (fake) & m
       if (r.key === "delivery.enabled") prevDeliveryEnabled = r.value;
     }
 
-    // Ensure unit coordinates on km60
+    // Snapshot and upsert unit coordinates on km60 (REV-2: resilient even if unit_profile was truncated)
+    const prevProfileRes = await pool.query<{ lat: string | null; lng: string | null }>(
+      `SELECT "lat", "lng" FROM "unit_profile" WHERE "unit_id" = $1 LIMIT 1`,
+      [km60UnitId],
+    );
+    if (prevProfileRes.rows[0]) {
+      prevUnitProfile = {
+        exists: true,
+        lat: prevProfileRes.rows[0].lat,
+        lng: prevProfileRes.rows[0].lng,
+      };
+    }
+
     const unitLat = -28.481;
     const unitLng = -49.006;
     await pool.query(
-      `UPDATE "unit_profile" SET "lat" = $2, "lng" = $3 WHERE "unit_id" = $1`,
+      `INSERT INTO "unit_profile" (
+         "unit_id", "address_line", "neighborhood", "city", "state", "cep",
+         "lat", "lng", "phone", "whatsapp"
+       )
+       VALUES (
+         $1, 'Rod. Norberto Brunato, 123', 'KM 60', 'Tubarão', 'SC', '88708-000',
+         $2, $3, '(48) 3622-0001', '5548999990001'
+       )
+       ON CONFLICT ("unit_id") DO UPDATE
+         SET "lat" = EXCLUDED."lat", "lng" = EXCLUDED."lng"`,
       [km60UnitId, unitLat.toFixed(6), unitLng.toFixed(6)],
     );
 
@@ -185,6 +208,19 @@ test.describe("F3d-03 AC-9: mobile 390x844 delivery checkout with Pix (fake) & m
           `UPDATE "app_setting" SET "value" = $1::jsonb WHERE "key" = 'payments.pix.provider' AND "scope" = 'global'`,
           [JSON.stringify(prevPixProvider)],
         );
+      }
+      if (km60UnitId) {
+        if (prevUnitProfile.exists) {
+          await pool.query(
+            `UPDATE "unit_profile" SET "lat" = $2, "lng" = $3 WHERE "unit_id" = $1`,
+            [km60UnitId, prevUnitProfile.lat, prevUnitProfile.lng],
+          );
+        } else {
+          await pool.query(
+            `DELETE FROM "unit_profile" WHERE "unit_id" = $1`,
+            [km60UnitId],
+          );
+        }
       }
       await pool.end();
     }
