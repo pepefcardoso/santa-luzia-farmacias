@@ -52,8 +52,8 @@ Estados terminais: `COMPLETED`, `REJECTED`, `EXPIRED`, `REFUNDED`. `EXPIRED` rea
 Fora do expediente da unidade, o SLA só conta o tempo de funcionamento (função pura `businessMinutesBetween(unitHours, closures, a, b)` com testes).
 
 ## Eventos de domínio (`domain_event`)
-`order.created`, `order.confirmed`, `order.rejected`, `order.revised`, `order.paid`, `order.status_changed`, `order.cancelled`, `order.refunded`, `order.fiscal_updated`.
-Payload mínimo (ids e valores, sem PII). Servem à auditoria, aos jobs de notificação e, no futuro, ao conector Trier (Fase 5).
+`order.created`, `order.confirmed`, `order.rejected`, `order.revised`, `order.paid`, `order.status_changed`, `order.cancelled`, `order.refunded`, `order.fiscal_updated`, `order.delivery_attempt_failed`, `order.rescheduled`.
+Payload mínimo (ids, datas/janelas, contadores e valores, sem PII e sem texto livre). Servem à auditoria, aos jobs de notificação e, no futuro, ao conector Trier (Fase 5).
 
 ## Trilho fiscal (independente)
 `NOT_ENTERED → ENTERED` (atendente informa nº da venda no Trier) `→ INVOICED` (informa nº da NF e, opcionalmente, a chave). Não bloqueia o fulfillment.

@@ -273,11 +273,88 @@ export type DeliverySlotBookingErrorCode =
   | "SLOT_IN_PAST"
   | "SLOT_WITHIN_LEAD_TIME"
   | "SLOT_UNAVAILABLE"
-  | "SLOT_FULL";
+  | "SLOT_FULL"
+  | "SAME_SLOT";
 
 export interface DeliverySlotBookingError {
   readonly code: DeliverySlotBookingErrorCode;
   readonly message: string;
+}
+
+export interface RescheduleDeliverySlotInput {
+  readonly orderId: string;
+  readonly unitId: string;
+  /** Local date in America/Sao_Paulo as "YYYY-MM-DD" */
+  readonly slotDate: string;
+  /** "HH:MM" */
+  readonly starts: string;
+  /** "HH:MM" */
+  readonly ends: string;
+  readonly now: Date;
+  readonly horizonDays?: number;
+}
+
+export interface RescheduleDeliverySlotResultDto {
+  readonly bookingId: string;
+  readonly previousSlot: {
+    readonly slotDate: string;
+    readonly starts: string;
+    readonly ends: string;
+  };
+  readonly newSlot: {
+    readonly slotDate: string;
+    readonly starts: string;
+    readonly ends: string;
+    readonly startsAt: Date;
+    readonly endsAt: Date;
+  };
+}
+
+export const DELIVERY_SCHEDULE_VIEWS = ["day", "week"] as const;
+export type DeliveryScheduleViewMode = (typeof DELIVERY_SCHEDULE_VIEWS)[number];
+
+export const deliverySlotScheduleInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  view: z.enum(DELIVERY_SCHEDULE_VIEWS).default("day"),
+  date: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Data inválida (use AAAA-MM-DD).")
+    .optional(),
+});
+
+export type DeliverySlotScheduleInput = z.input<
+  typeof deliverySlotScheduleInputSchema
+>;
+
+export interface DeliveryScheduleSlotDto {
+  readonly date: string;
+  readonly starts: string;
+  readonly ends: string;
+  readonly capacity: number;
+  readonly bookedCount: number;
+  readonly remainingCapacity: number;
+  readonly isFull: boolean;
+  /** True when active bookings exist for a slot not present in current rules. */
+  readonly fromLegacyRule: boolean;
+}
+
+export interface DeliveryScheduleDayDto {
+  readonly date: string;
+  readonly weekday: number;
+  readonly weekdayLabel: string;
+  readonly slots: DeliveryScheduleSlotDto[];
+  readonly totalBooked: number;
+  readonly totalCapacity: number;
+}
+
+export interface DeliverySlotScheduleDto {
+  readonly unitId: string;
+  readonly view: DeliveryScheduleViewMode;
+  readonly anchorDate: string;
+  readonly startDate: string;
+  readonly endDate: string;
+  readonly days: DeliveryScheduleDayDto[];
 }
 
 export {

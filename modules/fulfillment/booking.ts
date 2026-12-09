@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import {
   addCalendarDays,
   getSaoPauloParts,
@@ -20,11 +20,13 @@ import type {
   AvailableDeliverySlotsDto,
   DeliverySlotBookingError,
   GeneratedDeliverySlot,
+  RescheduleDeliverySlotInput,
+  RescheduleDeliverySlotResultDto,
   ReserveDeliverySlotInput,
   ReserveDeliverySlotResultDto,
 } from "./dto";
 import { deliverySlotBooking, deliverySlotRule } from "./schema";
-import { deriveSlotLockKeys } from "./slot-lock";
+import { deriveSlotLockKeys, sortSlotLockKeys } from "./slot-lock";
 import { generateSlots } from "./slots";
 
 const DEFAULT_HORIZON_DAYS = 7;
@@ -140,20 +142,24 @@ async function validateSlotUnderLock(
     ends: string;
     now: Date;
     horizonDays?: number;
+    excludeOrderId?: string;
+    skipLock?: boolean;
   },
 ): Promise<Result<GeneratedDeliverySlot, DeliverySlotBookingError>> {
   const { unitId, slotDate, now, horizonDays = DEFAULT_HORIZON_DAYS } = input;
   const startsHHMM = normalizeTimeHHMM(input.starts);
   const endsHHMM = normalizeTimeHHMM(input.ends);
 
-  // Acquire transactional advisory lock BEFORE any inventory lock (Decision a)
-  const [lockK1, lockK2] = deriveSlotLockKeys(
-    unitId,
-    slotDate,
-    startsHHMM,
-    endsHHMM,
-  );
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockK1}, ${lockK2})`);
+  if (!input.skipLock) {
+    // Acquire transactional advisory lock BEFORE any inventory lock (Decision a)
+    const [lockK1, lockK2] = deriveSlotLockKeys(
+      unitId,
+      slotDate,
+      startsHHMM,
+      endsHHMM,
+    );
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockK1}, ${lockK2})`);
+  }
 
   const deliveryEnabled = await getSetting("delivery.enabled", {
     unitId,
@@ -261,19 +267,23 @@ async function validateSlotUnderLock(
     });
   }
 
-  // Count active (`tentative` + `confirmed`) bookings inside the advisory lock (AC-1)
+  // Count active (`tentative` + `confirmed`) bookings inside the advisory lock (AC-1).
+  // When rescheduling, exclude the order's own booking so it never counts against itself (F3d-04 Decision e).
+  const countConditions = [
+    eq(deliverySlotBooking.unitId, unitId),
+    eq(deliverySlotBooking.slotDate, slotDate),
+    eq(deliverySlotBooking.starts, startsHHMM),
+    eq(deliverySlotBooking.ends, endsHHMM),
+    inArray(deliverySlotBooking.status, ["tentative", "confirmed"]),
+  ];
+  if (input.excludeOrderId) {
+    countConditions.push(ne(deliverySlotBooking.orderId, input.excludeOrderId));
+  }
+
   const [countRow] = await tx
     .select({ count: sql<number>`count(*)::int` })
     .from(deliverySlotBooking)
-    .where(
-      and(
-        eq(deliverySlotBooking.unitId, unitId),
-        eq(deliverySlotBooking.slotDate, slotDate),
-        eq(deliverySlotBooking.starts, startsHHMM),
-        eq(deliverySlotBooking.ends, endsHHMM),
-        inArray(deliverySlotBooking.status, ["tentative", "confirmed"]),
-      ),
-    );
+    .where(and(...countConditions));
 
   const bookedCount = Number(countRow?.count ?? 0);
   if (bookedCount >= matchingSlot.capacity) {
@@ -433,4 +443,111 @@ export async function reacquireDeliverySlotBooking(
     );
 
   return ok({ reacquired: true });
+}
+
+/**
+ * Atomically reschedules an order's delivery slot booking inside the caller's transaction
+ * (F3d-04 AC-2, Decision e).
+ *
+ * Deadlock-free lock ordering:
+ * - Derives advisory lock keys for BOTH the previous slot and the target slot via
+ *   `deriveSlotLockKeys`, sorts them deterministically via `sortSlotLockKeys`, and acquires
+ *   both `pg_advisory_xact_lock(k1, k2)` in that canonical order before validating capacity.
+ * - Refuses rescheduling to the exact same active slot (`SAME_SLOT`).
+ * - Excludes `orderId` from the target slot's active booking count.
+ * - Updates the single `order_id`-unique booking row in place, atomically releasing capacity
+ *   on the old slot and reserving capacity on the new slot.
+ */
+export async function rescheduleDeliverySlotBooking(
+  tx: DbExecutor,
+  input: RescheduleDeliverySlotInput,
+): Promise<Result<RescheduleDeliverySlotResultDto, DeliverySlotBookingError>> {
+  const newDate = input.slotDate.trim();
+  const newStarts = normalizeTimeHHMM(input.starts);
+  const newEnds = normalizeTimeHHMM(input.ends);
+
+  const [existing] = await tx
+    .select()
+    .from(deliverySlotBooking)
+    .where(eq(deliverySlotBooking.orderId, input.orderId))
+    .limit(1);
+
+  if (!existing) {
+    return err({
+      code: "SLOT_UNAVAILABLE",
+      message: "Reserva de janela de entrega não encontrada para este pedido.",
+    });
+  }
+
+  const prevDate = existing.slotDate.trim();
+  const prevStarts = normalizeTimeHHMM(existing.starts);
+  const prevEnds = normalizeTimeHHMM(existing.ends);
+
+  // Explicit refusal / no-op when target slot equals current active slot (Decision e)
+  if (
+    (existing.status === "tentative" || existing.status === "confirmed") &&
+    prevDate === newDate &&
+    prevStarts === newStarts &&
+    prevEnds === newEnds
+  ) {
+    return err({
+      code: "SAME_SLOT",
+      message: "O pedido já está agendado para esta janela de entrega.",
+    });
+  }
+
+  // Acquire both old and new slot advisory locks in deterministic sorted order (Decision e)
+  const orderedLocks = sortSlotLockKeys([
+    deriveSlotLockKeys(input.unitId, prevDate, prevStarts, prevEnds),
+    deriveSlotLockKeys(input.unitId, newDate, newStarts, newEnds),
+  ]);
+  for (const [k1, k2] of orderedLocks) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${k1}, ${k2})`);
+  }
+
+  const validated = await validateSlotUnderLock(tx, {
+    unitId: input.unitId,
+    slotDate: newDate,
+    starts: newStarts,
+    ends: newEnds,
+    now: input.now,
+    horizonDays: input.horizonDays,
+    excludeOrderId: input.orderId,
+    skipLock: true,
+  });
+
+  if (!validated.ok) {
+    return validated;
+  }
+
+  const nextStatus =
+    existing.status === "released" ? "confirmed" : existing.status;
+
+  await tx
+    .update(deliverySlotBooking)
+    .set({
+      slotDate: newDate,
+      starts: newStarts,
+      ends: newEnds,
+      status: nextStatus,
+      updatedAt: input.now,
+    })
+    .where(eq(deliverySlotBooking.id, existing.id));
+
+  const slot = validated.value;
+  return ok({
+    bookingId: existing.id,
+    previousSlot: {
+      slotDate: prevDate,
+      starts: prevStarts,
+      ends: prevEnds,
+    },
+    newSlot: {
+      slotDate: slot.date,
+      starts: slot.starts,
+      ends: slot.ends,
+      startsAt: slot.startsAt,
+      endsAt: slot.endsAt,
+    },
+  });
 }

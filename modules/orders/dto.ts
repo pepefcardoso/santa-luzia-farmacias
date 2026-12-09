@@ -412,6 +412,9 @@ export interface StaffOrderAllowedActionsDto {
   canReject: boolean;
   canStartPreparing: boolean;
   canMarkReady: boolean;
+  canMarkOutForDelivery: boolean;
+  canRecordDeliveryAttemptFailed: boolean;
+  canRescheduleDelivery: boolean;
   canRecordStorePayment: boolean;
   canComplete: boolean;
   canCancel: boolean;
@@ -424,6 +427,8 @@ export interface StaffOrderAllowedActionsDto {
 
 export interface StaffOrderHistoryEntryDto extends OrderStatusHistoryDto {
   actorName: string;
+  entryKind?: "status_change" | "delivery_attempt_failed";
+  attemptNumber?: number;
 }
 
 export interface StaffOrderRevisionItemDiffDto {
@@ -480,6 +485,8 @@ export interface StaffOrderDetailDto {
   deliverySlotStart: string | null;
   deliverySlotEnd: string | null;
   deliveryApprox: boolean;
+  deliveryAttemptsCount: number;
+  dispatchNote: string | null;
   expiresAt: string | null;
   confirmedAt: string | null;
   paidAt: string | null;
@@ -1072,3 +1079,161 @@ export {
   type OrderPrivacyExportDto,
   type OrderPrivacyExportItemDto,
 } from "./customer-contacts";
+
+// ---------------------------------------------------------------------------
+// Delivery Operations DTOs (F3d-04)
+// ---------------------------------------------------------------------------
+
+import { requiredDeliveryAttemptNoteSchema } from "./delivery-ops";
+
+export const recordDeliveryAttemptFailedInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    note: requiredDeliveryAttemptNoteSchema,
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
+    expectedRevision: z.number().int().min(0).optional(),
+  })
+  .strict();
+
+export type RecordDeliveryAttemptFailedInput = z.input<
+  typeof recordDeliveryAttemptFailedInputSchema
+>;
+
+export interface RecordDeliveryAttemptFailedResult {
+  order: OrderDto;
+  attemptCount: number;
+}
+
+export const rescheduleDeliveryInputSchema = z
+  .object({
+    orderId: z.uuid("Pedido inválido."),
+    slot: z
+      .object({
+        date: z
+          .string()
+          .trim()
+          .regex(/^\d{4}-\d{2}-\d{2}$/, "Data da janela inválida."),
+        starts: z
+          .string()
+          .trim()
+          .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário inicial inválido."),
+        ends: z
+          .string()
+          .trim()
+          .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário final inválido."),
+      })
+      .strict(),
+    expectedStatus: ORDER_STATUS_ENUM.optional(),
+    expectedRevision: z.number().int().min(0).optional(),
+  })
+  .strict();
+
+export type RescheduleDeliveryInput = z.input<
+  typeof rescheduleDeliveryInputSchema
+>;
+
+export interface RescheduleDeliveryResult {
+  order: OrderDto;
+  previousSlotStart: string | null;
+  previousSlotEnd: string | null;
+  newSlotStart: string;
+  newSlotEnd: string;
+}
+
+export const listStaffDeliveryOrdersInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida.").optional(),
+  dateFrom: z
+    .string()
+    .trim()
+    .regex(DATE_YMD_REGEX, "Data inicial inválida.")
+    .optional(),
+  dateTo: z
+    .string()
+    .trim()
+    .regex(DATE_YMD_REGEX, "Data final inválida.")
+    .optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+
+export type ListStaffDeliveryOrdersInput = z.input<
+  typeof listStaffDeliveryOrdersInputSchema
+>;
+
+export interface StaffDeliveryOrderListItemDto {
+  id: string;
+  number: string;
+  unitId: string;
+  unitShortName: string;
+  status: OrderStatus;
+  statusLabel: string;
+  deliverySlotStart: string | null;
+  deliverySlotEnd: string | null;
+  neighborhood: string | null;
+  deliveryDistanceM: number | null;
+  shippingCents: number;
+  deliveryApprox: boolean;
+  revision: number;
+  itemCount: number;
+  deliveryAttemptsCount: number;
+  dispatchNote: string | null;
+  allowedActions: Pick<
+    StaffOrderAllowedActionsDto,
+    | "canStartPreparing"
+    | "canMarkOutForDelivery"
+    | "canRecordDeliveryAttemptFailed"
+    | "canComplete"
+    | "canRescheduleDelivery"
+  >;
+}
+
+export interface StaffDeliveryOrdersListDto {
+  items: StaffDeliveryOrderListItemDto[];
+  truncated: boolean;
+  limit: number;
+}
+
+/**
+ * Minimal courier delivery sheet DTO for `/admin/pedidos/[number]/entrega` (F3d-04 AC-5).
+ * Strictly excludes customer e-mail, product names, unit prices, and order total.
+ */
+export interface StaffDeliverySheetDto {
+  orderId: string;
+  number: string;
+  unitId: string;
+  unitName: string;
+  status: OrderStatus;
+  statusLabel: string;
+  paidOnline: boolean;
+  contactName: string;
+  contactPhone: string;
+  whatsappUrl: string | null;
+  googleMapsUrl: string | null;
+  addressLine1: string;
+  addressLine2: string;
+  addressReference: string | null;
+  deliverySlotStart: string | null;
+  deliverySlotEnd: string | null;
+  customerNote: string | null;
+  dispatchNote: string | null;
+  deliveryAttemptNotes: Array<{
+    attemptNumber: number;
+    note: string;
+    createdAt: string;
+  }>;
+  totalUnits: number;
+  itemLinesCount: number;
+}
+
+export {
+  buildDeliveryWhatsAppLink,
+  buildGoogleMapsSearchUrl,
+  DELIVERY_NOTE_MAX_LENGTH,
+  DELIVERY_PANEL_QUEUE_STATUSES,
+  formatDistancePt,
+  formatFullDeliveryAddress,
+  isReschedulableDeliveryStatus,
+  optionalDeliveryNoteSchema,
+  requiredDeliveryAttemptNoteSchema,
+  RESCHEDULABLE_DELIVERY_STATUSES,
+  type FormattedFullDeliveryAddress,
+} from "./delivery-ops";

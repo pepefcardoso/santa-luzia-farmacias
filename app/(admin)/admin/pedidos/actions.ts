@@ -2,7 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { isErr, isOk, ok } from "@/lib/result";
+import { err, isErr, isOk, ok } from "@/lib/result";
+import { getAvailableDeliverySlots } from "@/modules/fulfillment/queries";
 import { withStaffAction } from "@/modules/identity/commands";
 import {
   buildWhatsAppShareLink,
@@ -11,10 +12,13 @@ import {
   confirmOrder,
   markOrderEnteredInTrier,
   markOrderInvoicedInTrier,
+  markOutForDelivery,
   markReady,
+  recordDeliveryAttemptFailed,
   recordStorePayment,
   rejectOrder,
   reopenOrder,
+  rescheduleDelivery,
   resendPaymentLinkEmail,
   revealOrderCpf,
   revertOrderFiscalStatus,
@@ -24,7 +28,9 @@ import {
 import {
   ADMIN_ORDER_TABS,
   isValidNfeAccessKey,
+  optionalDeliveryNoteSchema,
   ORDER_REASON_CODES,
+  requiredDeliveryAttemptNoteSchema,
   STORE_PAYMENT_METHODS,
   type OrderStatus,
 } from "@/modules/orders/dto";
@@ -53,8 +59,10 @@ const ORDER_NUMBER_SCHEMA = z
 function revalidateOrderPaths(orderNumber: string) {
   revalidatePath("/admin");
   revalidatePath("/admin/pedidos");
+  revalidatePath("/admin/entregas");
   revalidatePath(`/admin/pedidos/${orderNumber}`);
   revalidatePath(`/admin/pedidos/${orderNumber}/separacao`);
+  revalidatePath(`/admin/pedidos/${orderNumber}/entrega`);
 }
 
 const searchStaffOrdersFormSchema = z.object({
@@ -553,6 +561,147 @@ export const buildWhatsAppPaymentLinkAction = withStaffAction(
     entityType: "order",
     getEntityId: (input) => input.orderId,
     getUnitId: (input) => input.unitId,
+    audit: false,
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Delivery Operations Actions (F3d-04)
+// Notice: `getUnitId` is intentionally omitted on order-id mutations so cross-unit
+// staff with a forged orderId/unitId always receive `NotFound` (404) from the
+// domain command rather than leaking existence via `Forbidden` (AC-4).
+// ---------------------------------------------------------------------------
+
+const markOutForDeliveryFormSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  orderNumber: ORDER_NUMBER_SCHEMA,
+  expectedStatus: ORDER_STATUS_SCHEMA,
+  expectedRevision: z.coerce.number().int().min(0),
+  dispatchNote: optionalDeliveryNoteSchema.optional(),
+});
+
+export const markOutForDeliveryAction = withStaffAction(
+  "order.update_fulfillment",
+  markOutForDeliveryFormSchema,
+  async ({ actor, input }) => {
+    const res = await markOutForDelivery(actor, input.orderId, {
+      expectedStatus: input.expectedStatus as OrderStatus,
+      expectedRevision: input.expectedRevision,
+      dispatchNote: input.dispatchNote,
+    });
+    if (isOk(res)) {
+      revalidateOrderPaths(input.orderNumber);
+    }
+    return res;
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    audit: false,
+  },
+);
+
+const recordDeliveryAttemptFailedFormSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  orderNumber: ORDER_NUMBER_SCHEMA,
+  expectedStatus: ORDER_STATUS_SCHEMA,
+  expectedRevision: z.coerce.number().int().min(0),
+  note: requiredDeliveryAttemptNoteSchema,
+});
+
+export const recordDeliveryAttemptFailedAction = withStaffAction(
+  "order.update_fulfillment",
+  recordDeliveryAttemptFailedFormSchema,
+  async ({ actor, input }) => {
+    const res = await recordDeliveryAttemptFailed(actor, {
+      orderId: input.orderId,
+      note: input.note,
+      expectedStatus: input.expectedStatus as OrderStatus,
+      expectedRevision: input.expectedRevision,
+    });
+    if (isOk(res)) {
+      revalidateOrderPaths(input.orderNumber);
+    }
+    return res;
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    audit: false,
+  },
+);
+
+const rescheduleDeliveryFormSchema = z.object({
+  orderId: z.uuid("Pedido inválido."),
+  orderNumber: ORDER_NUMBER_SCHEMA,
+  expectedStatus: ORDER_STATUS_SCHEMA,
+  expectedRevision: z.coerce.number().int().min(0),
+  slotDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Data da janela inválida."),
+  starts: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário inicial inválido."),
+  ends: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário final inválido."),
+});
+
+export const rescheduleDeliveryAction = withStaffAction(
+  "order.update_fulfillment",
+  rescheduleDeliveryFormSchema,
+  async ({ actor, input }) => {
+    const res = await rescheduleDelivery(actor, {
+      orderId: input.orderId,
+      slot: {
+        date: input.slotDate,
+        starts: input.starts,
+        ends: input.ends,
+      },
+      expectedStatus: input.expectedStatus as OrderStatus,
+      expectedRevision: input.expectedRevision,
+    });
+    if (isOk(res)) {
+      revalidateOrderPaths(input.orderNumber);
+    }
+    return res;
+  },
+  {
+    entityType: "order",
+    getEntityId: (input) => input.orderId,
+    audit: false,
+  },
+);
+
+const listRescheduleSlotsFormSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+});
+
+export const getAvailableSlotsForRescheduleAction = withStaffAction(
+  "order.update_fulfillment",
+  listRescheduleSlotsFormSchema,
+  async ({ actor, input }) => {
+    if (!actor.isAdmin && !actor.unitIds.includes(input.unitId)) {
+      return err({ code: "NotFound", message: "Unidade não encontrada." });
+    }
+    const data = await getAvailableDeliverySlots(input.unitId);
+    return ok({
+      deliveryEnabled: data.deliveryEnabled,
+      slots: data.slots.map((s) => ({
+        date: s.date,
+        starts: s.starts,
+        ends: s.ends,
+        capacity: s.capacity,
+        bookedCount: s.bookedCount,
+        remainingCapacity: s.remainingCapacity,
+      })),
+    });
+  },
+  {
+    entityType: "delivery_slot",
     audit: false,
   },
 );

@@ -10,6 +10,8 @@ export const ORDER_EMAIL_TEMPLATES = [
   "order.adjusted",
   "order.rejected",
   "order.ready",
+  "order.out_for_delivery",
+  "order.rescheduled",
   "order.expired",
   "order.reservation_expired",
   "order.cancelled",
@@ -72,7 +74,7 @@ export const ORDER_TRANSITION_EMAIL_MAP: Readonly<
   "PAID->PREPARING": [],
   "PAID->CANCELLED": ["order.cancelled"],
   "PREPARING->READY": ["order.ready"],
-  "PREPARING->OUT_FOR_DELIVERY": [], // delivery email added in F3d
+  "PREPARING->OUT_FOR_DELIVERY": ["order.out_for_delivery"],
   "PREPARING->CANCELLED": ["order.cancelled"],
   "READY->COMPLETED": [],
   "READY->CANCELLED": ["order.cancelled"],

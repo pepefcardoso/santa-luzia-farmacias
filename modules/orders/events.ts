@@ -129,6 +129,25 @@ export type OrderDomainEvent =
         hasInvoiceKey: boolean;
         reverted: boolean;
       };
+    }
+  | {
+      type: "order.delivery_attempt_failed";
+      orderId: string;
+      payload: {
+        unitId: string;
+        attemptCount: number;
+      };
+    }
+  | {
+      type: "order.rescheduled";
+      orderId: string;
+      payload: {
+        unitId: string;
+        fromSlotStart: string | null;
+        fromSlotEnd: string | null;
+        toSlotStart: string;
+        toSlotEnd: string;
+      };
     };
 
 export async function emitOrderEvent(

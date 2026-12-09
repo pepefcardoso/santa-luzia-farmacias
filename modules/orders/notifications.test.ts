@@ -14,6 +14,12 @@ describe("F3a-02 Order notifications map and WhatsApp helper (unit)", () => {
       "order.received",
       "order.staff_new",
     ]);
+    // F3d-04 AC-6: delivery dispatch triggers order.out_for_delivery
+    expect(emailsForTransition("PREPARING", "OUT_FOR_DELIVERY")).toEqual([
+      "order.out_for_delivery",
+    ]);
+    expect(ORDER_EMAIL_TEMPLATES).toContain("order.out_for_delivery");
+    expect(ORDER_EMAIL_TEMPLATES).toContain("order.rescheduled");
 
     for (const from of ALL_ORDER_STATUSES) {
       for (const to of ORDER_TRANSITIONS[from]) {

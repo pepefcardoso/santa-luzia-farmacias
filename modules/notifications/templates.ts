@@ -371,6 +371,62 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
       };
     }
 
+    case "order.out_for_delivery": {
+      const d = data as EmailTemplateDataMap["order.out_for_delivery"];
+      return {
+        subject: `Pedido ${d.orderNumber} saiu para entrega — ${d.unitName}`,
+        ...renderLayout({
+          title: `Pedido ${d.orderNumber} saiu para entrega`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `Seu pedido ${d.orderNumber} saiu para entrega a partir da unidade ${d.unitName}.`,
+            ...(d.deliverySlotLabel
+              ? [`Janela de entrega prevista: ${d.deliverySlotLabel}.`]
+              : []),
+            ...(d.deliveryAddressMasked
+              ? [`Endereço (parcial): ${d.deliveryAddressMasked}.`]
+              : []),
+            d.unitPhone
+              ? `Em caso de dúvida, fale com a unidade pelo telefone ${d.unitPhone}.`
+              : "Acompanhe o status da entrega pelo link abaixo.",
+          ],
+          ctaLabel: "Acompanhar pedido",
+          ctaUrl: actionUrl,
+          footnote:
+            "Por segurança, este link é pessoal e não deve ser compartilhado.",
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.rescheduled": {
+      const d = data as EmailTemplateDataMap["order.rescheduled"];
+      return {
+        subject: `Janela de entrega alterada — Pedido ${d.orderNumber}`,
+        ...renderLayout({
+          title: `Entrega reagendada — Pedido ${d.orderNumber}`,
+          greeting: `Olá, ${d.contactName}!`,
+          bodyParagraphs: [
+            `A janela de entrega do seu pedido ${d.orderNumber} na unidade ${d.unitName} foi atualizada.`,
+            ...(d.deliverySlotLabel
+              ? [`Nova janela de entrega: ${d.deliverySlotLabel}.`]
+              : []),
+            ...(d.deliveryAddressMasked
+              ? [`Endereço (parcial): ${d.deliveryAddressMasked}.`]
+              : []),
+            d.unitPhone
+              ? `Caso precise de ajuda, fale com a unidade pelo telefone ${d.unitPhone}.`
+              : "Você pode consultar os detalhes atualizados do pedido pelo link abaixo.",
+          ],
+          ctaLabel: "Acompanhar pedido",
+          ctaUrl: actionUrl,
+          footnote:
+            "Por segurança, este link é pessoal e não deve ser compartilhado.",
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
     case "order.expired": {
       const d = data as EmailTemplateDataMap["order.expired"];
       return {

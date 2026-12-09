@@ -308,5 +308,6 @@ export {
   confirmDeliverySlotBooking,
   reacquireDeliverySlotBooking,
   releaseDeliverySlotBooking,
+  rescheduleDeliverySlotBooking,
   reserveDeliverySlot,
 } from "./booking";

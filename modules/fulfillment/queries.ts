@@ -1,17 +1,25 @@
 import "server-only";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { normalizeTimeHHMM } from "@/lib/business-hours";
 import { getDb } from "@/lib/db/client";
 import type { CommandDeps } from "@/lib/db/types";
 import { err, isErr, ok, type Result } from "@/lib/result";
+import { systemClock, type Clock } from "@/lib/time";
 import { authorize, type Actor } from "@/modules/identity/queries";
-import type {
-  DeliveryFeeBandDto,
-  DeliverySlotRuleDto,
-  FulfillmentError,
-  UnitDeliveryConfigDto,
+import {
+  deliverySlotScheduleInputSchema,
+  type DeliveryFeeBandDto,
+  type DeliverySlotRuleDto,
+  type DeliverySlotScheduleDto,
+  type DeliverySlotScheduleInput,
+  type FulfillmentError,
+  type UnitDeliveryConfigDto,
 } from "./dto";
-import { deliveryFeeBand, deliverySlotRule } from "./schema";
+import { deliveryFeeBand, deliverySlotBooking, deliverySlotRule } from "./schema";
+import {
+  buildDeliverySlotScheduleView,
+  resolveScheduleDateRange,
+} from "./slots";
 
 export async function listDeliveryFeeBands(
   actor: Actor,
@@ -89,6 +97,106 @@ export async function getUnitDeliveryConfig(
   return ok({
     bands: bandsResult.value,
     rules: rulesResult.value,
+  });
+}
+
+/**
+ * Loads the day/week delivery slot capacity & active booking count view for `/admin/entregas`
+ * (F3d-04 AC-1, AC-4, Decision f).
+ *
+ * - Requires `order.view_unit` on the requested `unitId`.
+ * - Cross-unit staff receive `NOT_FOUND` (never `FORBIDDEN`) so unit existence/data is not leaked.
+ * - Counts ONLY active (`tentative` + `confirmed`) bookings; `released` bookings never count.
+ * - Uses the existing `(unit_id, slot_date)` index on `delivery_slot_booking`.
+ */
+export async function getDeliverySlotSchedule(
+  actor: Actor,
+  rawInput: DeliverySlotScheduleInput,
+  deps?: CommandDeps & { clock?: Clock },
+): Promise<Result<DeliverySlotScheduleDto, FulfillmentError>> {
+  const parsed = deliverySlotScheduleInputSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return err({
+      code: "VALIDATION_ERROR",
+      message: parsed.error.issues[0]?.message ?? "Parâmetros de agenda inválidos.",
+    });
+  }
+
+  const input = parsed.data;
+  if (actor.realm !== "staff") {
+    return err({
+      code: "FORBIDDEN",
+      message: "Acesso restrito à equipe autorizada.",
+    });
+  }
+
+  if (!actor.isAdmin && !actor.unitIds.includes(input.unitId)) {
+    return err({
+      code: "NOT_FOUND",
+      message: "Unidade não encontrada.",
+    });
+  }
+
+  const authz = authorize(actor, "order.view_unit", { unitId: input.unitId });
+  if (isErr(authz)) {
+    return err({ code: authz.error.code, message: authz.error.message });
+  }
+
+  const db = deps?.db ?? getDb();
+  const now = (deps?.clock ?? systemClock).now();
+  const range = resolveScheduleDateRange({
+    view: input.view,
+    date: input.date,
+    now,
+  });
+
+  const [ruleRows, bookingRows] = await Promise.all([
+    db
+      .select()
+      .from(deliverySlotRule)
+      .where(eq(deliverySlotRule.unitId, input.unitId))
+      .orderBy(asc(deliverySlotRule.weekday), asc(deliverySlotRule.starts)),
+    db
+      .select({
+        slotDate: deliverySlotBooking.slotDate,
+        starts: deliverySlotBooking.starts,
+        ends: deliverySlotBooking.ends,
+        status: deliverySlotBooking.status,
+      })
+      .from(deliverySlotBooking)
+      .where(
+        and(
+          eq(deliverySlotBooking.unitId, input.unitId),
+          gte(deliverySlotBooking.slotDate, range.startDate),
+          lte(deliverySlotBooking.slotDate, range.endDate),
+          inArray(deliverySlotBooking.status, ["tentative", "confirmed"]),
+        ),
+      ),
+  ]);
+
+  const schedule = buildDeliverySlotScheduleView({
+    view: input.view,
+    date: input.date,
+    rules: ruleRows.map((r) => ({
+      weekday: r.weekday,
+      starts: normalizeTimeHHMM(r.starts),
+      ends: normalizeTimeHHMM(r.ends),
+      slotMinutes: r.slotMinutes,
+      capacity: r.capacity,
+    })),
+    bookings: bookingRows.map((b) => ({
+      slotDate: b.slotDate,
+      starts: normalizeTimeHHMM(b.starts),
+      ends: normalizeTimeHHMM(b.ends),
+      status: b.status,
+    })),
+    now,
+  });
+
+  return ok({
+    unitId: input.unitId,
+    view: input.view,
+    ...schedule,
   });
 }
 

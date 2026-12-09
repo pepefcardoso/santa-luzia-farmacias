@@ -20,10 +20,15 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
   it("shows attendant only allowed items (no catalog, team, or audit)", () => {
     const items = getAdminNavItems(getCapabilities(makeStaff("attendant")));
     const ids = items.map((i) => i.id);
-    expect(ids).toEqual(["home", "orders", "stock", "account"]);
+    expect(ids).toEqual(["home", "orders", "deliveries", "stock", "account"]);
     const ordersItem = items.find((i) => i.id === "orders");
     expect(ordersItem).toMatchObject({
       href: "/admin/pedidos",
+      implemented: true,
+    });
+    const deliveriesItem = items.find((i) => i.id === "deliveries");
+    expect(deliveriesItem).toMatchObject({
+      href: "/admin/entregas",
       implemented: true,
     });
   });
@@ -32,7 +37,14 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
     const ids = getAdminNavItems(getCapabilities(makeStaff("pharmacist"))).map(
       (i) => i.id,
     );
-    expect(ids).toEqual(["home", "orders", "stock", "catalog", "account"]);
+    expect(ids).toEqual([
+      "home",
+      "orders",
+      "deliveries",
+      "stock",
+      "catalog",
+      "account",
+    ]);
   });
 
   it("shows manager customers, settings and audit, but not privacy or team", () => {
@@ -42,6 +54,7 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
     expect(ids).toEqual([
       "home",
       "orders",
+      "deliveries",
       "payment-pendencies",
       "stock",
       "catalog",
@@ -59,6 +72,7 @@ describe("F1-07 AC-1: admin navigation visibility by role", () => {
     expect(ids).toEqual([
       "home",
       "orders",
+      "deliveries",
       "payment-pendencies",
       "stock",
       "catalog",
