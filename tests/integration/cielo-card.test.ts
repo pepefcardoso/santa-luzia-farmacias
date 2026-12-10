@@ -36,8 +36,10 @@ import {
   CARD_DECLINED_GENERIC_MESSAGE,
 } from "@/modules/payments/dto";
 import { CieloPaymentProvider } from "@/modules/payments/providers/cielo";
+import { getCieloSopConnectOrigin } from "@/modules/payments/providers/cielo/csp";
 import { FakePaymentProvider } from "@/modules/payments/providers/fake/fake-provider";
 import { PagBankPaymentProvider } from "@/modules/payments/providers/pagbank";
+import { refreshCieloSopAccessTokenForOrder } from "@/modules/payments/queries";
 import { payment, paymentEvent, refund } from "@/modules/payments/schema";
 import { setSetting } from "@/modules/settings/commands";
 import { proxy } from "@/proxy";
@@ -683,7 +685,7 @@ describe.skipIf(!hasDatabase)(
       expect(serialized).not.toContain(mockCielo.merchantId);
     });
 
-    it("AC-4 Headers/CSP: /pagar with Cielo active emits ONLY the single connect-src origin for (env, provider); /checkout and disabled/fake do NOT", async () => {
+    it("AC-4 & REV-5 Headers/CSP: /pagar with Cielo active emits ONLY the single connect-src origin for all 4 (env, provider) pairs; /checkout and disabled/fake do NOT", async () => {
       const admin = makeStaff("admin", [], "Admin CSP");
       await setSetting(admin, "payments.card.enabled", true, { db: ctx.appDb });
       await setSetting(admin, "payments.card.provider", "cielo", {
@@ -699,43 +701,29 @@ describe.skipIf(!hasDatabase)(
         );
       };
 
-      // Default sandbox + braspag -> single sandbox origin
-      await refreshActiveCardCspOrigins({
-        env: { CIELO_ENV: "sandbox", CIELO_SOP_PROVIDER: "braspag" },
-      });
+      // All 4 (environment × provider) combinations derived directly from csp.ts (REV-5)
+      const combinations = [
+        { environment: "sandbox", provider: "braspag" },
+        { environment: "production", provider: "braspag" },
+        { environment: "sandbox", provider: "cielo" },
+        { environment: "production", provider: "cielo" },
+      ] as const;
 
-      const pagarCsp = getCsp("http://127.0.0.1:3000/pagar/abc1234567890");
-      expect(pagarCsp).toContain(
-        "connect-src 'self' https://transactionsandbox.pagador.com.br;",
-      );
-      expect(pagarCsp).not.toContain("https://transaction.pagador.com.br");
-      expect(pagarCsp).toMatch(
-        /script-src 'self' 'nonce-[^']+' 'strict-dynamic';/,
-      );
-      expect(pagarCsp).toContain("frame-src 'none'");
-      expect(pagarCsp).toContain("form-action 'self'");
-      expect(pagarCsp).not.toContain("*");
-
-      // Production + braspag -> single www.pagador.com.br origin
-      await refreshActiveCardCspOrigins({
-        env: { CIELO_ENV: "production", CIELO_SOP_PROVIDER: "braspag" },
-      });
-      const prodBraspagCsp = getCsp(
-        "http://127.0.0.1:3000/pagar/abc1234567890",
-      );
-      expect(prodBraspagCsp).toContain(
-        "connect-src 'self' https://www.pagador.com.br;",
-      );
-      expect(prodBraspagCsp).not.toContain("transaction.pagador.com.br");
-
-      // Production + cielo -> single transaction.cieloecommerce.cielo.com.br origin
-      await refreshActiveCardCspOrigins({
-        env: { CIELO_ENV: "production", CIELO_SOP_PROVIDER: "cielo" },
-      });
-      const prodCieloCsp = getCsp("http://127.0.0.1:3000/pagar/abc1234567890");
-      expect(prodCieloCsp).toContain(
-        "connect-src 'self' https://transaction.cieloecommerce.cielo.com.br;",
-      );
+      for (const { environment, provider } of combinations) {
+        await refreshActiveCardCspOrigins({
+          env: { CIELO_ENV: environment, CIELO_SOP_PROVIDER: provider },
+        });
+        const expectedOrigin = getCieloSopConnectOrigin(environment, provider);
+        const pagarCsp = getCsp("http://127.0.0.1:3000/pagar/abc1234567890");
+        expect(pagarCsp).toContain(`connect-src 'self' ${expectedOrigin};`);
+        expect(pagarCsp).not.toContain("https://transaction.pagador.com.br");
+        expect(pagarCsp).toMatch(
+          /script-src 'self' 'nonce-[^']+' 'strict-dynamic';/,
+        );
+        expect(pagarCsp).toContain("frame-src 'none'");
+        expect(pagarCsp).toContain("form-action 'self'");
+        expect(pagarCsp).not.toContain("*");
+      }
 
       // Non-/pagar route MUST NOT include any Cielo origin
       const checkoutCsp = getCsp("http://127.0.0.1:3000/checkout");
@@ -763,6 +751,128 @@ describe.skipIf(!hasDatabase)(
       const fakeCsp = getCsp("http://127.0.0.1:3000/pagar/abc1234567890");
       expect(fakeCsp).toContain("connect-src 'self';");
       expect(fakeCsp).not.toContain("pagador.com.br");
+    });
+
+    it("REV-1: refreshCieloSopAccessTokenForOrder issues unique AccessToken with expiry, refuses locked/non-payable/disabled/IDOR orders, and leaks zero secrets", async () => {
+      const clock = makeMutableClock("2026-12-10T12:00:00.000Z");
+      const cielo = new CieloPaymentProvider({
+        apiUrl: mockCielo.apiUrl,
+        queryUrl: mockCielo.queryUrl,
+        merchantId: mockCielo.merchantId,
+        merchantKey: mockCielo.merchantKey,
+        clock,
+      });
+
+      const s = await seedAwaitingPaymentOrder({ totalCents: 10_000, clock });
+      const sopEnv = {
+        CIELO_ENV: "sandbox",
+        CIELO_SOP_PROVIDER: "braspag",
+        CIELO_MERCHANT_ID: mockCielo.merchantId,
+        CIELO_MERCHANT_KEY: mockCielo.merchantKey,
+        CIELO_API_URL: mockCielo.apiUrl,
+        CIELO_QUERY_URL: mockCielo.queryUrl,
+        CIELO_SOP_URL: mockCielo.sopUrl,
+        CIELO_SOP_AUTH_URL: `${mockCielo.sopUrl}/oauth2/token`,
+        CIELO_SOP_CLIENT_ID: mockCielo.sopClientId,
+        CIELO_SOP_CLIENT_SECRET: mockCielo.sopClientSecret,
+      };
+
+      const first = await refreshCieloSopAccessTokenForOrder(
+        { realm: "anon" },
+        s.orderId,
+        { db: ctx.appDb, clock, env: sopEnv, allowAccessLink: true },
+      );
+      expect(isOk(first)).toBe(true);
+      if (!isOk(first)) return;
+      expect(first.value.accessToken.length).toBeGreaterThanOrEqual(8);
+      expect(first.value.accessTokenExpiresAtIso).toBe(
+        "2026-12-10T12:20:00.000Z",
+      );
+
+      // Second call issues a distinct unique AccessToken
+      const second = await refreshCieloSopAccessTokenForOrder(
+        { realm: "anon" },
+        s.orderId,
+        { db: ctx.appDb, clock, env: sopEnv, allowAccessLink: true },
+      );
+      expect(isOk(second)).toBe(true);
+      if (!isOk(second)) return;
+      expect(second.value.accessToken).not.toBe(first.value.accessToken);
+
+      // IDOR: non-existent order or unauthorized customer actor is refused without hitting Cielo
+      const issuedBeforeIdor = mockCielo.issuedSopAccessTokens.length;
+      const missingRes = await refreshCieloSopAccessTokenForOrder(
+        { realm: "anon" },
+        randomUUID(),
+        { db: ctx.appDb, clock, env: sopEnv, allowAccessLink: true },
+      );
+      expect(isErr(missingRes)).toBe(true);
+      if (isErr(missingRes)) {
+        expect(missingRes.error.code).toBe("NotFound");
+      }
+      const otherCustomer = await refreshCieloSopAccessTokenForOrder(
+        {
+          realm: "customer",
+          id: randomUUID(),
+          name: "Outro Cliente",
+          email: "outro@example.test",
+          emailVerified: true,
+        },
+        s.orderId,
+        { db: ctx.appDb, clock, env: sopEnv },
+      );
+      expect(isErr(otherCustomer)).toBe(true);
+      expect(mockCielo.issuedSopAccessTokens.length).toBe(issuedBeforeIdor);
+
+      // 3 card failures trigger lockout -> refuses to issue new AccessToken (zero Cielo calls)
+      for (let i = 0; i < 3; i += 1) {
+        await startCardPayment(
+          { realm: "anon" },
+          {
+            orderId: s.orderId,
+            token: `tok_cielo_decline_${randomUUID()}`,
+            installments: 1,
+            attemptId: randomUUID(),
+          },
+          {
+            db: ctx.appDb,
+            clock,
+            jobQueue: s.queue,
+            providers: { cielo },
+            allowAccessLink: true,
+          },
+        );
+      }
+
+      const issuedBeforeLocked = mockCielo.issuedSopAccessTokens.length;
+      const lockedRes = await refreshCieloSopAccessTokenForOrder(
+        { realm: "anon" },
+        s.orderId,
+        { db: ctx.appDb, clock, env: sopEnv, allowAccessLink: true },
+      );
+      expect(isErr(lockedRes)).toBe(true);
+      if (isErr(lockedRes)) {
+        expect(lockedRes.error.code).toBe("CardAttemptsLocked");
+        expect(lockedRes.error.retryAfterIso).toBeTruthy();
+      }
+      expect(mockCielo.issuedSopAccessTokens.length).toBe(issuedBeforeLocked);
+
+      // Disabled card setting -> refuses to issue on a fresh order
+      const s2 = await seedAwaitingPaymentOrder({ totalCents: 5_000, clock });
+      await setSetting(s2.admin, "payments.card.enabled", false, {
+        db: ctx.appDb,
+      });
+      const issuedBeforeDisabled = mockCielo.issuedSopAccessTokens.length;
+      const disabledRes = await refreshCieloSopAccessTokenForOrder(
+        { realm: "anon" },
+        s2.orderId,
+        { db: ctx.appDb, clock, env: sopEnv, allowAccessLink: true },
+      );
+      expect(isErr(disabledRes)).toBe(true);
+      if (isErr(disabledRes)) {
+        expect(disabledRes.error.code).toBe("PaymentMethodDisabled");
+      }
+      expect(mockCielo.issuedSopAccessTokens.length).toBe(issuedBeforeDisabled);
     });
   },
 );

@@ -21,11 +21,16 @@ import {
 } from "@/modules/payments/dto";
 import {
   pollPixPaymentStatusAction,
+  refreshCieloSopAccessTokenAction,
   startCardPaymentAction,
   startPixPaymentAction,
 } from "../actions";
 import { CardCapture } from "./CardCapture";
-import { CIELO_SOP_SCRIPT_SRC } from "./cielo-sop-helpers";
+import type { CieloSopTokenRefreshOutcome } from "./CieloCardCapture";
+import {
+  CIELO_SOP_ERROR_MESSAGES,
+  CIELO_SOP_SCRIPT_SRC,
+} from "./cielo-sop-helpers";
 
 const POLL_INTERVAL_MS = 3_000;
 const REDIRECT_AFTER_PAID_MS = 1_500;
@@ -86,10 +91,13 @@ export function PayOrderClient({
   const [nowMs, setNowMs] = useState<number>(() => Date.parse(serverNowIso));
   const [linkExpiredClient, setLinkExpiredClient] = useState(false);
 
+  const [cieloSopState, setCieloSopState] = useState(cardConfig.cieloSop);
+  const [cieloTokenConsumed, setCieloTokenConsumed] = useState(false);
+
   const shouldLoadCieloSopScript =
     cardConfig.enabled &&
     cardConfig.provider === "cielo" &&
-    Boolean(cardConfig.cieloSop?.accessToken);
+    Boolean(cieloSopState?.accessToken);
 
   const [cieloScriptStatus, setCieloScriptStatus] = useState<
     "loading" | "ready" | "error"
@@ -236,6 +244,63 @@ export function PayOrderClient({
     setStarting(false);
   }
 
+  const handleCieloTokenConsumed = useCallback(() => {
+    setCieloTokenConsumed(true);
+  }, []);
+
+  const handleRefreshCieloToken =
+    useCallback(async (): Promise<CieloSopTokenRefreshOutcome> => {
+      if (!isLinkValid || isCardLocked) {
+        return {
+          ok: false,
+          locked: isCardLocked,
+          message: CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed,
+        };
+      }
+      const res = await refreshCieloSopAccessTokenAction({
+        publicId: order.publicId,
+      });
+      if (!isOk(res)) {
+        return {
+          ok: false,
+          message: CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed,
+        };
+      }
+      const data = res.value;
+      if (data.outcome === "locked") {
+        if (data.lockedUntilIso) {
+          setCardLockedUntilIso(data.lockedUntilIso);
+        }
+        setErrorMessage(data.message ?? CARD_DECLINED_GENERIC_MESSAGE);
+        return {
+          ok: false,
+          locked: true,
+          message: data.message ?? CARD_DECLINED_GENERIC_MESSAGE,
+        };
+      }
+      if (!data.accessToken) {
+        return {
+          ok: false,
+          message: CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed,
+        };
+      }
+      setCieloSopState((prev) =>
+        prev
+          ? {
+              ...prev,
+              accessToken: data.accessToken,
+              accessTokenExpiresAtIso: data.accessTokenExpiresAtIso,
+            }
+          : prev,
+      );
+      setCieloTokenConsumed(false);
+      return {
+        ok: true,
+        accessToken: data.accessToken,
+        accessTokenExpiresAtIso: data.accessTokenExpiresAtIso,
+      };
+    }, [isCardLocked, isLinkValid, order.publicId]);
+
   async function handleCardTokenReady(tokenResult: CardCaptureTokenResult) {
     if (cardSubmitting || !isLinkValid || isCardLocked) return;
     setErrorMessage(null);
@@ -357,13 +422,13 @@ export function PayOrderClient({
 
   return (
     <div className="mx-auto max-w-2xl space-y-5">
-      {/* Self-hosted Cielo SOP script loaded ONLY on /pagar when Cielo card is active (F3c-04) */}
+      {/* Self-hosted Cielo SOP script loaded ONLY on /pagar when Cielo card is active (F3c-04, REV-4) */}
       {shouldLoadCieloSopScript && (
         <Script
           src={CIELO_SOP_SCRIPT_SRC}
           nonce={cspNonce}
           strategy="afterInteractive"
-          onLoad={() => setCieloScriptStatus("ready")}
+          onReady={() => setCieloScriptStatus("ready")}
           onError={() => setCieloScriptStatus("error")}
         />
       )}
@@ -640,8 +705,11 @@ export function PayOrderClient({
                   provider={cardConfig.provider}
                   disabled={!isLinkValid || isCardLocked}
                   submitting={cardSubmitting}
-                  cieloSop={cardConfig.cieloSop}
+                  cieloSop={cieloSopState}
                   cieloScriptStatus={cieloScriptStatus}
+                  cieloTokenConsumed={cieloTokenConsumed}
+                  onCieloTokenConsumed={handleCieloTokenConsumed}
+                  onRefreshCieloToken={handleRefreshCieloToken}
                   onTokenReady={handleCardTokenReady}
                   onError={(msg) => setErrorMessage(msg)}
                   onSwitchToPix={

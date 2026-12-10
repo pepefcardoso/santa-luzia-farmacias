@@ -3,7 +3,9 @@ import {
   buildCieloSopOptions,
   CIELO_SOP_CSS_CLASSES,
   CIELO_SOP_ERROR_MESSAGES,
+  CIELO_SOP_TOKEN_REFRESH_MARGIN_MS,
   extractValidCieloPaymentToken,
+  isCieloSopTokenNearExpiry,
   mapCieloSopErrorToMessage,
   normalizeCieloCardNumber,
   normalizeCieloCvv,
@@ -159,5 +161,40 @@ describe("F3c-04 AC-6: Cielo SOP normalization and options mapping", () => {
     const msgOther = mapCieloSopErrorToMessage({ Code: 401, Text: rawSecret });
     expect(msgOther).toBe(CIELO_SOP_ERROR_MESSAGES.genericFailure);
     expect(msgOther).not.toContain(rawSecret);
+  });
+
+  it("REV-1: isCieloSopTokenNearExpiry enforces explicit 2-minute margin before expiry", () => {
+    expect(CIELO_SOP_TOKEN_REFRESH_MARGIN_MS).toBe(2 * 60 * 1_000);
+
+    const expiresAtIso = "2026-12-10T12:20:00.000Z";
+    const expiresAtMs = Date.parse(expiresAtIso);
+
+    // 1 ms before margin window -> still fresh
+    expect(
+      isCieloSopTokenNearExpiry(
+        expiresAtIso,
+        expiresAtMs - CIELO_SOP_TOKEN_REFRESH_MARGIN_MS - 1,
+      ),
+    ).toBe(false);
+
+    // Exactly at margin boundary (18:00 of 20:00 TTL) -> needs refresh
+    expect(
+      isCieloSopTokenNearExpiry(
+        expiresAtIso,
+        expiresAtMs - CIELO_SOP_TOKEN_REFRESH_MARGIN_MS,
+      ),
+    ).toBe(true);
+
+    // Past expiry -> needs refresh
+    expect(isCieloSopTokenNearExpiry(expiresAtIso, expiresAtMs + 60_000)).toBe(
+      true,
+    );
+
+    // Malformed ISO -> conservatively treated as expired
+    expect(isCieloSopTokenNearExpiry("not-a-date", expiresAtMs)).toBe(true);
+
+    // Absent expiry -> does not force unnecessary refresh
+    expect(isCieloSopTokenNearExpiry(null, expiresAtMs)).toBe(false);
+    expect(isCieloSopTokenNearExpiry(undefined, expiresAtMs)).toBe(false);
   });
 });

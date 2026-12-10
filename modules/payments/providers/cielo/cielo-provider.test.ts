@@ -24,11 +24,13 @@ import {
   computeCieloQrCodeExpirationSeconds,
   deriveCieloMerchantOrderId,
   issueCieloSopAccessToken,
+  issueCieloSopAccessTokenWithMeta,
   mapCieloCardSaleToOutcome,
   mapCieloSaleToSnapshot,
   mapCieloStatus,
   mapCieloVoidStatusToRefundStatus,
   parseCieloDateOrNull,
+  parseCieloSopExpiresInSeconds,
   sanitizeCieloSoftDescriptor,
 } from "./index";
 
@@ -672,7 +674,8 @@ describe("F3c-03 Cielo credit card adapter (AC-2, AC-4, unit)", () => {
       clientSecret: mockServer.sopClientSecret,
       logger: capturedLogger,
     });
-    expect(sopAccessToken).toBe("TESTTESTTESTTEST");
+    expect(sopAccessToken).toMatch(/^[A-Za-z0-9+/=]{16,}$/);
+    expect(mockServer.issuedSopAccessTokens).toContain(sopAccessToken);
 
     capturedLogger.info(
       {
@@ -790,5 +793,27 @@ describe("F3c-03 Cielo credit card adapter (AC-2, AC-4, unit)", () => {
       }
       await new Promise<void>((resolveClose) => hangingServer.close(() => resolveClose()));
     }
+  });
+
+  it("REV-1: parseCieloSopExpiresInSeconds and issueCieloSopAccessTokenWithMeta compute expiry from ExpiresIn + issuance clock", async () => {
+    expect(parseCieloSopExpiresInSeconds("00:20:00")).toBe(1200);
+    expect(parseCieloSopExpiresInSeconds("01:05:30")).toBe(3930);
+    expect(parseCieloSopExpiresInSeconds("900")).toBe(900);
+    expect(parseCieloSopExpiresInSeconds(600)).toBe(600);
+    expect(parseCieloSopExpiresInSeconds("00:00:00")).toBeNull();
+    expect(parseCieloSopExpiresInSeconds("invalid")).toBeNull();
+    expect(parseCieloSopExpiresInSeconds(undefined)).toBeNull();
+
+    const fixedClock = createFixedClock("2026-12-10T15:00:00.000Z");
+    const issued = await issueCieloSopAccessTokenWithMeta({
+      authUrl: `${mockServer.sopUrl}/oauth2/token`,
+      sopUrl: mockServer.sopUrl,
+      merchantId: mockServer.merchantId,
+      clientId: mockServer.sopClientId,
+      clientSecret: mockServer.sopClientSecret,
+      clock: fixedClock,
+    });
+    expect(issued.accessToken.length).toBeGreaterThanOrEqual(8);
+    expect(issued.expiresAtIso).toBe("2026-12-10T15:20:00.000Z");
   });
 });

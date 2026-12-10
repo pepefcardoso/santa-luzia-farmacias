@@ -1,6 +1,7 @@
 import "server-only";
 import type { Logger } from "pino";
 import { logger as defaultLogger } from "@/lib/logger";
+import { systemClock, type Clock } from "@/lib/time";
 import {
   cieloErrorArraySchema,
   cieloMerchantOrderQueryResponseSchema,
@@ -440,6 +441,40 @@ export class CieloClient {
   }
 }
 
+export const CIELO_SOP_DEFAULT_TTL_SECONDS = 20 * 60;
+
+export interface CieloSopAccessTokenResult {
+  readonly accessToken: string;
+  readonly expiresAtIso: string;
+}
+
+/**
+ * Parses Cielo SOP `ExpiresIn` (e.g. `"00:20:00"` or numeric seconds) into positive seconds.
+ * Returns `null` if absent or malformed so callers can fall back to `CIELO_SOP_DEFAULT_TTL_SECONDS`.
+ */
+export function parseCieloSopExpiresInSeconds(
+  raw: string | number | undefined,
+): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null;
+  }
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs > 0 ? Math.floor(secs) : null;
+  }
+  const hms = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(trimmed);
+  if (!hms) {
+    return null;
+  }
+  const total =
+    Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]);
+  return total > 0 ? total : null;
+}
+
 export interface IssueCieloSopAccessTokenOptions {
   readonly authUrl: string;
   readonly sopUrl: string;
@@ -449,18 +484,20 @@ export interface IssueCieloSopAccessTokenOptions {
   readonly timeoutMs?: number;
   readonly fetchFn?: typeof fetch;
   readonly logger?: Logger;
+  readonly clock?: Clock;
 }
 
 /**
  * Server-to-server helper that requests a short-lived (20 min) Silent Order Post `AccessToken`
- * from Cielo/Braspag (OAuth2 -> `POST /post/api/public/v2/accesstoken`).
+ * from Cielo/Braspag (OAuth2 -> `POST /post/api/public/v2/accesstoken`) and computes its
+ * conservative expiry instant from `ExpiresIn` + server issuance time.
  *
  * ZERO card data touches this function; `clientSecret`, OAuth `access_token`, and SOP `AccessToken`
  * are NEVER logged or included in thrown errors.
  */
-export async function issueCieloSopAccessToken(
+export async function issueCieloSopAccessTokenWithMeta(
   options: IssueCieloSopAccessTokenOptions,
-): Promise<string> {
+): Promise<CieloSopAccessTokenResult> {
   const timeoutMs = options.timeoutMs ?? CIELO_DEFAULT_TIMEOUT_MS;
   const fetchFn = options.fetchFn ?? fetch;
   const log = options.logger ?? defaultLogger;
@@ -583,5 +620,21 @@ export async function issueCieloSopAccessToken(
     throw new CieloInvalidResponseError("sopAccessToken");
   }
 
-  return sopParsed.data.AccessToken;
+  const issuedAtMs = (options.clock ?? systemClock).now().getTime();
+  const ttlSeconds =
+    parseCieloSopExpiresInSeconds(sopParsed.data.ExpiresIn) ??
+    CIELO_SOP_DEFAULT_TTL_SECONDS;
+  const expiresAtIso = new Date(issuedAtMs + ttlSeconds * 1_000).toISOString();
+
+  return {
+    accessToken: sopParsed.data.AccessToken,
+    expiresAtIso,
+  };
+}
+
+export async function issueCieloSopAccessToken(
+  options: IssueCieloSopAccessTokenOptions,
+): Promise<string> {
+  const result = await issueCieloSopAccessTokenWithMeta(options);
+  return result.accessToken;
 }

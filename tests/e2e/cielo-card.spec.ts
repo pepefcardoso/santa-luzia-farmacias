@@ -217,7 +217,7 @@ async function seedCieloCardOrder(pool: Pool, totalCents = 10_000) {
 test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC-7, axe 390x844)", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("AC-2, AC-3, AC-4, AC-5, AC-7 & REV-1: official SOP script sends form-urlencoded to Cielo, never sends PAN/CVV to app, handles errors/malformed token/script load failure, passes axe 390x844, and restores app_setting", async ({
+  test("AC-2..AC-5, AC-7 & REV-1..REV-4: official SOP script, single-use/expiring AccessToken renewal, stuck XHR recovery, unmount cleanup, 15s timeout, delayed script UX, zero leaks, axe 390x844, and app_setting restore", async ({
     page,
   }) => {
     test.skip(!hasDatabase, "DATABASE_URL not configured");
@@ -261,6 +261,8 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       },
     );
 
+    const pendingHungRoutes: Array<() => void> = [];
+
     try {
       await waitForServerReady(appBaseUrl);
       const seeded = await seedCieloCardOrder(pool, 10_000);
@@ -274,7 +276,13 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       const syntheticAccentedHolder = "Mônica D'Ávila";
       const rawScriptErrorMarker = "RAW_CIELO_INTERNAL_DETAIL_DO_NOT_EXPOSE";
 
-      type SopMockMode = "proxy" | "http400" | "http500" | "malformedToken";
+      type SopMockMode =
+        | "proxy"
+        | "http400"
+        | "http500"
+        | "malformedToken"
+        | "html400"
+        | "hang";
       let sopMockMode: SopMockMode = "proxy";
       let sopTokenizeCalls = 0;
       const sopRequests: Array<{
@@ -343,6 +351,25 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
               contentType: "application/json",
               body: JSON.stringify({ PaymentToken: "bad" }),
             });
+            return;
+          }
+
+          if (sopMockMode === "html400") {
+            // Synthetic non-JSON proxy/WAF HTML 400 causing uncaught JSON.parse in vendored script (REV-2)
+            await route.fulfill({
+              status: 400,
+              contentType: "text/html",
+              body: `<html><body>${rawScriptErrorMarker} WAF Blocked</body></html>`,
+            });
+            return;
+          }
+
+          if (sopMockMode === "hang") {
+            // Hanging XHR that never responds until test cleans up / reloads (REV-2, REV-3)
+            await new Promise<void>((resolve) => {
+              pendingHungRoutes.push(resolve);
+            });
+            await route.abort().catch(() => {});
             return;
           }
 
@@ -499,11 +526,33 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
         await expect(page.getByLabel("Número do cartão")).toHaveValue("");
         await expect(page.getByLabel("Validade (MM/AAAA)")).toHaveValue("");
         await expect(page.getByLabel("CVV")).toHaveValue("");
+        const sopMirrorValues = await page.evaluate(() =>
+          Array.from(
+            document.querySelectorAll<HTMLInputElement>('input[class*="bp-sop-"]'),
+          ).map((el) => el.value),
+        );
+        expect(sopMirrorValues.length).toBe(4);
+        for (const v of sopMirrorValues) {
+          expect(v).toBe("");
+        }
       }
 
-      // AC-7 (onInvalid via Luhn failure): generic PT-BR message, zero requests to Cielo/server, inputs cleared
+      // REV-3 (a) AC-5 unmount: fill card inputs, switch to Pix tab and back -> all visible & .bp-sop-* inputs cleared
+      await fillCard({
+        holder: syntheticAccentedHolder,
+        number: syntheticApprovePanSpaced,
+        exp: "12/30",
+        cvv: syntheticCvv,
+      });
+      await page.getByRole("tab", { name: "Pix" }).click();
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      await expect(page.getByTestId("cielo-card-capture")).toBeVisible();
+      await expectAllCardInputsCleared();
+
+      // AC-7 (onInvalid via Luhn failure): generic PT-BR message, zero requests to Cielo/server, inputs cleared, AccessToken NOT consumed (REV-1)
       const sopCallsBeforeInvalid = sopTokenizeCalls;
       const appPostsBeforeInvalid = appPostBodies.length;
+      const issuedTokensBeforeInvalid = mockCielo.issuedSopAccessTokens.length;
       await fillCard({
         holder: syntheticAccentedHolder,
         number: syntheticInvalidLuhnPan,
@@ -516,6 +565,9 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       );
       expect(sopTokenizeCalls).toBe(sopCallsBeforeInvalid);
       expect(appPostBodies.length).toBe(appPostsBeforeInvalid);
+      expect(mockCielo.issuedSopAccessTokens.length).toBe(
+        issuedTokensBeforeInvalid,
+      );
       await expectAllCardInputsCleared();
 
       // AC-7 (400 from Cielo): generic PT-BR message without leaking raw script error, inputs cleared
@@ -548,7 +600,8 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       await expect(page.locator("main")).not.toContainText(rawScriptErrorMarker);
       await expectAllCardInputsCleared();
 
-      // AC-7 (malformed PaymentToken in onSuccess): generic error, NOTHING sent to server
+      // AC-7 (malformed PaymentToken in onSuccess): generic error, NO payment charge sent to server
+      // (a Server Action POST may occur beforehand to renew the consumed single-use AccessToken, never with token/installments)
       sopMockMode = "malformedToken";
       const appPostsBeforeMalformed = appPostBodies.length;
       await fillCard({
@@ -561,7 +614,11 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       await expect(page.getByTestId("cielo-card-local-error")).toContainText(
         "Não foi possível processar os dados do cartão",
       );
-      expect(appPostBodies.length).toBe(appPostsBeforeMalformed);
+      for (const body of appPostBodies.slice(appPostsBeforeMalformed)) {
+        expect(body).not.toContain("bad");
+        expect(body).not.toContain("installments");
+        expect(body).not.toContain("attemptId");
+      }
       await expectAllCardInputsCleared();
 
       // Axe check in error state at 390x844
@@ -587,8 +644,12 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
         CARD_DECLINED_GENERIC_MESSAGE,
       );
       await expectAllCardInputsCleared();
+      const declineAccessToken = new URLSearchParams(
+        sopRequests[sopRequests.length - 1]!.body,
+      ).get("AccessToken");
+      expect(declineAccessToken).toBeTruthy();
 
-      // 2. Approved card (spaced PAN + accented holder + MM/YY) in 3x -> PAID + redirect to /pedido/[publicId]
+      // REV-1 (i): 2. Approved card (spaced PAN + accented holder + MM/YY) in 3x WITHOUT manual reload -> renews AccessToken -> PAID
       await page.getByTestId("card-installments-select").selectOption("3");
       await fillCard({
         holder: syntheticAccentedHolder,
@@ -606,7 +667,7 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
         { timeout: 10_000 },
       );
 
-      // AC-3: Verify normalized form-urlencoded body sent by official script to Cielo
+      // AC-3 & REV-1: Verify normalized form-urlencoded body and fresh unique AccessToken
       const lastSopReq = sopRequests[sopRequests.length - 1]!;
       expect(lastSopReq.method).toBe("POST");
       expect(lastSopReq.contentType).toContain(
@@ -617,9 +678,200 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       expect(sentParams.get("RawNumber")).toBe(syntheticApprovePanDigits);
       expect(sentParams.get("Expiration")).toBe("12/2030");
       expect(sentParams.get("SecurityCode")).toBe(syntheticCvv);
-      expect(sentParams.get("AccessToken")).toBe("TESTTESTTESTTEST");
+      const approveAccessToken = sentParams.get("AccessToken");
+      expect(approveAccessToken).toBeTruthy();
+      expect(approveAccessToken).not.toBe(declineAccessToken);
+      expect(mockCielo.issuedSopAccessTokens).toContain(declineAccessToken!);
+      expect(mockCielo.issuedSopAccessTokens).toContain(approveAccessToken!);
 
-      // AC-5: Console, localStorage, and sessionStorage contain ZERO PAN, CVV, token, or raw script error
+      // REV-1 (ii) & (iii): Controlled clock expiry renewal + 3-failure lockout does NOT re-issue AccessToken
+      await page.clock.install();
+      const seededExpiry = await seedCieloCardOrder(pool, 8_000);
+      await page.goto(`${appBaseUrl}/acesso/${seededExpiry.rawToken}`, {
+        waitUntil: "networkidle",
+      });
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      await expect(page.getByTestId("cielo-card-capture")).toBeVisible();
+      await expect(page.getByTestId("card-pay-submit")).toBeEnabled();
+
+      const issuedBeforeExpiry = mockCielo.issuedSopAccessTokens.length;
+      const initialExpiryToken =
+        mockCielo.issuedSopAccessTokens[issuedBeforeExpiry - 1]!;
+
+      // Advance clock 19 min (inside 2-min refresh margin of 20-min TTL) -> renews BEFORE tokenizing
+      await page.clock.fastForward(19 * 60 * 1_000);
+      await fillCard({
+        holder: "MARIA TESTE",
+        number: syntheticDeclinePan,
+        exp: "12/2030",
+        cvv: syntheticCvv,
+      });
+      await page.getByTestId("card-pay-submit").click();
+      await expect(page.locator('main [role="alert"]').first()).toContainText(
+        CARD_DECLINED_GENERIC_MESSAGE,
+      );
+      expect(mockCielo.issuedSopAccessTokens.length).toBeGreaterThan(
+        issuedBeforeExpiry,
+      );
+      const renewedAfterExpiryToken = new URLSearchParams(
+        sopRequests[sopRequests.length - 1]!.body,
+      ).get("AccessToken");
+      expect(renewedAfterExpiryToken).not.toBe(initialExpiryToken);
+
+      // 2 more declines -> 3rd failure locks out card and MUST NOT re-issue another AccessToken
+      for (let attempt = 2; attempt <= 3; attempt += 1) {
+        await fillCard({
+          holder: "MARIA TESTE",
+          number: syntheticDeclinePan,
+          exp: "12/2030",
+          cvv: syntheticCvv,
+        });
+        await page.getByTestId("card-pay-submit").click();
+        if (attempt < 3) {
+          await expect(page.locator('main [role="alert"]').first()).toContainText(
+            CARD_DECLINED_GENERIC_MESSAGE,
+          );
+        }
+      }
+      await expect(page.getByTestId("card-lockout-banner")).toBeVisible();
+      const issuedAtLockout = mockCielo.issuedSopAccessTokens.length;
+      await page.clock.fastForward(500);
+      expect(mockCielo.issuedSopAccessTokens.length).toBe(issuedAtLockout);
+
+      // REV-2 & REV-3 (b): Stuck XHR (non-JSON 400 HTML body + hanging request) -> reload button + Pix fallback + recovery after reload
+      // Sync browser clock back to server time so newly seeded order's AccessToken is fresh (not 19m ahead)
+      await page.clock.setSystemTime(Date.now());
+      const seededStuck = await seedCieloCardOrder(pool, 6_000);
+      await page.goto(`${appBaseUrl}/acesso/${seededStuck.rawToken}`, {
+        waitUntil: "networkidle",
+      });
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      await expect(page.getByTestId("card-pay-submit")).toBeEnabled();
+
+      // Case A: non-JSON 400 HTML body (WAF/proxy) -> uncaught JSON.parse in vendored script -> 15s timeout -> reload + Pix
+      sopMockMode = "html400";
+      const appPostsBeforeHtml400 = appPostBodies.length;
+      const sopCallsBeforeHtml400 = sopTokenizeCalls;
+      await fillCard({
+        holder: "MARIA TESTE",
+        number: syntheticApprovePanSpaced,
+        exp: "12/30",
+        cvv: syntheticCvv,
+      });
+      await page.getByTestId("card-pay-submit").click();
+      await expect.poll(() => sopTokenizeCalls).toBe(sopCallsBeforeHtml400 + 1);
+      await page.clock.fastForward(15_500);
+      await expect(page.getByTestId("cielo-card-local-error")).toContainText(
+        "Recarregue a página",
+      );
+      await expect(page.locator("main")).not.toContainText(rawScriptErrorMarker);
+      await expect(page.getByTestId("cielo-reload-page")).toBeVisible();
+      await expect(page.getByTestId("cielo-timeout-fallback-pix")).toBeVisible();
+      await expectAllCardInputsCleared();
+      expect(appPostBodies.length).toBe(appPostsBeforeHtml400);
+      await page.getByTestId("cielo-timeout-fallback-pix").click();
+      await expect(
+        page.getByRole("heading", { name: "Pagar com Pix" }),
+      ).toBeVisible();
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      await expect(page.getByTestId("cielo-reload-page")).toBeVisible();
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: "networkidle" }),
+        page.getByTestId("cielo-reload-page").click(),
+      ]);
+
+      // Case B: hanging XHR (never responds) -> 15s timeout -> reload + Pix -> after reload form works again
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      await expect(page.getByTestId("card-pay-submit")).toBeEnabled();
+      sopMockMode = "hang";
+      const appPostsBeforeHang = appPostBodies.length;
+      const sopCallsBeforeHang = sopTokenizeCalls;
+      await fillCard({
+        holder: "MARIA TESTE",
+        number: syntheticApprovePanSpaced,
+        exp: "12/30",
+        cvv: syntheticCvv,
+      });
+      await page.getByTestId("card-pay-submit").click();
+      await expect.poll(() => sopTokenizeCalls).toBe(sopCallsBeforeHang + 1);
+      await page.clock.fastForward(15_500);
+      await expect(page.getByTestId("cielo-card-local-error")).toContainText(
+        "Recarregue a página",
+      );
+      await expect(page.getByTestId("cielo-reload-page")).toBeVisible();
+      await expect(page.getByTestId("cielo-timeout-fallback-pix")).toBeVisible();
+      await expectAllCardInputsCleared();
+      expect(appPostBodies.length).toBe(appPostsBeforeHang);
+      await page.getByTestId("cielo-timeout-fallback-pix").click();
+      await expect(
+        page.getByRole("heading", { name: "Pagar com Pix" }),
+      ).toBeVisible();
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      sopMockMode = "proxy";
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: "networkidle" }),
+        page.getByTestId("cielo-reload-page").click(),
+      ]);
+      for (const release of pendingHungRoutes.splice(0)) {
+        release();
+      }
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      await expect(page.getByTestId("card-pay-submit")).toBeEnabled();
+      await fillCard({
+        holder: syntheticAccentedHolder,
+        number: syntheticApprovePanSpaced,
+        exp: "12/30",
+        cvv: syntheticCvv,
+      });
+      await page.getByTestId("card-pay-submit").click();
+      await expect(
+        page.getByRole("heading", { name: "Pagamento confirmado!" }),
+      ).toBeVisible();
+
+      // REV-4: Delayed script via page.route -> button disabled with "Carregando módulo de cartão..." without erasing typed inputs
+      const seededDelayed = await seedCieloCardOrder(pool, 5_500);
+      let releaseDelayedScript!: () => void;
+      const delayedScriptGate = new Promise<void>((resolve) => {
+        releaseDelayedScript = resolve;
+      });
+      const delayedRouteHandler = async (
+        route: Parameters<Parameters<typeof page.route>[1]>[0],
+      ) => {
+        await delayedScriptGate;
+        await route.continue();
+      };
+      await page.route(
+        "**/vendor/cielo/silentorderpost-1.0.min.js",
+        delayedRouteHandler,
+      );
+      await page.goto(`${appBaseUrl}/acesso/${seededDelayed.rawToken}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      const submitBtn = page.getByTestId("card-pay-submit");
+      await expect(submitBtn).toBeDisabled();
+      await expect(submitBtn).toHaveText("Carregando módulo de cartão...");
+      await fillCard({
+        holder: "ANA TESTE",
+        number: syntheticApprovePanSpaced,
+        exp: "12/30",
+        cvv: syntheticCvv,
+      });
+      releaseDelayedScript();
+      await expect(submitBtn).toBeEnabled({ timeout: 10_000 });
+      await expect(submitBtn).toHaveText("Pagar com cartão");
+      await expect(page.getByLabel("Nome impresso no cartão")).toHaveValue(
+        "ANA TESTE",
+      );
+      await expect(page.getByLabel("Número do cartão")).toHaveValue(
+        syntheticApprovePanSpaced,
+      );
+      await page.unroute(
+        "**/vendor/cielo/silentorderpost-1.0.min.js",
+        delayedRouteHandler,
+      );
+
+      // AC-5 & REV-1 (iv) & REV-2: Console, localStorage, and sessionStorage contain ZERO PAN, CVV, PaymentToken, AccessToken, or raw script error
       const storageDump = await page.evaluate(() =>
         JSON.stringify({
           local: Object.entries(window.localStorage),
@@ -633,6 +885,7 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
         syntheticCvv,
         rawScriptErrorMarker,
         ...issuedTokens,
+        ...mockCielo.issuedSopAccessTokens,
       ]) {
         expect(clientArtifacts).not.toContain(secret);
       }
@@ -655,6 +908,9 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
         page.getByRole("heading", { name: "Pagar com Pix" }),
       ).toBeVisible();
     } finally {
+      for (const release of pendingHungRoutes.splice(0)) {
+        release();
+      }
       try {
         await restoreGlobalSettings(
           pool,
