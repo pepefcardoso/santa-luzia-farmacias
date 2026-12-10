@@ -672,7 +672,7 @@ describe("F3c-03 Cielo credit card adapter (AC-2, AC-4, unit)", () => {
       clientSecret: mockServer.sopClientSecret,
       logger: capturedLogger,
     });
-    expect(sopAccessToken).toBe("synthetic-sop-access-token-123456");
+    expect(sopAccessToken).toBe("TESTTESTTESTTEST");
 
     capturedLogger.info(
       {

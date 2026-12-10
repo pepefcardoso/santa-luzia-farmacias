@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { refreshActiveCardCspOrigins } from "@/app/_composition/payments-csp";
 import { isErr } from "@/lib/result";
@@ -79,6 +80,9 @@ export default async function PagarPedidoPage({
     };
   }
 
+  const requestHeaders = await headers();
+  const nonce = requestHeaders.get("x-nonce") ?? undefined;
+
   return (
     <PayOrderClient
       order={order}
@@ -86,6 +90,7 @@ export default async function PagarPedidoPage({
       pixAvailable={pixAvailable}
       cardConfig={cardConfig}
       serverNowIso={new Date().toISOString()}
+      cspNonce={nonce}
     />
   );
 }

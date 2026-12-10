@@ -1,9 +1,11 @@
 import "server-only";
 import { z } from "zod";
 import { getEnv, parseRequiredEnv } from "@/lib/env";
-import type {
-  PaymentProviderName,
-  ProviderCredentialsStatusDto,
+import {
+  cieloSopProviderSchema,
+  type CieloSopProvider,
+  type PaymentProviderName,
+  type ProviderCredentialsStatusDto,
 } from "./dto";
 
 function isPagBankSandboxHost(hostname: string): boolean {
@@ -147,6 +149,7 @@ export function buildCieloEnvSchema(allowLoopback = false) {
       CIELO_SOP_CLIENT_SECRET: z.string().trim().min(8).optional(),
       CIELO_SOP_AUTH_URL: z.url().optional(),
       CIELO_SOP_URL: z.url().optional(),
+      CIELO_SOP_PROVIDER: cieloSopProviderSchema.default("braspag"),
     })
     .superRefine((val, ctx) => {
       validateCieloUrl(
@@ -255,11 +258,30 @@ export function parseCieloEnv(
 
 export interface CieloSopRuntimeConfig {
   readonly environment: "sandbox" | "production";
+  readonly sopProvider: CieloSopProvider;
   readonly merchantId: string;
   readonly authUrl: string;
   readonly sopUrl: string;
   readonly clientId?: string;
   readonly clientSecret?: string;
+}
+
+const cieloSopCspTargetEnvSchema = z.object({
+  CIELO_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
+  CIELO_SOP_PROVIDER: cieloSopProviderSchema.default("braspag"),
+});
+
+/**
+ * Lazily resolves `(environment, provider)` for Cielo SOP CSP origin selection (F3c-04 AC-4).
+ */
+export function resolveCieloSopCspTarget(
+  source?: Record<string, string | undefined>,
+): { environment: "sandbox" | "production"; provider: CieloSopProvider } {
+  const parsed = parseRequiredEnv(cieloSopCspTargetEnvSchema, source);
+  return {
+    environment: parsed.CIELO_ENV,
+    provider: parsed.CIELO_SOP_PROVIDER,
+  };
 }
 
 export const CIELO_SOP_DEFAULT_PRODUCTION_AUTH_URL =
@@ -283,6 +305,7 @@ export function resolveCieloSopRuntimeConfig(
     const isSandbox = env.CIELO_ENV === "sandbox";
     return {
       environment: env.CIELO_ENV,
+      sopProvider: env.CIELO_SOP_PROVIDER,
       merchantId: env.CIELO_MERCHANT_ID,
       authUrl:
         env.CIELO_SOP_AUTH_URL ??

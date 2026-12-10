@@ -94,9 +94,13 @@ export interface CardCaptureTokenResult {
   readonly last4?: string;
 }
 
+export const CIELO_SOP_PROVIDERS = ["braspag", "cielo"] as const;
+export type CieloSopProvider = (typeof CIELO_SOP_PROVIDERS)[number];
+export const cieloSopProviderSchema = z.enum(CIELO_SOP_PROVIDERS);
+
 export interface CieloSopClientConfig {
   readonly environment: "sandbox" | "production";
-  readonly tokenizeUrl: string;
+  readonly provider: CieloSopProvider;
   readonly accessToken: string | null;
 }
 
@@ -106,6 +110,7 @@ export interface CardCaptureProps {
   readonly cieloSop?: CieloSopClientConfig;
   readonly onTokenReady: (result: CardCaptureTokenResult) => void;
   readonly onError?: (message: string) => void;
+  readonly onSwitchToPix?: () => void;
 }
 
 export interface StartCardPaymentResultDto {

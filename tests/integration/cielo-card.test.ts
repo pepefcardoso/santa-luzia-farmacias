@@ -683,37 +683,86 @@ describe.skipIf(!hasDatabase)(
       expect(serialized).not.toContain(mockCielo.merchantId);
     });
 
-    it("Headers/CSP: /pagar with Cielo active emits ONLY CIELO_PROVIDER_CSP_ORIGINS; other routes do NOT", async () => {
+    it("AC-4 Headers/CSP: /pagar with Cielo active emits ONLY the single connect-src origin for (env, provider); /checkout and disabled/fake do NOT", async () => {
       const admin = makeStaff("admin", [], "Admin CSP");
       await setSetting(admin, "payments.card.enabled", true, { db: ctx.appDb });
       await setSetting(admin, "payments.card.provider", "cielo", {
         db: ctx.appDb,
       });
 
-      await refreshActiveCardCspOrigins();
+      const getCsp = (url: string): string => {
+        const res = proxy(new NextRequest(url));
+        return (
+          res.headers.get("content-security-policy") ??
+          res.headers.get("content-security-policy-report-only") ??
+          ""
+        );
+      };
 
-      const pagarRes = proxy(
-        new NextRequest("http://127.0.0.1:3000/pagar/abc1234567890"),
-      );
-      const pagarCsp =
-        pagarRes.headers.get("content-security-policy") ??
-        pagarRes.headers.get("content-security-policy-report-only") ??
-        "";
+      // Default sandbox + braspag -> single sandbox origin
+      await refreshActiveCardCspOrigins({
+        env: { CIELO_ENV: "sandbox", CIELO_SOP_PROVIDER: "braspag" },
+      });
+
+      const pagarCsp = getCsp("http://127.0.0.1:3000/pagar/abc1234567890");
       expect(pagarCsp).toContain(
-        "connect-src 'self' https://transaction.pagador.com.br https://transactionsandbox.pagador.com.br",
+        "connect-src 'self' https://transactionsandbox.pagador.com.br;",
+      );
+      expect(pagarCsp).not.toContain("https://transaction.pagador.com.br");
+      expect(pagarCsp).toMatch(
+        /script-src 'self' 'nonce-[^']+' 'strict-dynamic';/,
       );
       expect(pagarCsp).toContain("frame-src 'none'");
+      expect(pagarCsp).toContain("form-action 'self'");
       expect(pagarCsp).not.toContain("*");
 
-      const checkoutRes = proxy(
-        new NextRequest("http://127.0.0.1:3000/checkout"),
+      // Production + braspag -> single www.pagador.com.br origin
+      await refreshActiveCardCspOrigins({
+        env: { CIELO_ENV: "production", CIELO_SOP_PROVIDER: "braspag" },
+      });
+      const prodBraspagCsp = getCsp(
+        "http://127.0.0.1:3000/pagar/abc1234567890",
       );
-      const checkoutCsp =
-        checkoutRes.headers.get("content-security-policy") ??
-        checkoutRes.headers.get("content-security-policy-report-only") ??
-        "";
+      expect(prodBraspagCsp).toContain(
+        "connect-src 'self' https://www.pagador.com.br;",
+      );
+      expect(prodBraspagCsp).not.toContain("transaction.pagador.com.br");
+
+      // Production + cielo -> single transaction.cieloecommerce.cielo.com.br origin
+      await refreshActiveCardCspOrigins({
+        env: { CIELO_ENV: "production", CIELO_SOP_PROVIDER: "cielo" },
+      });
+      const prodCieloCsp = getCsp("http://127.0.0.1:3000/pagar/abc1234567890");
+      expect(prodCieloCsp).toContain(
+        "connect-src 'self' https://transaction.cieloecommerce.cielo.com.br;",
+      );
+
+      // Non-/pagar route MUST NOT include any Cielo origin
+      const checkoutCsp = getCsp("http://127.0.0.1:3000/checkout");
       expect(checkoutCsp).not.toContain("pagador.com.br");
+      expect(checkoutCsp).not.toContain("cieloecommerce.cielo.com.br");
       expect(checkoutCsp).toContain("frame-src 'none'");
+
+      // Card disabled -> /pagar emits connect-src 'self' only
+      await setSetting(admin, "payments.card.enabled", false, { db: ctx.appDb });
+      await refreshActiveCardCspOrigins({
+        env: { CIELO_ENV: "sandbox", CIELO_SOP_PROVIDER: "braspag" },
+      });
+      const disabledCsp = getCsp("http://127.0.0.1:3000/pagar/abc1234567890");
+      expect(disabledCsp).toContain("connect-src 'self';");
+      expect(disabledCsp).not.toContain("pagador.com.br");
+
+      // Provider fake -> /pagar emits connect-src 'self' only
+      await setSetting(admin, "payments.card.enabled", true, { db: ctx.appDb });
+      await setSetting(admin, "payments.card.provider", "fake", {
+        db: ctx.appDb,
+      });
+      await refreshActiveCardCspOrigins({
+        env: { CIELO_ENV: "sandbox", CIELO_SOP_PROVIDER: "braspag" },
+      });
+      const fakeCsp = getCsp("http://127.0.0.1:3000/pagar/abc1234567890");
+      expect(fakeCsp).toContain("connect-src 'self';");
+      expect(fakeCsp).not.toContain("pagador.com.br");
     });
   },
 );

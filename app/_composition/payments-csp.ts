@@ -40,10 +40,11 @@ function setSnapshot(value: CspSnapshot | null): void {
  */
 export async function refreshActiveCardCspOrigins(options?: {
   cspOverrides?: Partial<Record<PaymentProviderName, CspExtraOrigins>>;
+  env?: Record<string, string | undefined>;
   nowMs?: number;
 }): Promise<CspExtraOrigins> {
   const current = getSnapshot();
-  if (current?.refreshing && !options?.cspOverrides) {
+  if (current?.refreshing && !options?.cspOverrides && !options?.env) {
     return current.refreshing;
   }
 
@@ -51,6 +52,7 @@ export async function refreshActiveCardCspOrigins(options?: {
     try {
       const origins = await getActiveCardCspOrigins({
         cspOverrides: options?.cspOverrides,
+        env: options?.env,
       });
       setSnapshot({
         origins,
