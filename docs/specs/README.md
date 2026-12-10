@@ -29,7 +29,7 @@ F2-01 configurações e unidades · F2-02 catálogo · F2-03 mídia · F2-04 led
 F3-00 jobs · F3a-01 domínio do pedido · F3a-02 acesso, acompanhamento e e-mails de pedido · F3a-03 carrinho e checkout · F3a-04 painel de pedidos · F3a-05 Lançar no Trier e CPF na nota · F3a-06 jobs do ciclo de vida · F3a-07 clientes e LGPD admin · F3a-08 alertas push (opcional)
 
 ## Fase 3b/3c/3d
-F3b-01…05 pagamentos Pix · F3c-01…03 crédito · F3d-01…04 entrega
+F3b-01…05 pagamentos Pix · F3c-01…04 crédito (incl. F3c-04 Cielo SOP script oficial) · F3d-01…04 entrega
 
 ## Pré-requisitos humanos (calendário sugerido)
 | Quando | O quê |
