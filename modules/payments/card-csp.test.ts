@@ -54,20 +54,23 @@ describe("F3c-01 AC-6: /pagar CSP restricts external origins strictly to active 
     expect(otherRouteCsp).not.toContain("provider-b.example");
   });
 
-  it("F3c-03: cielo provider exports ONLY documented Silent Order Post origins (no wildcards) and frame-src stays none", () => {
-    const cieloOrigins = getProviderCspOrigins("cielo");
+  it("F3c-04 AC-4: cielo provider exports ONLY the single Silent Order Post connect-src origin for active (env, provider) (no wildcards, no external script-src) and frame-src stays none", () => {
+    const cieloOrigins = getProviderCspOrigins("cielo", undefined, {
+      CIELO_ENV: "sandbox",
+      CIELO_SOP_PROVIDER: "braspag",
+    });
     expect(cieloOrigins.scriptSrc).toEqual([]);
     expect(cieloOrigins.frameSrc).toEqual([]);
     expect(cieloOrigins.imgSrc).toEqual([]);
     expect(cieloOrigins.connectSrc).toEqual([
-      "https://transaction.pagador.com.br",
       "https://transactionsandbox.pagador.com.br",
     ]);
 
     const pagarCsp = buildNonceCsp("cieloNonce123", cieloOrigins);
     expect(pagarCsp).toContain(
-      "connect-src 'self' https://transaction.pagador.com.br https://transactionsandbox.pagador.com.br",
+      "connect-src 'self' https://transactionsandbox.pagador.com.br;",
     );
+    expect(pagarCsp).not.toContain("https://transaction.pagador.com.br");
     expect(pagarCsp).toContain("frame-src 'none'");
     expect(pagarCsp).not.toContain("*");
 

@@ -252,6 +252,7 @@ export async function getCardLockoutState(
 export async function getActiveCardCspOrigins(deps?: {
   db?: DbExecutor;
   cspOverrides?: Partial<Record<PaymentProviderName, CspExtraOrigins>>;
+  env?: Record<string, string | undefined>;
 }): Promise<CspExtraOrigins> {
   const cardEnabled = await getSetting("payments.card.enabled", {
     db: deps?.db,
@@ -264,7 +265,7 @@ export async function getActiveCardCspOrigins(deps?: {
     db: deps?.db,
     fresh: true,
   });
-  return getProviderCspOrigins(providerName, deps?.cspOverrides);
+  return getProviderCspOrigins(providerName, deps?.cspOverrides, deps?.env);
 }
 
 /**

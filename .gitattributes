@@ -1,0 +1,2 @@
+# Preserve exact upstream bytes (including UTF-8 BOM and line endings) for pinned vendor scripts (F3c-04 AC-1)
+public/vendor/cielo/*.js -text

@@ -16,11 +16,12 @@ import {
   parseCieloEnv,
   parseFakePaymentEnv,
   parsePagBankEnv,
+  resolveCieloSopCspTarget,
   resolveCieloSopRuntimeConfig,
 } from "../env";
 import type { PaymentProvider } from "../provider";
 import { CieloPaymentProvider, issueCieloSopAccessToken } from "./cielo";
-import { CIELO_PROVIDER_CSP_ORIGINS } from "./cielo/csp";
+import { resolveCieloCspOrigins } from "./cielo/csp";
 import { FAKE_PROVIDER_CSP_ORIGINS } from "./fake/csp";
 import { FakePaymentProvider } from "./fake/fake-provider";
 import { PagBankPaymentProvider } from "./pagbank";
@@ -181,26 +182,38 @@ export async function resolveProviderForMethod(
   return resolveProviderByName(providerName, options);
 }
 
-const PROVIDER_CSP_MAP: Readonly<Record<PaymentProviderName, CspExtraOrigins>> =
-  {
-    fake: FAKE_PROVIDER_CSP_ORIGINS,
-    pagbank: PAGBANK_PROVIDER_CSP_ORIGINS,
-    cielo: CIELO_PROVIDER_CSP_ORIGINS,
-  };
+const STATIC_PROVIDER_CSP_MAP: Readonly<
+  Record<Exclude<PaymentProviderName, "cielo">, CspExtraOrigins>
+> = {
+  fake: FAKE_PROVIDER_CSP_ORIGINS,
+  pagbank: PAGBANK_PROVIDER_CSP_ORIGINS,
+};
 
 /**
- * Returns the CSP origins required ONLY by the given payment provider on `/pagar/*` (F3c-01 AC-6).
- * Optional `overrides` allows tests to inject synthetic origins without hardcoding unhomologated URLs.
+ * Returns the CSP origins required ONLY by the given payment provider on `/pagar/*` (F3c-01 AC-6, F3c-04 AC-4).
+ * For Cielo, returns the single `connect-src` origin matching `(CIELO_ENV, CIELO_SOP_PROVIDER)`.
  */
 export function getProviderCspOrigins(
   providerName: PaymentProviderName,
   overrides?: Partial<Record<PaymentProviderName, CspExtraOrigins>>,
+  env?: Record<string, string | undefined>,
 ): CspExtraOrigins {
-  return overrides?.[providerName] ?? PROVIDER_CSP_MAP[providerName] ?? EMPTY_CSP_ORIGINS;
+  if (overrides?.[providerName]) {
+    return overrides[providerName];
+  }
+  if (providerName === "cielo") {
+    try {
+      const target = resolveCieloSopCspTarget(env);
+      return resolveCieloCspOrigins(target.environment, target.provider);
+    } catch {
+      return EMPTY_CSP_ORIGINS;
+    }
+  }
+  return STATIC_PROVIDER_CSP_MAP[providerName] ?? EMPTY_CSP_ORIGINS;
 }
 
 /**
- * Resolves the non-secret client configuration for Cielo Silent Order Post (F3c-03).
+ * Resolves the non-secret client configuration for Cielo Silent Order Post (F3c-04).
  * Keeps Cielo SOP HTTP calls encapsulated inside `modules/payments/providers/**`.
  */
 export async function resolveCieloSopClientConfig(
@@ -210,11 +223,6 @@ export async function resolveCieloSopClientConfig(
   if (!sopCfg) {
     return undefined;
   }
-
-  const tokenizeBase =
-    sopCfg.environment === "production"
-      ? "https://transaction.pagador.com.br"
-      : "https://transactionsandbox.pagador.com.br";
 
   let accessToken: string | null = null;
   if (sopCfg.clientId && sopCfg.clientSecret) {
@@ -233,7 +241,7 @@ export async function resolveCieloSopClientConfig(
 
   return {
     environment: sopCfg.environment,
-    tokenizeUrl: `${tokenizeBase}/post/api/public/v1/card`,
+    provider: sopCfg.sopProvider,
     accessToken,
   };
 }

@@ -130,6 +130,7 @@ export function createEslintConfig(
       "coverage/**",
       "playwright-report/**",
       "test-results/**",
+      "public/vendor/cielo/**",
     ]),
     {
       plugins: {

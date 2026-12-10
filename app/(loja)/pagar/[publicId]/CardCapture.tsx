@@ -9,21 +9,26 @@ import { FakeCardCapture } from "./FakeCardCapture";
 
 export interface ProviderCardCaptureProps extends CardCaptureProps {
   readonly provider: PaymentProviderName;
+  readonly cieloScriptStatus?: "loading" | "ready" | "error";
 }
 
 /**
  * Provider-agnostic CardCapture boundary (F3c-01 0.4b).
  * Dispatches to the active provider's hosted-field/SDK capture component.
- * Real PagBank (F3c-02) and Cielo (F3c-03) capture widgets plug in here without
+ * Real PagBank (F3c-02) and Cielo (F3c-03/F3c-04) capture widgets plug in here without
  * changing the surrounding payment page or Server Action contract.
  */
-export function CardCapture({ provider, ...props }: ProviderCardCaptureProps) {
+export function CardCapture({
+  provider,
+  cieloScriptStatus,
+  ...props
+}: ProviderCardCaptureProps) {
   if (provider === "fake") {
     return <FakeCardCapture {...props} />;
   }
 
   if (provider === "cielo") {
-    return <CieloCardCapture {...props} />;
+    return <CieloCardCapture {...props} scriptStatus={cieloScriptStatus} />;
   }
 
   return (

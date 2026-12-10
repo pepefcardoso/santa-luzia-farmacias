@@ -694,7 +694,8 @@ export async function startMockCieloServer(options?: {
       res.end(
         JSON.stringify({
           MerchantId: merchantId,
-          AccessToken: "synthetic-sop-access-token-123456",
+          // Valid low-entropy Base64 required by silentorderpost-1.0.min.js AccessToken regex
+          AccessToken: "TESTTESTTESTTEST",
           ExpiresIn: "00:20:00",
           Issued: "2026-12-08T12:00:00Z",
         }),
@@ -702,7 +703,7 @@ export async function startMockCieloServer(options?: {
       return;
     }
 
-    // POST /post/api/public/v1/card (browser-side SOP tokenization)
+    // POST /post/api/public/v1/card (browser-side SOP tokenization — form-urlencoded only)
     if (method === "POST" && pathname === "/post/api/public/v1/card") {
       const fault = await applyFault("sopTokenize");
       if (fault.handled) {
@@ -712,31 +713,32 @@ export async function startMockCieloServer(options?: {
         res.end(fault.rawBody ?? "");
         return;
       }
-      let body: {
-        AccessToken?: string;
-        RawNumber?: string;
-        HolderName?: string;
-        Expiration?: string;
-        SecurityCode?: string;
-      };
-      try {
-        body = JSON.parse(rawBody) as typeof body;
-      } catch {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ Message: "Invalid JSON" }));
+      const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+      if (contentType.includes("application/json")) {
+        res.writeHead(415, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ Message: "Unsupported Media Type" }));
         return;
       }
+      if (!contentType.includes("application/x-www-form-urlencoded")) {
+        res.writeHead(415, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ Message: "Unsupported Media Type" }));
+        return;
+      }
+      const params = new URLSearchParams(rawBody);
+      const accessToken = params.get("AccessToken");
+      const rawNumber = params.get("RawNumber");
+      const securityCode = params.get("SecurityCode");
       if (
-        body.AccessToken !== "synthetic-sop-access-token-123456" ||
-        !body.RawNumber ||
-        !body.SecurityCode
+        accessToken !== "TESTTESTTESTTEST" ||
+        !rawNumber ||
+        !securityCode
       ) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ Message: "Invalid card tokenization request" }));
         return;
       }
 
-      const digits = body.RawNumber.replace(/\D/g, "");
+      const digits = rawNumber.replace(/\D/g, "");
       const outcome: "approve" | "decline" | "review" | "3ds" =
         digits.endsWith("0002")
           ? "decline"

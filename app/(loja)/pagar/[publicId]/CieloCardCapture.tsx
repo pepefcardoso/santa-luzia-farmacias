@@ -1,165 +1,294 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/app/_ui";
 import type { CardCaptureProps } from "@/modules/payments/dto";
+import {
+  buildCieloSopOptions,
+  CIELO_SOP_CSS_CLASSES,
+  CIELO_SOP_ERROR_MESSAGES,
+  extractValidCieloPaymentToken,
+  mapCieloSopErrorToMessage,
+  normalizeCieloCardNumber,
+  normalizeCieloCvv,
+  normalizeCieloExpiration,
+  normalizeCieloHolderName,
+  type CieloSopWindow,
+} from "./cielo-sop-helpers";
 
-const ALLOWED_CIELO_SOP_ORIGINS = new Set([
-  "https://transaction.pagador.com.br",
-  "https://transactionsandbox.pagador.com.br",
-]);
+const SOP_CLIENT_TIMEOUT_MS = 15_000;
 
-function isAllowedCieloSopUrl(urlStr: string): boolean {
-  try {
-    const parsed = new URL(urlStr);
-    return (
-      parsed.protocol === "https:" && ALLOWED_CIELO_SOP_ORIGINS.has(parsed.origin)
-    );
-  } catch {
-    return false;
+// Module-level guard matching the vendored script's global `bpsilentOptions`:
+// prevents starting a second SOP XHR while a previous (possibly timed-out) XHR is
+// still live, even if the user switches tabs (unmounts/remounts CieloCardCapture).
+let globalSopXhrInFlight = false;
+const sopInFlightListeners = new Set<(inFlight: boolean) => void>();
+
+function setGlobalSopXhrInFlight(inFlight: boolean): void {
+  globalSopXhrInFlight = inFlight;
+  for (const listener of sopInFlightListeners) {
+    listener(inFlight);
   }
 }
 
+export interface CieloCardCaptureProps extends CardCaptureProps {
+  readonly scriptStatus?: "loading" | "ready" | "error";
+}
+
 /**
- * Cielo Silent Order Post (SOP) client-side card capture widget (F3c-03, SAQ A-EP).
+ * Cielo Silent Order Post (SOP) client-side card capture widget (F3c-04, SAQ A-EP).
  *
  * Security invariants:
- * - Inputs intentionally have NO `name` attribute and live outside any `<form action>` so the
- *   browser can NEVER natively submit PAN/CVV/expiry/holder to our application server.
- * - Uses official Cielo SOP CSS classes (`bp-sop-*`) and posts card fields DIRECTLY from the
- *   browser to Cielo/Braspag's SOP endpoint (`https://transaction[sandbox].pagador.com.br`),
- *   receiving an ephemeral single-use `PaymentToken` (GUID, 20 min TTL).
- * - Immediately clears PAN/CVV/expiry/holder from React state before forwarding ONLY the opaque
- *   `PaymentToken` to `onTokenReady` (which calls `startCardPaymentAction`).
+ * - Uses Cielo's official self-hosted `silentorderpost-1.0.min.js` (`window.bpSop_silentOrderPost`).
+ * - Inputs intentionally have NO `name` attribute, live outside any `<form action>`, and use
+ *   uncontrolled DOM refs (never persisted in React state).
+ * - Hidden mirror inputs carrying the exact `.bp-sop-*` classes receive normalized values
+ *   immediately before calling `bpSop_silentOrderPost` and are cleared synchronously right after.
+ * - All visible and mirror card inputs are cleared (`value = ""`) on success, error, invalid,
+ *   timeout, and component unmount (AC-5).
+ * - Never displays, logs, or stores PAN, CVV, token, or error messages returned by the script.
  */
 export function CieloCardCapture({
   disabled = false,
   submitting = false,
   cieloSop,
+  scriptStatus = "ready",
   onTokenReady,
   onError,
-}: CardCaptureProps) {
-  const [holderName, setHolderName] = useState("");
-  const [cardNumber, setCardNumber] = useState("");
-  const [expiration, setExpiration] = useState("");
-  const [securityCode, setSecurityCode] = useState("");
+  onSwitchToPix,
+}: CieloCardCaptureProps) {
+  const holderRef = useRef<HTMLInputElement | null>(null);
+  const numberRef = useRef<HTMLInputElement | null>(null);
+  const expRef = useRef<HTMLInputElement | null>(null);
+  const cvvRef = useRef<HTMLInputElement | null>(null);
+
+  const sopHolderRef = useRef<HTMLInputElement | null>(null);
+  const sopNumberRef = useRef<HTMLInputElement | null>(null);
+  const sopExpRef = useRef<HTMLInputElement | null>(null);
+  const sopCvvRef = useRef<HTMLInputElement | null>(null);
+
+  const timeoutRef = useRef<number | null>(null);
+  const activeRequestIdRef = useRef(0);
+
   const [tokenizing, setTokenizing] = useState(false);
+  const [sopAwaitingSettlement, setSopAwaitingSettlement] = useState(
+    () => globalSopXhrInFlight,
+  );
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const isConfigured =
-    Boolean(cieloSop?.accessToken) &&
-    Boolean(cieloSop?.tokenizeUrl) &&
-    isAllowedCieloSopUrl(cieloSop?.tokenizeUrl ?? "");
+  const isConfigured = Boolean(cieloSop?.accessToken);
+  const isBusy = disabled || submitting || tokenizing || sopAwaitingSettlement;
 
-  const isBusy = disabled || submitting || tokenizing;
+  useEffect(() => {
+    const listener = (inFlight: boolean) => {
+      if (!inFlight) {
+        setSopAwaitingSettlement(false);
+      }
+    };
+    sopInFlightListeners.add(listener);
+    return () => {
+      sopInFlightListeners.delete(listener);
+    };
+  }, []);
+
+  const clearSopMirrorInputs = useCallback(() => {
+    if (sopHolderRef.current) sopHolderRef.current.value = "";
+    if (sopNumberRef.current) sopNumberRef.current.value = "";
+    if (sopExpRef.current) sopExpRef.current.value = "";
+    if (sopCvvRef.current) sopCvvRef.current.value = "";
+  }, []);
+
+  const clearAllCardInputs = useCallback(() => {
+    clearSopMirrorInputs();
+    if (holderRef.current) holderRef.current.value = "";
+    if (numberRef.current) numberRef.current.value = "";
+    if (expRef.current) expRef.current.value = "";
+    if (cvvRef.current) cvvRef.current.value = "";
+  }, [clearSopMirrorInputs]);
+
+  const clearPendingTimeout = useCallback(() => {
+    if (timeoutRef.current !== null) {
+      window.clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  }, []);
+
+  // AC-5: Always clear sensitive card inputs and cancel pending timers on unmount
+  useEffect(() => {
+    return () => {
+      activeRequestIdRef.current += 1;
+      clearPendingTimeout();
+      clearAllCardInputs();
+    };
+  }, [clearAllCardInputs, clearPendingTimeout]);
 
   function reportError(message: string) {
     setLocalError(message);
     onError?.(message);
   }
 
-  async function handleTokenizeAndPay() {
-    if (isBusy) return;
+  function handleTokenizeAndPay() {
+    if (isBusy || globalSopXhrInFlight) return;
     setLocalError(null);
 
     if (!isConfigured || !cieloSop?.accessToken) {
-      reportError(
-        "Pagamento com cartão temporariamente indisponível. Tente novamente em instantes ou use Pix.",
-      );
+      clearAllCardInputs();
+      reportError(CIELO_SOP_ERROR_MESSAGES.serviceUnavailable);
       return;
     }
 
-    const digits = cardNumber.replace(/\D/g, "");
-    const trimmedHolder = holderName.trim();
-    const trimmedExp = expiration.trim();
-    const trimmedCvv = securityCode.replace(/\D/g, "");
+    const sopFn =
+      typeof window !== "undefined"
+        ? (window as CieloSopWindow).bpSop_silentOrderPost
+        : undefined;
 
-    if (trimmedHolder.length < 3) {
+    if (scriptStatus === "error" || typeof sopFn !== "function") {
+      clearAllCardInputs();
+      reportError(CIELO_SOP_ERROR_MESSAGES.scriptUnavailable);
+      return;
+    }
+
+    const normalizedHolder = normalizeCieloHolderName(
+      holderRef.current?.value ?? "",
+    );
+    const normalizedNumber = normalizeCieloCardNumber(
+      numberRef.current?.value ?? "",
+    );
+    const normalizedExp = normalizeCieloExpiration(expRef.current?.value ?? "");
+    const normalizedCvv = normalizeCieloCvv(cvvRef.current?.value ?? "");
+
+    if (!normalizedHolder) {
       reportError("Informe o nome impresso no cartão.");
       return;
     }
-    if (digits.length < 13 || digits.length > 19) {
+    if (!normalizedNumber) {
       reportError("Confira o número do cartão informado.");
       return;
     }
-    if (!/^(0[1-9]|1[0-2])\/(\d{2}|\d{4})$/.test(trimmedExp)) {
+    if (!normalizedExp) {
       reportError("Informe a validade do cartão no formato MM/AAAA.");
       return;
     }
-    if (trimmedCvv.length < 3 || trimmedCvv.length > 4) {
+    if (!normalizedCvv) {
       reportError("Confira o código de segurança (CVV) do cartão.");
       return;
     }
 
-    // Normalize MM/YY to MM/YYYY expected by Cielo SOP
-    const [mm, yyOrYyyy] = trimmedExp.split("/");
-    const normalizedExp =
-      yyOrYyyy && yyOrYyyy.length === 2 ? `${mm}/20${yyOrYyyy}` : trimmedExp;
+    if (
+      !sopHolderRef.current ||
+      !sopNumberRef.current ||
+      !sopExpRef.current ||
+      !sopCvvRef.current
+    ) {
+      clearAllCardInputs();
+      reportError(CIELO_SOP_ERROR_MESSAGES.genericFailure);
+      return;
+    }
 
+    // Populate normalized hidden inputs read by silentorderpost-1.0.min.js
+    sopHolderRef.current.value = normalizedHolder;
+    sopNumberRef.current.value = normalizedNumber;
+    sopExpRef.current.value = normalizedExp;
+    sopCvvRef.current.value = normalizedCvv;
+
+    activeRequestIdRef.current += 1;
+    const requestId = activeRequestIdRef.current;
+    setGlobalSopXhrInFlight(true);
     setTokenizing(true);
-    try {
-      const response = await fetch(cieloSop.tokenizeUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          AccessToken: cieloSop.accessToken,
-          HolderName: trimmedHolder,
-          RawNumber: digits,
-          Expiration: normalizedExp,
-          SecurityCode: trimmedCvv,
-          CardType: "creditCard",
-          EnableBinQuery: false,
-          EnableVerifyCard: false,
-        }),
-      });
 
-      const data = (await response.json().catch(() => null)) as {
-        PaymentToken?: string;
-        Brand?: string;
-      } | null;
-
-      if (!response.ok || !data?.PaymentToken) {
-        reportError(
-          "Não foi possível validar os dados do cartão. Confira as informações ou use outro cartão.",
-        );
-        return;
-      }
-
-      const opaqueToken = data.PaymentToken;
-      const last4 = digits.slice(-4);
-
-      // Clear sensitive card inputs from client memory before notifying parent
-      setCardNumber("");
-      setSecurityCode("");
-      setExpiration("");
-      setHolderName("");
-
-      onTokenReady({
-        token: opaqueToken,
-        brand: data.Brand,
-        last4,
-      });
-    } catch {
-      reportError(
-        "Falha na comunicação com a operadora de cartão. Tente novamente em instantes.",
-      );
-    } finally {
+    clearPendingTimeout();
+    timeoutRef.current = window.setTimeout(() => {
+      if (activeRequestIdRef.current !== requestId) return;
+      // Invalidate this request so a late onSuccess never charges a stale card,
+      // AND keep retries locked (sopAwaitingSettlement + globalSopXhrInFlight) until
+      // the live XHR settles so global bpsilentOptions is never overwritten mid-flight.
+      activeRequestIdRef.current += 1;
+      clearAllCardInputs();
       setTokenizing(false);
+      setSopAwaitingSettlement(true);
+      reportError(CIELO_SOP_ERROR_MESSAGES.serviceUnavailable);
+    }, SOP_CLIENT_TIMEOUT_MS);
+
+    const options = buildCieloSopOptions(
+      {
+        environment: cieloSop.environment,
+        provider: cieloSop.provider,
+        accessToken: cieloSop.accessToken,
+      },
+      {
+        onSuccess: (payload) => {
+          setGlobalSopXhrInFlight(false);
+          if (activeRequestIdRef.current !== requestId) return;
+          clearPendingTimeout();
+          const token = extractValidCieloPaymentToken(payload);
+          clearAllCardInputs();
+          setTokenizing(false);
+
+          if (!token) {
+            reportError(CIELO_SOP_ERROR_MESSAGES.genericFailure);
+            return;
+          }
+
+          onTokenReady({ token });
+        },
+        onError: (error) => {
+          setGlobalSopXhrInFlight(false);
+          if (activeRequestIdRef.current !== requestId) return;
+          clearPendingTimeout();
+          clearAllCardInputs();
+          setTokenizing(false);
+          reportError(mapCieloSopErrorToMessage(error));
+        },
+        onInvalid: () => {
+          setGlobalSopXhrInFlight(false);
+          if (activeRequestIdRef.current !== requestId) return;
+          clearPendingTimeout();
+          clearAllCardInputs();
+          setTokenizing(false);
+          reportError(CIELO_SOP_ERROR_MESSAGES.invalidFields);
+        },
+      },
+    );
+
+    try {
+      sopFn(options);
+    } catch {
+      setGlobalSopXhrInFlight(false);
+      if (activeRequestIdRef.current === requestId) {
+        clearPendingTimeout();
+        clearAllCardInputs();
+        setTokenizing(false);
+        reportError(CIELO_SOP_ERROR_MESSAGES.genericFailure);
+      }
+    } finally {
+      // Script reads mirror inputs synchronously before sending XHR; clear immediately
+      clearSopMirrorInputs();
     }
   }
 
-  if (!isConfigured) {
+  if (!isConfigured || scriptStatus === "error") {
     return (
       <div
         role="status"
         data-testid="cielo-card-unavailable"
-        className="rounded-lg border border-brand-200 bg-surface p-4 text-sm text-ink-muted"
+        className="space-y-3 rounded-lg border border-brand-200 bg-surface p-4 text-sm text-ink-muted"
       >
-        O pagamento com cartão de crédito via Cielo ainda não está totalmente
-        habilitado neste ambiente. Se preferir, utilize o pagamento via Pix.
+        <p>
+          {scriptStatus === "error"
+            ? CIELO_SOP_ERROR_MESSAGES.scriptUnavailable
+            : "O pagamento com cartão de crédito via Cielo ainda não está totalmente habilitado neste ambiente. Se preferir, utilize o pagamento via Pix."}
+        </p>
+        {onSwitchToPix && (
+          <Button
+            type="button"
+            variant="secondary"
+            data-testid="cielo-fallback-pix"
+            className="min-h-[44px]"
+            onClick={onSwitchToPix}
+          >
+            Pagar com Pix
+          </Button>
+        )}
       </div>
     );
   }
@@ -174,12 +303,54 @@ export function CieloCardCapture({
         criptografada e nunca trafegam pelo servidor da farmácia.
       </p>
 
+      {/* Hidden mirror inputs read by silentorderpost-1.0.min.js (no `name`, cleared immediately) */}
+      <input
+        ref={sopHolderRef}
+        type="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        className={CIELO_SOP_CSS_CLASSES.holderName}
+      />
+      <input
+        ref={sopNumberRef}
+        type="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        className={CIELO_SOP_CSS_CLASSES.cardNumber}
+      />
+      <input
+        ref={sopExpRef}
+        type="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        className={CIELO_SOP_CSS_CLASSES.expirationDate}
+      />
+      <input
+        ref={sopCvvRef}
+        type="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        className={CIELO_SOP_CSS_CLASSES.cvv}
+      />
+
       {localError && (
         <div
           role="alert"
-          className="rounded-lg border border-accent-700/30 bg-accent-50 p-3 text-xs font-medium text-accent-900"
+          data-testid="cielo-card-local-error"
+          className="space-y-2 rounded-lg border border-accent-700/30 bg-accent-50 p-3 text-xs font-medium text-accent-900"
         >
-          {localError}
+          <p>{localError}</p>
+          {sopAwaitingSettlement && onSwitchToPix && (
+            <Button
+              type="button"
+              variant="secondary"
+              data-testid="cielo-timeout-fallback-pix"
+              className="min-h-[44px]"
+              onClick={onSwitchToPix}
+            >
+              Pagar com Pix
+            </Button>
+          )}
         </div>
       )}
 
@@ -192,14 +363,13 @@ export function CieloCardCapture({
             Nome impresso no cartão
           </label>
           <input
+            ref={holderRef}
             id="cielo-card-holder"
             type="text"
             autoComplete="cc-name"
             disabled={isBusy}
-            value={holderName}
-            onChange={(e) => setHolderName(e.target.value)}
             placeholder="Como está escrito no cartão"
-            className="bp-sop-cardholdername min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
+            className="min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
           />
         </div>
 
@@ -211,15 +381,14 @@ export function CieloCardCapture({
             Número do cartão
           </label>
           <input
+            ref={numberRef}
             id="cielo-card-number"
             type="text"
             inputMode="numeric"
             autoComplete="cc-number"
             disabled={isBusy}
-            value={cardNumber}
-            onChange={(e) => setCardNumber(e.target.value)}
             placeholder="0000 0000 0000 0000"
-            className="bp-sop-cardnumber min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
+            className="min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
           />
         </div>
 
@@ -232,15 +401,14 @@ export function CieloCardCapture({
               Validade (MM/AAAA)
             </label>
             <input
+              ref={expRef}
               id="cielo-card-exp"
               type="text"
               inputMode="numeric"
               autoComplete="cc-exp"
               disabled={isBusy}
-              value={expiration}
-              onChange={(e) => setExpiration(e.target.value)}
               placeholder="12/2030"
-              className="bp-sop-cardexpirationdate min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
+              className="min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
             />
           </div>
 
@@ -252,16 +420,15 @@ export function CieloCardCapture({
               CVV
             </label>
             <input
+              ref={cvvRef}
               id="cielo-card-cvv"
               type="password"
               inputMode="numeric"
               autoComplete="cc-csc"
               maxLength={4}
               disabled={isBusy}
-              value={securityCode}
-              onChange={(e) => setSecurityCode(e.target.value)}
               placeholder="123"
-              className="bp-sop-cardsecuritycode min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
+              className="min-h-[44px] w-full rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700"
             />
           </div>
         </div>

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import Script from "next/script";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button } from "@/app/_ui";
 import { cents, formatBrl } from "@/lib/money";
@@ -24,6 +25,7 @@ import {
   startPixPaymentAction,
 } from "../actions";
 import { CardCapture } from "./CardCapture";
+import { CIELO_SOP_SCRIPT_SRC } from "./cielo-sop-helpers";
 
 const POLL_INTERVAL_MS = 3_000;
 const REDIRECT_AFTER_PAID_MS = 1_500;
@@ -45,12 +47,14 @@ export function PayOrderClient({
   pixAvailable = true,
   cardConfig,
   serverNowIso,
+  cspNonce,
 }: {
   order: PayPageOrderDto;
   initialPayment: InitialPaymentState | null;
   pixAvailable?: boolean;
   cardConfig: CardPaymentConfigDto;
   serverNowIso: string;
+  cspNonce?: string;
 }) {
   const router = useRouter();
   const [payment, setPayment] = useState<InitialPaymentState | null>(
@@ -81,6 +85,15 @@ export function PayOrderClient({
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.parse(serverNowIso));
   const [linkExpiredClient, setLinkExpiredClient] = useState(false);
+
+  const shouldLoadCieloSopScript =
+    cardConfig.enabled &&
+    cardConfig.provider === "cielo" &&
+    Boolean(cardConfig.cieloSop?.accessToken);
+
+  const [cieloScriptStatus, setCieloScriptStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
 
   const attemptKeyRef = useRef<string | null>(null);
   const orderExpiresAtMs = Date.parse(order.expiresAt);
@@ -344,6 +357,17 @@ export function PayOrderClient({
 
   return (
     <div className="mx-auto max-w-2xl space-y-5">
+      {/* Self-hosted Cielo SOP script loaded ONLY on /pagar when Cielo card is active (F3c-04) */}
+      {shouldLoadCieloSopScript && (
+        <Script
+          src={CIELO_SOP_SCRIPT_SRC}
+          nonce={cspNonce}
+          strategy="afterInteractive"
+          onLoad={() => setCieloScriptStatus("ready")}
+          onError={() => setCieloScriptStatus("error")}
+        />
+      )}
+
       {/* Live region for screen readers announcing payment state transitions (AC-10) */}
       <div className="sr-only" aria-live="polite" aria-atomic="true">
         {statusAnnouncement}
@@ -617,8 +641,17 @@ export function PayOrderClient({
                   disabled={!isLinkValid || isCardLocked}
                   submitting={cardSubmitting}
                   cieloSop={cardConfig.cieloSop}
+                  cieloScriptStatus={cieloScriptStatus}
                   onTokenReady={handleCardTokenReady}
                   onError={(msg) => setErrorMessage(msg)}
+                  onSwitchToPix={
+                    pixAvailable
+                      ? () => {
+                          setActiveTab("pix");
+                          setErrorMessage(null);
+                        }
+                      : undefined
+                  }
                 />
               </>
             )}

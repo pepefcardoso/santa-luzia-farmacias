@@ -4,7 +4,11 @@ import { describe, expect, it } from "vitest";
 
 const ROOT_DIR = resolve(import.meta.dirname, "../..");
 const PUBLIC_GROUPS = ["app/(loja)", "app/(site)"];
-const ALLOWED_HEADERS_FILES = new Set(["app/(loja)/busca/page.tsx"]);
+const ALLOWED_HEADERS_FILES = new Set([
+  "app/(loja)/busca/page.tsx",
+  // F3c-04: /pagar/[publicId] is already force-dynamic and reads x-nonce for self-hosted SOP <Script nonce>
+  "app/(loja)/pagar/[publicId]/page.tsx",
+]);
 
 const NEXT_HEADERS_IMPORT = /from\s+["']next\/headers["']/;
 const DYNAMIC_CALLS = /\b(?:cookies|headers)\s*\(/;
