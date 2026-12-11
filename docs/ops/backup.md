@@ -4,18 +4,21 @@
 
 ## Política e objetivos
 
-- **RPO inicial**: 24 horas (backup noturno via cron/systemd timer às 03:00 `America/Sao_Paulo`).
-- **Escopo**: dump lógico do PostgreSQL (`pg_dump -Fc`) + volume de uploads/imagens, enviados para repositório **restic criptografado** fora da VPS (Backblaze B2 ou Cloudflare R2).
-- **Retenção**: 7 diários, 4 semanais e 6 mensais (`restic forget --prune`).
-- **Monitoramento**: `scripts/backup.sh` envia ping de heartbeat ao Uptime Kuma ao final com sucesso. Monitor configurado com intervalo de **26 horas** — ausência de execução dispara alerta automático (AC-3).
-- **Evolução futura**: avaliar arquivamento contínuo de WAL / PITR antes do gate da Fase 3b (pagamentos).
+- **RPO V1**: **1 hora** (dump horário do banco via `scripts/backup.sh hourly`) · **RTO V1**: **4 horas**.
+- **Noturno completo** (`scripts/backup.sh nightly`, 03:00 `America/Sao_Paulo`): dump lógico do PostgreSQL (`pg_dump -Fc`) + volume de uploads (`/var/lib/docker/volumes/santaluzia-prod_app_uploads/_data`), enviados para repositório **restic criptografado** fora da VPS (Backblaze B2 ou Cloudflare R2). Falha ruidosamente (exit != 0 e sem heartbeat) se `UPLOADS_DIR` não existir.
+- **Pré-deploy**: `scripts/deploy.sh` gera dump lógico antes de aplicar migrations e aborta o deploy se falhar.
+- **Retenção**: 48 horários, 7 diários, 4 semanais e 6 mensais (`restic forget --prune`, executado no job noturno).
+- **Monitoramento**: dois monitores tipo **Push** no Uptime Kuma — `BACKUP_HOURLY_HEARTBEAT_URL` (intervalo 2 h) e `BACKUP_NIGHTLY_HEARTBEAT_URL` (intervalo 26 h). Ausência de execução dispara alerta automático (AC-3).
+- **Evolução pré-3b**: arquivamento contínuo de WAL / PITR (RPO ≤ 15 min) antes de habilitar pagamentos online (Pix).
 
 ## Pré-requisitos humanos
 
 1. Criar bucket privado no Backblaze B2 ou Cloudflare R2 com chave de acesso dedicada (mínimo privilégio).
 2. Gerar senha forte para `RESTIC_PASSWORD` e guardá-la em cofre de senhas **fora da VPS**.
-3. Criar `/opt/santaluzia/.env.backup` na VPS com permissão `0600`.
-4. Agendar `/opt/santaluzia/scripts/backup.sh` no cron do host (`0 3 * * *`).
+3. Criar `/opt/santaluzia/.env.backup` na VPS com permissão `0600` (incluindo `BACKUP_HOURLY_HEARTBEAT_URL` e `BACKUP_NIGHTLY_HEARTBEAT_URL`).
+4. Agendar no cron do host:
+   - Horário (banco): `15 * * * * /opt/santaluzia/scripts/backup.sh hourly`
+   - Noturno completo (banco + uploads): `0 3 * * * /opt/santaluzia/scripts/backup.sh nightly`
 
 ## Drill mensal obrigatório
 
