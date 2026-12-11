@@ -3,10 +3,20 @@
 # Or schedule via host cron / systemd timer invoking scripts/backup.sh.
 services:
   backup:
-    image: restic/restic:0.17.3
+    image: restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
     container_name: santaluzia-backup
     profiles: ["backup"]
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    cpus: 1.0
     mem_limit: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     env_file:
       - .env.backup
     volumes:

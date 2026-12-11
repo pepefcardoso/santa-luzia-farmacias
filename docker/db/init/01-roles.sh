@@ -21,6 +21,8 @@ END
 $$;
 
 ALTER ROLE app WITH PASSWORD :'app_password';
+ALTER ROLE app SET statement_timeout = '15s';
+ALTER ROLE app SET idle_in_transaction_session_timeout = '30s';
 
 -- Prevent non-owner roles (including `app`) from running DDL in public schema
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;

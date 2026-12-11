@@ -4,7 +4,18 @@ services:
     build: .
     container_name: santaluzia-web
     restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    cpus: 1.5
     mem_limit: 1g
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /app/.next/cache:rw,noexec,nosuid,size=128m
     env_file:
       - .env
     environment:
@@ -46,12 +57,23 @@ services:
       - "traefik.http.middlewares.santaluzia-www-redirect.redirectregex.permanent=true"
 
   db:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
     container_name: santaluzia-db
     restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    cpus: 2.0
     mem_limit: 2g
     shm_size: 256m
     user: postgres
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /var/run/postgresql:rw,noexec,nosuid,size=16m
     # Pass `--env-file .env --env-file .env.tools` (or staging equivalents) so
     # POSTGRES_PASSWORD and APP_DB_PASSWORD come from .env.tools and never exist in .env.
     env_file:
@@ -93,7 +115,17 @@ services:
     container_name: santaluzia-tools
     profiles: ["tools"]
     restart: "no"
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    cpus: 1.0
     mem_limit: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     env_file:
       - .env.tools
     depends_on:
