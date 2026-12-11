@@ -154,10 +154,10 @@ test.describe("WS3: V1 feature-flag matrix on /checkout at 390x844 with axe", ()
 
     await expect(
       page.locator('input[name="fulfillmentType"][value="pickup"]'),
-    ).toBeVisible();
+    ).toBeEnabled();
     await expect(
       page.locator('input[name="fulfillmentType"][value="delivery"]'),
-    ).toHaveCount(0);
+    ).toBeDisabled();
     await expect(
       page.locator('input[name="paymentMode"][value="pay_at_store"]'),
     ).toBeVisible();
@@ -201,7 +201,7 @@ test.describe("WS3: V1 feature-flag matrix on /checkout at 390x844 with axe", ()
     ).toBeVisible();
     await expect(
       page.locator('input[name="fulfillmentType"][value="delivery"]'),
-    ).toHaveCount(0);
+    ).toBeDisabled();
 
     const axe = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa"])
@@ -223,10 +223,10 @@ test.describe("WS3: V1 feature-flag matrix on /checkout at 390x844 with axe", ()
 
     await expect(
       page.locator('input[name="fulfillmentType"][value="pickup"]'),
-    ).toBeVisible();
+    ).toBeEnabled();
     await expect(
       page.locator('input[name="fulfillmentType"][value="delivery"]'),
-    ).toBeVisible();
+    ).toBeEnabled();
     await expect(
       page.locator('input[name="paymentMode"][value="online"]'),
     ).toBeVisible();
