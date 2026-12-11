@@ -46,9 +46,9 @@ test.describe("F0-05 AC-1: existing public routes maintain status and redirects"
 
 test.describe("F0-05 AC-2: landing visual baseline (zero tolerance)", () => {
   test.beforeEach(async ({ page }) => {
-    // Install deterministic clock (Sunday 03:00 BRT = closed) so OpenBadge's interval
-    // normalizes its text/width identically regardless of server build/render clock.
-    await page.clock.install({ time: new Date("2026-07-19T06:00:00.000Z") });
+    // Freeze clock (Sunday 03:00 BRT = closed) so OpenBadge and FooterYear stay
+    // deterministic regardless of server build/render clock without advancing carousel timers.
+    await page.clock.setFixedTime(new Date("2026-07-19T06:00:00.000Z"));
     // Block external embeds/maps so screenshots are 100% deterministic offline
     await page.route("**/*", (route) => {
       const url = route.request().url();
@@ -62,7 +62,6 @@ test.describe("F0-05 AC-2: landing visual baseline (zero tolerance)", () => {
   test("FIX-3: desktop 1280x800 matches baseline", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/", { waitUntil: "networkidle" });
-    await page.clock.runFor(60_000);
     await expect(page).toHaveScreenshot("landing-desktop-1280x800.png", {
       fullPage: true,
       animations: "disabled",
@@ -74,7 +73,6 @@ test.describe("F0-05 AC-2: landing visual baseline (zero tolerance)", () => {
   test("FIX-3: mobile 390x844 matches baseline", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/", { waitUntil: "networkidle" });
-    await page.clock.runFor(60_000);
     await expect(page).toHaveScreenshot("landing-mobile-390x844.png", {
       fullPage: true,
       animations: "disabled",

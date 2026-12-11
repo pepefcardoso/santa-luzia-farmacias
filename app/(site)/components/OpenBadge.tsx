@@ -15,8 +15,12 @@ export default function OpenBadge({
   const [isOpen, setIsOpen] = useState(initialOpen);
 
   useEffect(() => {
+    const sync = setTimeout(() => setIsOpen(isUnitOpenNow(unitId)), 0);
     const interval = setInterval(() => setIsOpen(isUnitOpenNow(unitId)), 60000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(sync);
+      clearInterval(interval);
+    };
   }, [unitId]);
 
   return (
