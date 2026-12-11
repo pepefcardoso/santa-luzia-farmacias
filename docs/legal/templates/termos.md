@@ -33,7 +33,7 @@
 
 ## 5. Pagamento, retirada e entrega
 - **Formas de pagamento aceitas:** `[[PREENCHER: Pix, cartão online e/ou pagamento na retirada, conforme configurado]]`.
-- **Prazo para retirada na unidade:** `[[PREENCHER: conforme orders.pickupDeadlineDays e regra de cancelamento após vencimento]]`.
+- **Prazo para retirada na unidade:** `[[PREENCHER: conforme orders.pickupHoldHours (padrão 48 h) e regra de cancelamento após vencimento]]`.
 - **Condições de entrega local:** `[[PREENCHER / CONFIRMAR COM JURÍDICO]]`.
 
 ## 6. Trocas, devoluções e arrependimento

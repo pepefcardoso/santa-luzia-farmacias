@@ -206,7 +206,7 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
             `Recebemos o seu pedido ${d.orderNumber} no valor total de ${d.totalBrl}.`,
             contactLine,
             ...buildDeliveryEmailParagraphs(d),
-            "Nossa equipe vai conferir os itens em estoque e enviar uma confirmação em breve.",
+            "Nossa equipe vai conferir os itens em estoque e enviar uma confirmação em até 1 hora útil.",
           ],
           ctaLabel: "Acompanhar pedido",
           ctaUrl: actionUrl,

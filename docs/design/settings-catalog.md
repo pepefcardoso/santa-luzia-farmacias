@@ -21,7 +21,7 @@ Escopo `unit` = valor por unidade com fallback para o global quando aplicável.
 | `orders.maxItemsPerOrder` | int, `30` | global | M | 3a |
 | `orders.maxOpenPerCustomer` | int, `3` | global | M | 3a |
 | `orders.confirmationMode` | `manual`\|`auto`, `manual` | global | D | 3a |
-| `orders.confirmationSlaMinutes` | int, `30` | unit | M | 3a |
+| `orders.confirmationSlaMinutes` | int, `60` | unit | M | 3a |
 | `orders.pendingExpiryHours` | int, `12` | global | M | 3a |
 | `orders.paymentLinkTtlMinutes` | int, `120` | global | M | 3b |
 | `orders.pickupHoldHours` | int, `48` | unit | M | 3a |
