@@ -20,7 +20,10 @@ import {
   resolveCieloSopRuntimeConfig,
 } from "../env";
 import type { PaymentProvider } from "../provider";
-import { CieloPaymentProvider, issueCieloSopAccessToken } from "./cielo";
+import {
+  CieloPaymentProvider,
+  issueCieloSopAccessTokenWithMeta,
+} from "./cielo";
 import { resolveCieloCspOrigins } from "./cielo/csp";
 import { FAKE_PROVIDER_CSP_ORIGINS } from "./fake/csp";
 import { FakePaymentProvider } from "./fake/fake-provider";
@@ -218,6 +221,7 @@ export function getProviderCspOrigins(
  */
 export async function resolveCieloSopClientConfig(
   source?: Record<string, string | undefined>,
+  clock?: Clock,
 ): Promise<CieloSopClientConfig | undefined> {
   const sopCfg = resolveCieloSopRuntimeConfig(source);
   if (!sopCfg) {
@@ -225,17 +229,22 @@ export async function resolveCieloSopClientConfig(
   }
 
   let accessToken: string | null = null;
+  let accessTokenExpiresAtIso: string | null = null;
   if (sopCfg.clientId && sopCfg.clientSecret) {
     try {
-      accessToken = await issueCieloSopAccessToken({
+      const issued = await issueCieloSopAccessTokenWithMeta({
         authUrl: sopCfg.authUrl,
         sopUrl: sopCfg.sopUrl,
         merchantId: sopCfg.merchantId,
         clientId: sopCfg.clientId,
         clientSecret: sopCfg.clientSecret,
+        clock,
       });
+      accessToken = issued.accessToken;
+      accessTokenExpiresAtIso = issued.expiresAtIso;
     } catch {
       accessToken = null;
+      accessTokenExpiresAtIso = null;
     }
   }
 
@@ -243,5 +252,6 @@ export async function resolveCieloSopClientConfig(
     environment: sopCfg.environment,
     provider: sopCfg.sopProvider,
     accessToken,
+    accessTokenExpiresAtIso,
   };
 }

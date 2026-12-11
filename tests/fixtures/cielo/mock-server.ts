@@ -72,6 +72,7 @@ export interface MockCieloServer {
   readonly sopClientId: string;
   readonly sopClientSecret: string;
   readonly requests: MockCieloRequestRecord[];
+  readonly issuedSopAccessTokens: string[];
   setFault(target: MockCieloTarget, fault: MockCieloFaultMode): void;
   setVoidSettlementMode(mode: "same_day" | "settled"): void;
   markSalePaid(
@@ -156,6 +157,9 @@ export async function startMockCieloServer(options?: {
     }
   >();
   const requests: MockCieloRequestRecord[] = [];
+  const issuedSopAccessTokens: string[] = [];
+  const unusedSopAccessTokens = new Set<string>();
+  let sopAccessTokenSeq = 0;
   const faults: Record<MockCieloTarget, MockCieloFaultMode> = {
     createSale: { type: "none" },
     getSale: { type: "none" },
@@ -690,14 +694,22 @@ export async function startMockCieloServer(options?: {
         res.end(JSON.stringify({ Message: "Unauthorized" }));
         return;
       }
+      sopAccessTokenSeq += 1;
+      // 15-byte ASCII payload -> 20-char pure Base64 matching silentorderpost-1.0.min.js AccessToken regex (REV-1)
+      const uniqueSopAccessToken = Buffer.from(
+        `sl-sop-tok-${String(sopAccessTokenSeq).padStart(4, "0")}`,
+        "utf8",
+      ).toString("base64");
+      issuedSopAccessTokens.push(uniqueSopAccessToken);
+      unusedSopAccessTokens.add(uniqueSopAccessToken);
+
       res.writeHead(201, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
           MerchantId: merchantId,
-          // Valid low-entropy Base64 required by silentorderpost-1.0.min.js AccessToken regex
-          AccessToken: "TESTTESTTESTTEST",
+          AccessToken: uniqueSopAccessToken,
           ExpiresIn: "00:20:00",
-          Issued: "2026-12-08T12:00:00Z",
+          Issued: new Date().toISOString(),
         }),
       );
       return;
@@ -728,11 +740,20 @@ export async function startMockCieloServer(options?: {
       const accessToken = params.get("AccessToken");
       const rawNumber = params.get("RawNumber");
       const securityCode = params.get("SecurityCode");
-      if (
-        accessToken !== "TESTTESTTESTTEST" ||
-        !rawNumber ||
-        !securityCode
-      ) {
+      if (!accessToken || !unusedSopAccessTokens.has(accessToken)) {
+        // Synthetic 400 response for reused/unknown AccessToken (REV-1; real Cielo payload to be verified in AC-8 sandbox)
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            Message: "Synthetic: AccessToken invalid or already consumed",
+          }),
+        );
+        return;
+      }
+      // Single-use: invalidate immediately on first use (REV-1)
+      unusedSopAccessTokens.delete(accessToken);
+
+      if (!rawNumber || !securityCode) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ Message: "Invalid card tokenization request" }));
         return;
@@ -779,6 +800,7 @@ export async function startMockCieloServer(options?: {
     sopClientId,
     sopClientSecret,
     requests,
+    issuedSopAccessTokens,
     setFault(target, fault) {
       faults[target] = { ...fault };
     },
@@ -844,6 +866,9 @@ export async function startMockCieloServer(options?: {
       voidByRequestId.clear();
       voidSettlementMode = "settled";
       requests.length = 0;
+      issuedSopAccessTokens.length = 0;
+      unusedSopAccessTokens.clear();
+      sopAccessTokenSeq = 0;
       faults.createSale = { type: "none" };
       faults.getSale = { type: "none" };
       faults.queryByMerchantOrderId = { type: "none" };

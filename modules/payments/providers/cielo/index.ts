@@ -4,6 +4,7 @@ export {
 } from "./adapter";
 export {
   CIELO_DEFAULT_TIMEOUT_MS,
+  CIELO_SOP_DEFAULT_TTL_SECONDS,
   CieloClient,
   CieloError,
   CieloHttpError,
@@ -11,8 +12,11 @@ export {
   CieloTimeoutError,
   CieloTokenReusedError,
   issueCieloSopAccessToken,
+  issueCieloSopAccessTokenWithMeta,
+  parseCieloSopExpiresInSeconds,
   type CieloClientOptions,
   type CieloErrorCode,
+  type CieloSopAccessTokenResult,
   type IssueCieloSopAccessTokenOptions,
 } from "./client";
 export {

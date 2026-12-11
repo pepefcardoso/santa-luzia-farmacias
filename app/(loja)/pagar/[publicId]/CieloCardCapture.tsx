@@ -8,6 +8,7 @@ import {
   CIELO_SOP_CSS_CLASSES,
   CIELO_SOP_ERROR_MESSAGES,
   extractValidCieloPaymentToken,
+  isCieloSopTokenNearExpiry,
   mapCieloSopErrorToMessage,
   normalizeCieloCardNumber,
   normalizeCieloCvv,
@@ -31,8 +32,23 @@ function setGlobalSopXhrInFlight(inFlight: boolean): void {
   }
 }
 
+export type CieloSopTokenRefreshOutcome =
+  | {
+      readonly ok: true;
+      readonly accessToken: string;
+      readonly accessTokenExpiresAtIso: string | null;
+    }
+  | {
+      readonly ok: false;
+      readonly locked?: boolean;
+      readonly message?: string;
+    };
+
 export interface CieloCardCaptureProps extends CardCaptureProps {
   readonly scriptStatus?: "loading" | "ready" | "error";
+  readonly tokenConsumed?: boolean;
+  readonly onTokenConsumed?: () => void;
+  readonly onRefreshAccessToken?: () => Promise<CieloSopTokenRefreshOutcome>;
 }
 
 /**
@@ -53,6 +69,9 @@ export function CieloCardCapture({
   submitting = false,
   cieloSop,
   scriptStatus = "ready",
+  tokenConsumed = false,
+  onTokenConsumed,
+  onRefreshAccessToken,
   onTokenReady,
   onError,
   onSwitchToPix,
@@ -75,8 +94,13 @@ export function CieloCardCapture({
     () => globalSopXhrInFlight,
   );
   const [localError, setLocalError] = useState<string | null>(null);
+  const [tokenRefreshFailed, setTokenRefreshFailed] = useState(false);
 
   const isConfigured = Boolean(cieloSop?.accessToken);
+  const hasSopGlobal =
+    typeof window !== "undefined" &&
+    typeof (window as CieloSopWindow).bpSop_silentOrderPost === "function";
+  const isScriptLoading = scriptStatus === "loading" && !hasSopGlobal;
   const isBusy = disabled || submitting || tokenizing || sopAwaitingSettlement;
 
   useEffect(() => {
@@ -127,9 +151,10 @@ export function CieloCardCapture({
     onError?.(message);
   }
 
-  function handleTokenizeAndPay() {
-    if (isBusy || globalSopXhrInFlight) return;
+  async function handleTokenizeAndPay() {
+    if (isBusy || isScriptLoading || globalSopXhrInFlight) return;
     setLocalError(null);
+    setTokenRefreshFailed(false);
 
     if (!isConfigured || !cieloSop?.accessToken) {
       clearAllCardInputs();
@@ -174,6 +199,55 @@ export function CieloCardCapture({
       return;
     }
 
+    let effectiveAccessToken = cieloSop.accessToken;
+    const needsFreshToken =
+      tokenConsumed ||
+      !effectiveAccessToken ||
+      isCieloSopTokenNearExpiry(cieloSop.accessTokenExpiresAtIso, Date.now());
+
+    if (needsFreshToken) {
+      if (!onRefreshAccessToken) {
+        clearAllCardInputs();
+        setTokenRefreshFailed(true);
+        reportError(CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed);
+        return;
+      }
+
+      // Keep all DOM card inputs (visible and .bp-sop-* mirrors) cleared while renewing token (REV-1)
+      clearAllCardInputs();
+      setTokenizing(true);
+      activeRequestIdRef.current += 1;
+      const refreshRequestId = activeRequestIdRef.current;
+
+      let refreshResult: CieloSopTokenRefreshOutcome;
+      try {
+        refreshResult = await onRefreshAccessToken();
+      } catch {
+        refreshResult = {
+          ok: false,
+          message: CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed,
+        };
+      }
+
+      if (activeRequestIdRef.current !== refreshRequestId) {
+        return;
+      }
+
+      if (!refreshResult.ok) {
+        setTokenizing(false);
+        if (!refreshResult.locked) {
+          setTokenRefreshFailed(true);
+          reportError(
+            refreshResult.message ??
+              CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed,
+          );
+        }
+        return;
+      }
+
+      effectiveAccessToken = refreshResult.accessToken;
+    }
+
     if (
       !sopHolderRef.current ||
       !sopNumberRef.current ||
@@ -181,6 +255,7 @@ export function CieloCardCapture({
       !sopCvvRef.current
     ) {
       clearAllCardInputs();
+      setTokenizing(false);
       reportError(CIELO_SOP_ERROR_MESSAGES.genericFailure);
       return;
     }
@@ -200,24 +275,26 @@ export function CieloCardCapture({
     timeoutRef.current = window.setTimeout(() => {
       if (activeRequestIdRef.current !== requestId) return;
       // Invalidate this request so a late onSuccess never charges a stale card,
-      // AND keep retries locked (sopAwaitingSettlement + globalSopXhrInFlight) until
-      // the live XHR settles so global bpsilentOptions is never overwritten mid-flight.
+      // mark token consumed (conservative REV-1), AND keep retries locked until
+      // reload or XHR settlement so global bpsilentOptions is never overwritten (REV-2).
+      onTokenConsumed?.();
       activeRequestIdRef.current += 1;
       clearAllCardInputs();
       setTokenizing(false);
       setSopAwaitingSettlement(true);
-      reportError(CIELO_SOP_ERROR_MESSAGES.serviceUnavailable);
+      reportError(CIELO_SOP_ERROR_MESSAGES.stuckAwaitingSettlement);
     }, SOP_CLIENT_TIMEOUT_MS);
 
     const options = buildCieloSopOptions(
       {
         environment: cieloSop.environment,
         provider: cieloSop.provider,
-        accessToken: cieloSop.accessToken,
+        accessToken: effectiveAccessToken,
       },
       {
         onSuccess: (payload) => {
           setGlobalSopXhrInFlight(false);
+          onTokenConsumed?.();
           if (activeRequestIdRef.current !== requestId) return;
           clearPendingTimeout();
           const token = extractValidCieloPaymentToken(payload);
@@ -233,6 +310,7 @@ export function CieloCardCapture({
         },
         onError: (error) => {
           setGlobalSopXhrInFlight(false);
+          onTokenConsumed?.();
           if (activeRequestIdRef.current !== requestId) return;
           clearPendingTimeout();
           clearAllCardInputs();
@@ -240,6 +318,7 @@ export function CieloCardCapture({
           reportError(mapCieloSopErrorToMessage(error));
         },
         onInvalid: () => {
+          // Local script validation (no XHR sent to Cielo): AccessToken is NOT consumed (REV-1)
           setGlobalSopXhrInFlight(false);
           if (activeRequestIdRef.current !== requestId) return;
           clearPendingTimeout();
@@ -333,23 +412,46 @@ export function CieloCardCapture({
         className={CIELO_SOP_CSS_CLASSES.cvv}
       />
 
-      {localError && (
+      {(localError || sopAwaitingSettlement) && (
         <div
           role="alert"
           data-testid="cielo-card-local-error"
           className="space-y-2 rounded-lg border border-accent-700/30 bg-accent-50 p-3 text-xs font-medium text-accent-900"
         >
-          <p>{localError}</p>
-          {sopAwaitingSettlement && onSwitchToPix && (
-            <Button
-              type="button"
-              variant="secondary"
-              data-testid="cielo-timeout-fallback-pix"
-              className="min-h-[44px]"
-              onClick={onSwitchToPix}
-            >
-              Pagar com Pix
-            </Button>
+          <p>
+            {sopAwaitingSettlement
+              ? CIELO_SOP_ERROR_MESSAGES.stuckAwaitingSettlement
+              : localError}
+          </p>
+          {(sopAwaitingSettlement || (tokenRefreshFailed && onSwitchToPix)) && (
+            <div className="flex flex-wrap gap-2">
+              {sopAwaitingSettlement && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  data-testid="cielo-reload-page"
+                  className="min-h-[44px]"
+                  onClick={() => window.location.reload()}
+                >
+                  Recarregar página
+                </Button>
+              )}
+              {onSwitchToPix && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  data-testid={
+                    sopAwaitingSettlement
+                      ? "cielo-timeout-fallback-pix"
+                      : "cielo-refresh-fallback-pix"
+                  }
+                  className="min-h-[44px]"
+                  onClick={onSwitchToPix}
+                >
+                  Pagar com Pix
+                </Button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -438,12 +540,14 @@ export function CieloCardCapture({
         type="button"
         data-testid="card-pay-submit"
         className="w-full min-h-[44px] sm:w-auto"
-        disabled={isBusy}
+        disabled={isBusy || isScriptLoading}
         onClick={handleTokenizeAndPay}
       >
         {tokenizing || submitting
           ? "Processando pagamento..."
-          : "Pagar com cartão"}
+          : isScriptLoading
+            ? "Carregando módulo de cartão..."
+            : "Pagar com cartão"}
       </Button>
     </div>
   );

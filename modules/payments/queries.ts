@@ -328,8 +328,8 @@ export async function getCardPaymentConfigForOrder(
   );
 
   const cieloSop =
-    resolved.value.name === "cielo"
-      ? await resolveCieloSopClientConfig(deps?.env)
+    resolved.value.name === "cielo" && !lockout.locked
+      ? await resolveCieloSopClientConfig(deps?.env, deps?.clock)
       : undefined;
 
   return {
@@ -341,6 +341,104 @@ export async function getCardPaymentConfigForOrder(
     lockedUntilIso: lockout.retryAfterIso,
     ...(cieloSop ? { cieloSop } : {}),
   };
+}
+
+export interface RefreshCieloSopAccessTokenDto {
+  readonly accessToken: string;
+  readonly accessTokenExpiresAtIso: string | null;
+}
+
+/**
+ * Re-issues a single-use Cielo Silent Order Post `AccessToken` for a payable order (REV-1).
+ * Refuses to issue if the actor lacks access, the order is not `AWAITING_PAYMENT` or expired,
+ * Cielo credit card is disabled, or the order is locked out (3 failures / 30 min).
+ */
+export async function refreshCieloSopAccessTokenForOrder(
+  actor: PaymentActor,
+  orderId: string,
+  deps?: {
+    db?: DbExecutor;
+    clock?: Clock;
+    env?: Record<string, string | undefined>;
+    allowAccessLink?: boolean;
+  },
+): Promise<Result<RefreshCieloSopAccessTokenDto, PaymentError>> {
+  const db = deps?.db ?? getDb();
+  const clock = deps?.clock ?? systemClock;
+  const now = clock.now();
+
+  const orderCtx = await getOrderPaymentContext(orderId, { db, clock });
+  if (!orderCtx) {
+    return err({ code: "NotFound", message: "Pedido não encontrado." });
+  }
+
+  const authz = authorizeOrderPaymentAccess(actor, orderCtx, {
+    allowAccessLink: deps?.allowAccessLink,
+  });
+  if (isErr(authz)) {
+    return authz;
+  }
+
+  if (
+    orderCtx.status !== "AWAITING_PAYMENT" ||
+    (orderCtx.expiresAt !== null && orderCtx.expiresAt.getTime() <= now.getTime())
+  ) {
+    return err({
+      code: "InvalidState",
+      message: "Este pedido não está mais disponível para pagamento.",
+    });
+  }
+
+  const [cardEnabled, lockout] = await Promise.all([
+    getSetting("payments.card.enabled", { db, fresh: true }),
+    getCardLockoutState(orderId, { db, clock }),
+  ]);
+
+  if (lockout.locked) {
+    return err({
+      code: "CardAttemptsLocked",
+      message:
+        "Tentativas de pagamento com cartão temporariamente bloqueadas para este pedido.",
+      retryAfterIso: lockout.retryAfterIso ?? undefined,
+    });
+  }
+
+  if (!cardEnabled) {
+    return err({
+      code: "PaymentMethodDisabled",
+      message: "Pagamento com cartão não está disponível no momento.",
+    });
+  }
+
+  const resolved = await resolveProviderForMethod("credit_card", {
+    db,
+    clock,
+    env: deps?.env,
+  });
+  if (
+    isErr(resolved) ||
+    !resolved.value.capabilities.creditCard ||
+    resolved.value.name !== "cielo"
+  ) {
+    return err({
+      code: "PaymentMethodDisabled",
+      message: "Pagamento com cartão não está disponível no momento.",
+    });
+  }
+
+  const sopConfig = await resolveCieloSopClientConfig(deps?.env, clock);
+  if (!sopConfig?.accessToken) {
+    return err({
+      code: "ProviderError",
+      message:
+        "Não foi possível preparar o pagamento com cartão no momento. Tente novamente ou utilize o Pix.",
+    });
+  }
+
+  return ok({
+    accessToken: sopConfig.accessToken,
+    accessTokenExpiresAtIso: sopConfig.accessTokenExpiresAtIso ?? null,
+  });
 }
 
 function mapPaymentRow(row: PaymentRow): PaymentDto {

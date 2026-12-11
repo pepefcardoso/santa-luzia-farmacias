@@ -4,12 +4,18 @@ import type {
   CardCaptureProps,
   PaymentProviderName,
 } from "@/modules/payments/dto";
-import { CieloCardCapture } from "./CieloCardCapture";
+import {
+  CieloCardCapture,
+  type CieloSopTokenRefreshOutcome,
+} from "./CieloCardCapture";
 import { FakeCardCapture } from "./FakeCardCapture";
 
 export interface ProviderCardCaptureProps extends CardCaptureProps {
   readonly provider: PaymentProviderName;
   readonly cieloScriptStatus?: "loading" | "ready" | "error";
+  readonly cieloTokenConsumed?: boolean;
+  readonly onCieloTokenConsumed?: () => void;
+  readonly onRefreshCieloToken?: () => Promise<CieloSopTokenRefreshOutcome>;
 }
 
 /**
@@ -21,6 +27,9 @@ export interface ProviderCardCaptureProps extends CardCaptureProps {
 export function CardCapture({
   provider,
   cieloScriptStatus,
+  cieloTokenConsumed,
+  onCieloTokenConsumed,
+  onRefreshCieloToken,
   ...props
 }: ProviderCardCaptureProps) {
   if (provider === "fake") {
@@ -28,7 +37,15 @@ export function CardCapture({
   }
 
   if (provider === "cielo") {
-    return <CieloCardCapture {...props} scriptStatus={cieloScriptStatus} />;
+    return (
+      <CieloCardCapture
+        {...props}
+        scriptStatus={cieloScriptStatus}
+        tokenConsumed={cieloTokenConsumed}
+        onTokenConsumed={onCieloTokenConsumed}
+        onRefreshAccessToken={onRefreshCieloToken}
+      />
+    );
   }
 
   return (

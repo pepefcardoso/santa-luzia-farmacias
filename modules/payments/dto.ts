@@ -102,6 +102,7 @@ export interface CieloSopClientConfig {
   readonly environment: "sandbox" | "production";
   readonly provider: CieloSopProvider;
   readonly accessToken: string | null;
+  readonly accessTokenExpiresAtIso?: string | null;
 }
 
 export interface CardCaptureProps {

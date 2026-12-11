@@ -17,6 +17,27 @@ import type { CieloSopClientConfig, CieloSopProvider } from "@/modules/payments/
 
 export const CIELO_SOP_SCRIPT_SRC = "/vendor/cielo/silentorderpost-1.0.min.js";
 
+/**
+ * Explicit proactive refresh margin before the 20-minute Cielo SOP `AccessToken` TTL expires (REV-1).
+ * Any token within 2 minutes of expiry is refreshed server-side before invoking `bpSop_silentOrderPost`.
+ */
+export const CIELO_SOP_TOKEN_REFRESH_MARGIN_MS = 2 * 60 * 1_000;
+
+export function isCieloSopTokenNearExpiry(
+  expiresAtIso: string | null | undefined,
+  nowMs: number,
+  marginMs: number = CIELO_SOP_TOKEN_REFRESH_MARGIN_MS,
+): boolean {
+  if (!expiresAtIso) {
+    return false;
+  }
+  const expiresAtMs = Date.parse(expiresAtIso);
+  if (!Number.isFinite(expiresAtMs)) {
+    return true;
+  }
+  return nowMs >= expiresAtMs - marginMs;
+}
+
 export const CIELO_SOP_CSS_CLASSES = Object.freeze({
   holderName: "bp-sop-cardholdername",
   cardNumber: "bp-sop-cardnumber",
@@ -68,6 +89,10 @@ export const CIELO_SOP_ERROR_MESSAGES = Object.freeze({
     "Não foi possível validar os dados do cartão. Confira as informações ou use outro cartão.",
   serviceUnavailable:
     "Serviço de pagamento com cartão temporariamente indisponível. Tente novamente em instantes ou utilize o Pix.",
+  stuckAwaitingSettlement:
+    "A conexão com o serviço de cartão não foi concluída. Recarregue a página para tentar novamente ou utilize o Pix.",
+  tokenRefreshFailed:
+    "Não foi possível preparar o pagamento com cartão no momento. Tente novamente ou utilize o Pix.",
   scriptUnavailable:
     "Não foi possível carregar o módulo de pagamento com cartão. Recarregue a página ou utilize o Pix.",
   genericFailure:
