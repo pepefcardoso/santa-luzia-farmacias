@@ -41,6 +41,8 @@ jobs:
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           IMAGE_LOWER=$(echo "${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
+          APP_VERSION=$(node -p "require('./package.json').version")
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
           echo "commit_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
           echo "image_tag=${{ env.REGISTRY }}/${IMAGE_LOWER}:${TARGET_SHA}" >> "$GITHUB_OUTPUT"
           echo "image_latest=${{ env.REGISTRY }}/${IMAGE_LOWER}:latest" >> "$GITHUB_OUTPUT"
@@ -65,6 +67,7 @@ jobs:
             ${{ steps.meta.outputs.image_tag }}
             ${{ steps.meta.outputs.image_latest }}
           build-args: |
+            APP_VERSION=${{ steps.meta.outputs.app_version }}
             APP_COMMIT_SHA=${{ steps.meta.outputs.commit_sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -79,6 +82,7 @@ jobs:
             ${{ steps.meta.outputs.image_tag }}-tools
             ${{ steps.meta.outputs.image_latest }}-tools
           build-args: |
+            APP_VERSION=${{ steps.meta.outputs.app_version }}
             APP_COMMIT_SHA=${{ steps.meta.outputs.commit_sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

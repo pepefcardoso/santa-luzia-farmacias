@@ -16,12 +16,15 @@ services:
       - internal
 
 volumes:
-  # F2-03: Covers production `app_uploads` by default; pass UPLOADS_VOLUME=app_staging_uploads for staging backups
+  # F2-03: Covers production `santaluzia-prod_app_uploads` by default;
+  # pass UPLOADS_VOLUME=santaluzia-staging_app_staging_uploads for staging backups.
   app_uploads:
     external: true
-    name: ${UPLOADS_VOLUME:-app_uploads}
+    name: ${UPLOADS_VOLUME:-santaluzia-prod_app_uploads}
   backup_staging:
 
 networks:
+  # Matches `-p santaluzia-prod` by default; pass INTERNAL_NETWORK=santaluzia-staging_internal for staging.
   internal:
     external: true
+    name: ${INTERNAL_NETWORK:-santaluzia-prod_internal}

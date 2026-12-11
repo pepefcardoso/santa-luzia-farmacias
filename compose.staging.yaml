@@ -1,13 +1,13 @@
 # F0-08: Staging override for docker-compose.yml
-# Usage: docker compose -p santaluzia-staging --env-file .env.staging -f docker-compose.yml -f compose.staging.yaml up -d
+# Usage: docker compose -p santaluzia-staging --env-file .env.staging --env-file .env.staging.tools -f docker-compose.yml -f compose.staging.yaml up -d
 services:
   web:
     container_name: santaluzia-staging-web
-    env_file:
+    env_file: !override
       - .env.staging
-    volumes:
+    volumes: !override
       - app_staging_uploads:/app/uploads
-    labels:
+    labels: !override
       - "traefik.enable=true"
       - "traefik.http.routers.santaluzia-staging.rule=Host(`staging.santaluziafarmacias.com.br`)"
       - "traefik.http.routers.santaluzia-staging.entrypoints=websecure"
@@ -22,21 +22,16 @@ services:
 
   db:
     container_name: santaluzia-staging-db
-    env_file:
+    env_file: !override
       - .env.staging.tools
-    volumes:
+    volumes: !override
       - pg_staging_data:/var/lib/postgresql/data
       - ./docker/db/postgresql.conf:/etc/postgresql/postgresql.conf:ro
       - ./docker/db/init:/docker-entrypoint-initdb.d:ro
 
-  worker:
-    container_name: santaluzia-staging-worker
-    env_file:
-      - .env.staging
-
   tools:
     container_name: santaluzia-staging-tools
-    env_file:
+    env_file: !override
       - .env.staging.tools
 
 volumes:

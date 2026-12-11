@@ -24,9 +24,9 @@ Após rebuild e deploy em staging:
    docker exec santaluzia-staging-web find /app/uploads -maxdepth 2 -ls
    ```
    Os arquivos devem pertencer ao UID/GID `1001:1001` (`nextjs:nodejs`).
-5. Conferir cobertura de backup do volume (`app_uploads` em produção, `UPLOADS_VOLUME=app_staging_uploads` em staging):
+5. Conferir cobertura de backup do volume (`santaluzia-prod_app_uploads` em produção, `UPLOADS_VOLUME=santaluzia-staging_app_staging_uploads` em staging):
    ```bash
-   UPLOADS_VOLUME=app_staging_uploads docker compose -f compose.backup.yaml config
+   UPLOADS_VOLUME=santaluzia-staging_app_staging_uploads INTERNAL_NETWORK=santaluzia-staging_internal docker compose -f compose.backup.yaml config
    ```
 
 ## Registro de execução

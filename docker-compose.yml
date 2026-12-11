@@ -52,6 +52,8 @@ services:
     mem_limit: 2g
     shm_size: 256m
     user: postgres
+    # Pass `--env-file .env --env-file .env.tools` (or staging equivalents) so
+    # POSTGRES_PASSWORD and APP_DB_PASSWORD come from .env.tools and never exist in .env.
     env_file:
       - .env.tools
     environment:
@@ -82,28 +84,7 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  worker:
-    image: ${APP_IMAGE:-santaluzia-web:local}
-    container_name: santaluzia-worker
-    profiles: ["worker"]
-    restart: unless-stopped
-    mem_limit: 512m
-    env_file:
-      - .env
-    environment:
-      - NODE_ENV=production
-    command: ["node", "-e", "console.log('Worker placeholder idle'); setInterval(() => {}, 60000);"]
-    depends_on:
-      db:
-        condition: service_healthy
-    networks:
-      - internal
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-
+  # Background jobs run inside the `web` process via instrumentation.ts (ADR-012 / D-7).
   tools:
     image: ${TOOLS_IMAGE:-santaluzia-tools:local}
     build:
