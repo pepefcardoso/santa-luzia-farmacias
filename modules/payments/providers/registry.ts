@@ -221,7 +221,6 @@ export function getProviderCspOrigins(
  */
 export async function resolveCieloSopClientConfig(
   source?: Record<string, string | undefined>,
-  clock?: Clock,
 ): Promise<CieloSopClientConfig | undefined> {
   const sopCfg = resolveCieloSopRuntimeConfig(source);
   if (!sopCfg) {
@@ -229,7 +228,7 @@ export async function resolveCieloSopClientConfig(
   }
 
   let accessToken: string | null = null;
-  let accessTokenExpiresAtIso: string | null = null;
+  let accessTokenTtlSeconds: number | null = null;
   if (sopCfg.clientId && sopCfg.clientSecret) {
     try {
       const issued = await issueCieloSopAccessTokenWithMeta({
@@ -238,13 +237,12 @@ export async function resolveCieloSopClientConfig(
         merchantId: sopCfg.merchantId,
         clientId: sopCfg.clientId,
         clientSecret: sopCfg.clientSecret,
-        clock,
       });
       accessToken = issued.accessToken;
-      accessTokenExpiresAtIso = issued.expiresAtIso;
+      accessTokenTtlSeconds = issued.ttlSeconds;
     } catch {
       accessToken = null;
-      accessTokenExpiresAtIso = null;
+      accessTokenTtlSeconds = null;
     }
   }
 
@@ -252,6 +250,6 @@ export async function resolveCieloSopClientConfig(
     environment: sopCfg.environment,
     provider: sopCfg.sopProvider,
     accessToken,
-    accessTokenExpiresAtIso,
+    accessTokenTtlSeconds,
   };
 }

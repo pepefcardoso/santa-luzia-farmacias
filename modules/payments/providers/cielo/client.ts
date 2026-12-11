@@ -1,7 +1,6 @@
 import "server-only";
 import type { Logger } from "pino";
 import { logger as defaultLogger } from "@/lib/logger";
-import { systemClock, type Clock } from "@/lib/time";
 import {
   cieloErrorArraySchema,
   cieloMerchantOrderQueryResponseSchema,
@@ -442,37 +441,83 @@ export class CieloClient {
 }
 
 export const CIELO_SOP_DEFAULT_TTL_SECONDS = 20 * 60;
+export const CIELO_SOP_MIN_TTL_SECONDS = 60;
+export const CIELO_SOP_MAX_TTL_SECONDS = 60 * 60;
 
 export interface CieloSopAccessTokenResult {
   readonly accessToken: string;
-  readonly expiresAtIso: string;
+  readonly ttlSeconds: number;
 }
 
-/**
- * Parses Cielo SOP `ExpiresIn` (e.g. `"00:20:00"` or numeric seconds) into positive seconds.
- * Returns `null` if absent or malformed so callers can fall back to `CIELO_SOP_DEFAULT_TTL_SECONDS`.
- */
-export function parseCieloSopExpiresInSeconds(
-  raw: string | number | undefined,
-): number | null {
-  if (typeof raw === "number") {
-    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null;
-  }
+const CIELO_SOP_TIMESTAMP_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/;
+
+function parseCieloSopTimestampAsUtcMs(raw: unknown): number | null {
   if (typeof raw !== "string") {
     return null;
   }
-  const trimmed = raw.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const secs = Number(trimmed);
-    return Number.isFinite(secs) && secs > 0 ? Math.floor(secs) : null;
-  }
-  const hms = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(trimmed);
-  if (!hms) {
+  const match = CIELO_SOP_TIMESTAMP_REGEX.exec(raw.trim());
+  if (!match) {
     return null;
   }
-  const total =
-    Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]);
-  return total > 0 ? total : null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(utcMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return utcMs;
+}
+
+/**
+ * Computes Cielo SOP `AccessToken` TTL in seconds from the official documented
+ * `Issued` and `ExpiresIn` timestamps (`AAAA-MM-DDTHH:MM:SS`, FIX-A).
+ *
+ * Because both timestamps are converted using the same UTC reference, the difference
+ * is independent of Cielo's undocumented timezone. Rejects any undocumented format
+ * (loose numbers, `HH:MM:SS`, fractional seconds, timezone offsets), inverted order,
+ * or TTL outside `[60 s, 3600 s]`.
+ */
+export function computeCieloSopTtlSeconds(
+  issued: unknown,
+  expiresIn: unknown,
+): number | null {
+  const issuedMs = parseCieloSopTimestampAsUtcMs(issued);
+  const expiresMs = parseCieloSopTimestampAsUtcMs(expiresIn);
+  if (issuedMs === null || expiresMs === null) {
+    return null;
+  }
+  const diffSeconds = Math.floor((expiresMs - issuedMs) / 1_000);
+  if (
+    diffSeconds < CIELO_SOP_MIN_TTL_SECONDS ||
+    diffSeconds > CIELO_SOP_MAX_TTL_SECONDS
+  ) {
+    return null;
+  }
+  return diffSeconds;
 }
 
 export interface IssueCieloSopAccessTokenOptions {
@@ -484,13 +529,12 @@ export interface IssueCieloSopAccessTokenOptions {
   readonly timeoutMs?: number;
   readonly fetchFn?: typeof fetch;
   readonly logger?: Logger;
-  readonly clock?: Clock;
 }
 
 /**
  * Server-to-server helper that requests a short-lived (20 min) Silent Order Post `AccessToken`
  * from Cielo/Braspag (OAuth2 -> `POST /post/api/public/v2/accesstoken`) and computes its
- * conservative expiry instant from `ExpiresIn` + server issuance time.
+ * relative TTL in seconds from `Issued` and `ExpiresIn` (FIX-A, FIX-B).
  *
  * ZERO card data touches this function; `clientSecret`, OAuth `access_token`, and SOP `AccessToken`
  * are NEVER logged or included in thrown errors.
@@ -620,15 +664,26 @@ export async function issueCieloSopAccessTokenWithMeta(
     throw new CieloInvalidResponseError("sopAccessToken");
   }
 
-  const issuedAtMs = (options.clock ?? systemClock).now().getTime();
-  const ttlSeconds =
-    parseCieloSopExpiresInSeconds(sopParsed.data.ExpiresIn) ??
-    CIELO_SOP_DEFAULT_TTL_SECONDS;
-  const expiresAtIso = new Date(issuedAtMs + ttlSeconds * 1_000).toISOString();
+  const parsedTtlSeconds = computeCieloSopTtlSeconds(
+    sopParsed.data.Issued,
+    sopParsed.data.ExpiresIn,
+  );
+  if (parsedTtlSeconds === null) {
+    const reason =
+      sopParsed.data.Issued === undefined ||
+      sopParsed.data.ExpiresIn === undefined
+        ? "ttl_missing"
+        : "ttl_invalid";
+    log.warn(
+      { provider: "cielo", operation: "sopAccessToken", reason },
+      "Cielo SOP AccessToken TTL fell back to documented 20-minute default",
+    );
+  }
+  const ttlSeconds = parsedTtlSeconds ?? CIELO_SOP_DEFAULT_TTL_SECONDS;
 
   return {
     accessToken: sopParsed.data.AccessToken,
-    expiresAtIso,
+    ttlSeconds,
   };
 }
 

@@ -74,6 +74,11 @@ export interface MockCieloServer {
   readonly requests: MockCieloRequestRecord[];
   readonly issuedSopAccessTokens: string[];
   setFault(target: MockCieloTarget, fault: MockCieloFaultMode): void;
+  setSopTokenTiming(opts: {
+    ttlSeconds?: number;
+    rawIssued?: string | undefined;
+    rawExpiresIn?: string | number | undefined;
+  } | null): void;
   setVoidSettlementMode(mode: "same_day" | "settled"): void;
   markSalePaid(
     paymentId: string,
@@ -160,6 +165,16 @@ export async function startMockCieloServer(options?: {
   const issuedSopAccessTokens: string[] = [];
   const unusedSopAccessTokens = new Set<string>();
   let sopAccessTokenSeq = 0;
+  let sopTokenTimingOverride: {
+    ttlSeconds?: number;
+    rawIssued?: string | undefined;
+    rawExpiresIn?: string | number | undefined;
+  } | null = null;
+
+  function formatCieloSopTimestamp(date: Date): string {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+  }
   const faults: Record<MockCieloTarget, MockCieloFaultMode> = {
     createSale: { type: "none" },
     getSale: { type: "none" },
@@ -703,13 +718,25 @@ export async function startMockCieloServer(options?: {
       issuedSopAccessTokens.push(uniqueSopAccessToken);
       unusedSopAccessTokens.add(uniqueSopAccessToken);
 
+      const issuedDate = new Date();
+      const ttlSeconds = sopTokenTimingOverride?.ttlSeconds ?? 20 * 60;
+      const expiresDate = new Date(issuedDate.getTime() + ttlSeconds * 1_000);
+      const issuedField =
+        sopTokenTimingOverride && "rawIssued" in sopTokenTimingOverride
+          ? sopTokenTimingOverride.rawIssued
+          : formatCieloSopTimestamp(issuedDate);
+      const expiresInField =
+        sopTokenTimingOverride && "rawExpiresIn" in sopTokenTimingOverride
+          ? sopTokenTimingOverride.rawExpiresIn
+          : formatCieloSopTimestamp(expiresDate);
+
       res.writeHead(201, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
           MerchantId: merchantId,
           AccessToken: uniqueSopAccessToken,
-          ExpiresIn: "00:20:00",
-          Issued: new Date().toISOString(),
+          ...(issuedField !== undefined ? { Issued: issuedField } : {}),
+          ...(expiresInField !== undefined ? { ExpiresIn: expiresInField } : {}),
         }),
       );
       return;
@@ -804,6 +831,9 @@ export async function startMockCieloServer(options?: {
     setFault(target, fault) {
       faults[target] = { ...fault };
     },
+    setSopTokenTiming(opts) {
+      sopTokenTimingOverride = opts;
+    },
     setVoidSettlementMode(mode) {
       voidSettlementMode = mode;
     },
@@ -869,6 +899,7 @@ export async function startMockCieloServer(options?: {
       issuedSopAccessTokens.length = 0;
       unusedSopAccessTokens.clear();
       sopAccessTokenSeq = 0;
+      sopTokenTimingOverride = null;
       faults.createSale = { type: "none" };
       faults.getSale = { type: "none" };
       faults.queryByMerchantOrderId = { type: "none" };

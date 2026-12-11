@@ -12,6 +12,7 @@ import {
 } from "@/tests/fixtures/cielo/mock-server";
 import { paymentProviderContract } from "../fake/contract";
 import {
+  CIELO_SOP_DEFAULT_TTL_SECONDS,
   CIELO_STATUS_MAP,
   CieloClient,
   CieloHttpError,
@@ -22,6 +23,7 @@ import {
   CieloTokenReusedError,
   CieloUnknownStatusError,
   computeCieloQrCodeExpirationSeconds,
+  computeCieloSopTtlSeconds,
   deriveCieloMerchantOrderId,
   issueCieloSopAccessToken,
   issueCieloSopAccessTokenWithMeta,
@@ -30,7 +32,6 @@ import {
   mapCieloStatus,
   mapCieloVoidStatusToRefundStatus,
   parseCieloDateOrNull,
-  parseCieloSopExpiresInSeconds,
   sanitizeCieloSoftDescriptor,
 } from "./index";
 
@@ -795,25 +796,112 @@ describe("F3c-03 Cielo credit card adapter (AC-2, AC-4, unit)", () => {
     }
   });
 
-  it("REV-1: parseCieloSopExpiresInSeconds and issueCieloSopAccessTokenWithMeta compute expiry from ExpiresIn + issuance clock", async () => {
-    expect(parseCieloSopExpiresInSeconds("00:20:00")).toBe(1200);
-    expect(parseCieloSopExpiresInSeconds("01:05:30")).toBe(3930);
-    expect(parseCieloSopExpiresInSeconds("900")).toBe(900);
-    expect(parseCieloSopExpiresInSeconds(600)).toBe(600);
-    expect(parseCieloSopExpiresInSeconds("00:00:00")).toBeNull();
-    expect(parseCieloSopExpiresInSeconds("invalid")).toBeNull();
-    expect(parseCieloSopExpiresInSeconds(undefined)).toBeNull();
+  it("FIX-A: computeCieloSopTtlSeconds and issueCieloSopAccessTokenWithMeta use official Issued/ExpiresIn timestamps with bounds and safe fallback", async () => {
+    // Official Cielo SOP doc example (2023-08-05T08:50:04 -> 2023-08-05T09:10:04 = 20 min = 1200 s)
+    expect(
+      computeCieloSopTtlSeconds("2023-08-05T08:50:04", "2023-08-05T09:10:04"),
+    ).toBe(1200);
+    // Short valid TTL (5 min = 300 s)
+    expect(
+      computeCieloSopTtlSeconds("2026-12-10T15:00:00", "2026-12-10T15:05:00"),
+    ).toBe(300);
+    // Reject missing, inverted, out-of-bounds, and undocumented formats
+    expect(
+      computeCieloSopTtlSeconds(undefined, "2023-08-05T09:10:04"),
+    ).toBeNull();
+    expect(
+      computeCieloSopTtlSeconds("2023-08-05T09:10:04", "2023-08-05T08:50:04"),
+    ).toBeNull();
+    expect(
+      computeCieloSopTtlSeconds("2023-08-05T09:00:00", "2023-08-05T09:00:30"),
+    ).toBeNull(); // < 60 s
+    expect(
+      computeCieloSopTtlSeconds("2023-08-05T09:00:00", "2023-08-05T10:00:01"),
+    ).toBeNull(); // > 3600 s
+    expect(computeCieloSopTtlSeconds("2023-08-05T08:50:04", 999999999)).toBeNull();
+    expect(computeCieloSopTtlSeconds("2023-08-05T08:50:04", "00:20:00")).toBeNull();
+    expect(computeCieloSopTtlSeconds("2023-08-05T08:50:04", 1200)).toBeNull();
+    expect(computeCieloSopTtlSeconds("", "")).toBeNull();
+    // Fractional seconds and timezone offsets are undocumented -> rejected
+    expect(
+      computeCieloSopTtlSeconds(
+        "2023-08-05T08:50:04.000",
+        "2023-08-05T09:10:04.000",
+      ),
+    ).toBeNull();
+    expect(
+      computeCieloSopTtlSeconds(
+        "2023-08-05T08:50:04Z",
+        "2023-08-05T09:10:04Z",
+      ),
+    ).toBeNull();
+    expect(
+      computeCieloSopTtlSeconds(
+        "2023-08-05T08:50:04-03:00",
+        "2023-08-05T09:10:04-03:00",
+      ),
+    ).toBeNull();
 
-    const fixedClock = createFixedClock("2026-12-10T15:00:00.000Z");
-    const issued = await issueCieloSopAccessTokenWithMeta({
+    // Default mock emits official timestamps 20 min apart
+    const issuedDefault = await issueCieloSopAccessTokenWithMeta({
       authUrl: `${mockServer.sopUrl}/oauth2/token`,
       sopUrl: mockServer.sopUrl,
       merchantId: mockServer.merchantId,
       clientId: mockServer.sopClientId,
       clientSecret: mockServer.sopClientSecret,
-      clock: fixedClock,
     });
-    expect(issued.accessToken.length).toBeGreaterThanOrEqual(8);
-    expect(issued.expiresAtIso).toBe("2026-12-10T15:20:00.000Z");
+    expect(issuedDefault.accessToken.length).toBeGreaterThanOrEqual(8);
+    expect(issuedDefault.ttlSeconds).toBe(1200);
+
+    // Short TTL (5 min) from mock is respected
+    mockServer.setSopTokenTiming({ ttlSeconds: 300 });
+    const issuedShort = await issueCieloSopAccessTokenWithMeta({
+      authUrl: `${mockServer.sopUrl}/oauth2/token`,
+      sopUrl: mockServer.sopUrl,
+      merchantId: mockServer.merchantId,
+      clientId: mockServer.sopClientId,
+      clientSecret: mockServer.sopClientSecret,
+    });
+    expect(issuedShort.ttlSeconds).toBe(300);
+
+    // Invalid / missing formats fall back to 1200 s and log reason WITHOUT leaking AccessToken
+    const logLines: string[] = [];
+    const capturedLogger = createLogger({
+      level: "debug",
+      destination: new Writable({
+        write(chunk, _enc, cb) {
+          logLines.push(chunk.toString("utf8"));
+          cb();
+        },
+      }),
+    });
+
+    mockServer.setSopTokenTiming({ rawExpiresIn: "00:20:00" });
+    const issuedInvalid = await issueCieloSopAccessTokenWithMeta({
+      authUrl: `${mockServer.sopUrl}/oauth2/token`,
+      sopUrl: mockServer.sopUrl,
+      merchantId: mockServer.merchantId,
+      clientId: mockServer.sopClientId,
+      clientSecret: mockServer.sopClientSecret,
+      logger: capturedLogger,
+    });
+    expect(issuedInvalid.ttlSeconds).toBe(CIELO_SOP_DEFAULT_TTL_SECONDS);
+
+    mockServer.setSopTokenTiming({ rawIssued: undefined });
+    const issuedMissing = await issueCieloSopAccessTokenWithMeta({
+      authUrl: `${mockServer.sopUrl}/oauth2/token`,
+      sopUrl: mockServer.sopUrl,
+      merchantId: mockServer.merchantId,
+      clientId: mockServer.sopClientId,
+      clientSecret: mockServer.sopClientSecret,
+      logger: capturedLogger,
+    });
+    expect(issuedMissing.ttlSeconds).toBe(CIELO_SOP_DEFAULT_TTL_SECONDS);
+
+    const joinedLogs = logLines.join("\n");
+    expect(joinedLogs).toContain('"reason":"ttl_invalid"');
+    expect(joinedLogs).toContain('"reason":"ttl_missing"');
+    expect(joinedLogs).not.toContain(issuedInvalid.accessToken);
+    expect(joinedLogs).not.toContain(issuedMissing.accessToken);
   });
 });

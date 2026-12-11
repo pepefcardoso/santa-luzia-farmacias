@@ -18,24 +18,67 @@ import type { CieloSopClientConfig, CieloSopProvider } from "@/modules/payments/
 export const CIELO_SOP_SCRIPT_SRC = "/vendor/cielo/silentorderpost-1.0.min.js";
 
 /**
- * Explicit proactive refresh margin before the 20-minute Cielo SOP `AccessToken` TTL expires (REV-1).
- * Any token within 2 minutes of expiry is refreshed server-side before invoking `bpSop_silentOrderPost`.
+ * Explicit proactive refresh margin before the Cielo SOP `AccessToken` TTL expires (REV-1, FIX-B).
+ * Any token within 2 minutes of its monotonic deadline is refreshed server-side before invoking `bpSop_silentOrderPost`.
  */
 export const CIELO_SOP_TOKEN_REFRESH_MARGIN_MS = 2 * 60 * 1_000;
 
+/**
+ * Computes a local monotonic deadline (`performance.now()` domain) from a server-computed TTL in seconds (FIX-B).
+ * Immune to browser wall-clock skew (`Date.now()`).
+ */
+export function computeMonotonicTokenDeadlineMs(
+  ttlSeconds: number | null | undefined,
+  nowMonotonicMs: number,
+): number | null {
+  if (typeof ttlSeconds !== "number" || !Number.isFinite(ttlSeconds)) {
+    return null;
+  }
+  return nowMonotonicMs + ttlSeconds * 1_000;
+}
+
 export function isCieloSopTokenNearExpiry(
-  expiresAtIso: string | null | undefined,
-  nowMs: number,
+  deadlineMonotonicMs: number | null | undefined,
+  nowMonotonicMs: number,
   marginMs: number = CIELO_SOP_TOKEN_REFRESH_MARGIN_MS,
 ): boolean {
-  if (!expiresAtIso) {
+  if (deadlineMonotonicMs === null || deadlineMonotonicMs === undefined) {
     return false;
   }
-  const expiresAtMs = Date.parse(expiresAtIso);
-  if (!Number.isFinite(expiresAtMs)) {
+  if (!Number.isFinite(deadlineMonotonicMs)) {
     return true;
   }
-  return nowMs >= expiresAtMs - marginMs;
+  return nowMonotonicMs >= deadlineMonotonicMs - marginMs;
+}
+
+/**
+ * Formats a customer-facing PT-BR message when `refreshCieloSopAccessTokenAction` fails (FIX-G).
+ * Preserves the server's generic `RATE_LIMITED` message and `retryAfterSeconds` hint; falls back
+ * to `CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed` for all other errors.
+ */
+export function formatCieloSopRefreshErrorMessage(error: {
+  readonly code: string;
+  readonly message?: string;
+  readonly retryAfterSeconds?: number;
+}): string {
+  if (error.code === "RATE_LIMITED") {
+    const base =
+      error.message?.trim() ||
+      "Muitas tentativas. Aguarde alguns minutos e tente novamente.";
+    if (
+      typeof error.retryAfterSeconds === "number" &&
+      Number.isFinite(error.retryAfterSeconds) &&
+      error.retryAfterSeconds > 0
+    ) {
+      const waitLabel =
+        error.retryAfterSeconds >= 60
+          ? `${Math.ceil(error.retryAfterSeconds / 60)} min`
+          : `${Math.ceil(error.retryAfterSeconds)} s`;
+      return `${base} (Tente novamente em cerca de ${waitLabel} ou utilize o Pix.)`;
+    }
+    return base;
+  }
+  return CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed;
 }
 
 export const CIELO_SOP_CSS_CLASSES = Object.freeze({

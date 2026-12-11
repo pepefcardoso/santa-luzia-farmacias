@@ -413,11 +413,11 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
           const serializedHeaders = JSON.stringify(req.headers());
           const body = req.postData() ?? "";
           const combined = `${req.url()}\n${serializedHeaders}\n${body}`;
+          // FIX-E: Specific PAN/holder/card-field assertions without blind 3-digit substring matching against random UUIDs
           for (const forbidden of [
             syntheticDeclinePan,
             syntheticApprovePanDigits,
             syntheticInvalidLuhnPan,
-            syntheticCvv,
             "RawNumber",
             "SecurityCode",
             "HolderName",
@@ -426,8 +426,41 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
           ]) {
             expect(combined).not.toContain(forbidden);
           }
+          expect(combined).not.toMatch(
+            /(?:^|["'&?,\s])(cvv|cvc|security_?code|card_?number|pan)["']?\s*[:=]\s*["']?\d{3,19}/i,
+          );
           if (req.method() === "POST") {
             appPostBodies.push(body);
+            // When posting startCardPaymentAction, assert the EXACT allowed key set & value formats (FIX-E)
+            try {
+              const parsed = JSON.parse(body) as unknown;
+              if (
+                Array.isArray(parsed) &&
+                parsed.length === 1 &&
+                parsed[0] &&
+                typeof parsed[0] === "object" &&
+                "installments" in parsed[0]
+              ) {
+                const payload = parsed[0] as Record<string, unknown>;
+                expect(Object.keys(payload).sort()).toEqual([
+                  "attemptId",
+                  "installments",
+                  "publicId",
+                  "token",
+                ]);
+                expect(typeof payload.publicId).toBe("string");
+                expect(typeof payload.token).toBe("string");
+                expect(String(payload.token)).toMatch(
+                  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+                );
+                expect(Number.isInteger(payload.installments)).toBe(true);
+                expect(String(payload.attemptId)).toMatch(
+                  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+                );
+              }
+            } catch {
+              // Non-JSON Next RSC payload
+            }
           }
         }
       });
@@ -537,14 +570,37 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
         }
       }
 
-      // REV-3 (a) AC-5 unmount: fill card inputs, switch to Pix tab and back -> all visible & .bp-sop-* inputs cleared
+      // FIX-F (REV-3 (a) AC-5 unmount): capture live DOM refs to all 8 card inputs (visible + .bp-sop-*)
+      // BEFORE unmounting, switch to Pix, and assert ALL detached DOM nodes were cleared (`value === ""`)
       await fillCard({
         holder: syntheticAccentedHolder,
         number: syntheticApprovePanSpaced,
         exp: "12/30",
         cvv: syntheticCvv,
       });
+      const capturedCount = await page.evaluate(() => {
+        const container = document.querySelector(
+          '[data-testid="cielo-card-capture"]',
+        );
+        const inputs = container
+          ? Array.from(container.querySelectorAll<HTMLInputElement>("input"))
+          : [];
+        (
+          window as unknown as { __detachedCardInputs?: HTMLInputElement[] }
+        ).__detachedCardInputs = inputs;
+        return inputs.length;
+      });
+      expect(capturedCount).toBe(8);
       await page.getByRole("tab", { name: "Pix" }).click();
+      const detachedValues = await page.evaluate(() => {
+        const win = window as unknown as {
+          __detachedCardInputs?: HTMLInputElement[];
+        };
+        const vals = (win.__detachedCardInputs ?? []).map((el) => el.value);
+        delete win.__detachedCardInputs;
+        return vals;
+      });
+      expect(detachedValues).toEqual(["", "", "", "", "", "", "", ""]);
       await page.getByRole("tab", { name: "Cartão de crédito" }).click();
       await expect(page.getByTestId("cielo-card-capture")).toBeVisible();
       await expectAllCardInputsCleared();
@@ -684,7 +740,7 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       expect(mockCielo.issuedSopAccessTokens).toContain(declineAccessToken!);
       expect(mockCielo.issuedSopAccessTokens).toContain(approveAccessToken!);
 
-      // REV-1 (ii) & (iii): Controlled clock expiry renewal + 3-failure lockout does NOT re-issue AccessToken
+      // FIX-B & REV-1 (ii)/(iii): Monotonic TTL immune to Date.now() skew (+20m / -5m) + 3-failure lockout without re-issuance
       await page.clock.install();
       const seededExpiry = await seedCieloCardOrder(pool, 8_000);
       await page.goto(`${appBaseUrl}/acesso/${seededExpiry.rawToken}`, {
@@ -694,12 +750,11 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       await expect(page.getByTestId("cielo-card-capture")).toBeVisible();
       await expect(page.getByTestId("card-pay-submit")).toBeEnabled();
 
-      const issuedBeforeExpiry = mockCielo.issuedSopAccessTokens.length;
-      const initialExpiryToken =
-        mockCielo.issuedSopAccessTokens[issuedBeforeExpiry - 1]!;
-
-      // Advance clock 19 min (inside 2-min refresh margin of 20-min TTL) -> renews BEFORE tokenizing
-      await page.clock.fastForward(19 * 60 * 1_000);
+      // FIX-B (skew +20 min): browser wall-clock ahead +20 min at t=0 MUST NOT trigger an extra refresh
+      const issuedBeforeSkewAhead = mockCielo.issuedSopAccessTokens.length;
+      const initialSkewToken =
+        mockCielo.issuedSopAccessTokens[issuedBeforeSkewAhead - 1]!;
+      await page.clock.setSystemTime(Date.now() + 20 * 60 * 1_000);
       await fillCard({
         holder: "MARIA TESTE",
         number: syntheticDeclinePan,
@@ -710,15 +765,17 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       await expect(page.locator('main [role="alert"]').first()).toContainText(
         CARD_DECLINED_GENERIC_MESSAGE,
       );
-      expect(mockCielo.issuedSopAccessTokens.length).toBeGreaterThan(
-        issuedBeforeExpiry,
+      expect(mockCielo.issuedSopAccessTokens.length).toBe(
+        issuedBeforeSkewAhead,
       );
-      const renewedAfterExpiryToken = new URLSearchParams(
-        sopRequests[sopRequests.length - 1]!.body,
-      ).get("AccessToken");
-      expect(renewedAfterExpiryToken).not.toBe(initialExpiryToken);
+      expect(
+        new URLSearchParams(sopRequests[sopRequests.length - 1]!.body).get(
+          "AccessToken",
+        ),
+      ).toBe(initialSkewToken);
 
-      // 2 more declines -> 3rd failure locks out card and MUST NOT re-issue another AccessToken
+      // Failure #2 consumes renewed token; now test skew -5 min + 19 min monotonic advance on a fresh order
+      // First complete lockout on seededExpiry (attempt #2 and #3 -> lockout, ZERO re-issuance after 3rd failure)
       for (let attempt = 2; attempt <= 3; attempt += 1) {
         await fillCard({
           holder: "MARIA TESTE",
@@ -737,6 +794,37 @@ test.describe("F3c-04: Cielo SOP official self-hosted script E2E (AC-2..AC-5, AC
       const issuedAtLockout = mockCielo.issuedSopAccessTokens.length;
       await page.clock.fastForward(500);
       expect(mockCielo.issuedSopAccessTokens.length).toBe(issuedAtLockout);
+
+      // FIX-B (skew -5 min): browser Date.now() behind -5 min, monotonic clock advances 19 min -> renews BEFORE tokenizing
+      const seededSkewBehind = await seedCieloCardOrder(pool, 7_500);
+      await page.goto(`${appBaseUrl}/acesso/${seededSkewBehind.rawToken}`, {
+        waitUntil: "networkidle",
+      });
+      await page.getByRole("tab", { name: "Cartão de crédito" }).click();
+      await expect(page.getByTestId("card-pay-submit")).toBeEnabled();
+      const issuedBeforeSkewBehind = mockCielo.issuedSopAccessTokens.length;
+      const initialBehindToken =
+        mockCielo.issuedSopAccessTokens[issuedBeforeSkewBehind - 1]!;
+      await page.clock.setSystemTime(Date.now() - 5 * 60 * 1_000);
+      await page.clock.fastForward(19 * 60 * 1_000);
+      await fillCard({
+        holder: syntheticAccentedHolder,
+        number: syntheticApprovePanSpaced,
+        exp: "12/30",
+        cvv: syntheticCvv,
+      });
+      await page.getByTestId("card-pay-submit").click();
+      await expect(
+        page.getByRole("heading", { name: "Pagamento confirmado!" }),
+      ).toBeVisible();
+      expect(mockCielo.issuedSopAccessTokens.length).toBeGreaterThan(
+        issuedBeforeSkewBehind,
+      );
+      expect(
+        new URLSearchParams(sopRequests[sopRequests.length - 1]!.body).get(
+          "AccessToken",
+        ),
+      ).not.toBe(initialBehindToken);
 
       // REV-2 & REV-3 (b): Stuck XHR (non-JSON 400 HTML body + hanging request) -> reload button + Pix fallback + recovery after reload
       // Sync browser clock back to server time so newly seeded order's AccessToken is fresh (not 19m ahead)
