@@ -175,7 +175,7 @@ test.describe("WS3: V1 feature-flag matrix on /checkout at 390x844 with axe", ()
 
     // Complete pay-in-store order end to end
     await page.getByLabel(/Nome completo/i).fill("Cliente Piloto Morrotes");
-    await page.getByLabel(/E-mail/i).fill(`ws3-${runId}@example.test`);
+    await page.locator("#checkout-email").fill(`ws3-${runId}@example.test`);
     await page.getByLabel(/Telefone/i).fill("(48) 99999-1234");
     await page.locator("#checkout-accept-terms").check();
     await page.getByRole("button", { name: /Enviar pedido/i }).click();
