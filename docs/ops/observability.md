@@ -8,11 +8,21 @@
 - **Uptime Kuma** (`https://status.santaluziafarmacias.com.br`): monitoramento de disponibilidade e heartbeats.
 - Ambas as interfaces ficam atrás de autenticação própria e emitem `X-Robots-Tag: noindex, nofollow, noarchive` via Traefik (AC-3).
 
-## Monitores obrigatórios no Uptime Kuma
+## Monitores e alertas obrigatórios (F0-10 / WS1)
 
+### Uptime Kuma
 1. **Landing / Web**: `GET https://santaluziafarmacias.com.br/` (intervalo 60 s, alerta após 2 falhas consecutivas).
-2. **Saúde profunda (App + Banco)**: `GET https://santaluziafarmacias.com.br/api/health?deep=1` (intervalo 60 s, espera HTTP 200; falha do banco retorna 503 e dispara alerta — AC-2).
-3. **Heartbeat do Backup**: monitor tipo **Push** com intervalo de **26 horas** (acionado por `scripts/backup.sh` via `BACKUP_HEARTBEAT_URL`).
+2. **Saúde profunda (App + Banco + Fila de jobs)**: `GET https://santaluziafarmacias.com.br/api/health?deep=1` (intervalo 60 s, espera HTTP 200 **e** JSON contendo `"status":"ok"`). Falha do banco retorna `503`; fila de jobs travada ou degradada retorna `200` com `"status":"degraded"` e `"checks":{"jobs":"degraded"}` — o monitor de palavra-chave/JSON dispara alerta sem derrubar o healthcheck do Docker.
+3. **Heartbeat do Backup Horário (DB)**: monitor tipo **Push** com intervalo de **2 horas** (acionado por `scripts/backup.sh hourly` via `BACKUP_HOURLY_HEARTBEAT_URL`).
+4. **Heartbeat do Backup Noturno (DB + uploads)**: monitor tipo **Push** com intervalo de **26 horas** (acionado por `scripts/backup.sh nightly` via `BACKUP_NIGHTLY_HEARTBEAT_URL`).
+5. **Expiração de certificado TLS**: ativar *Certificate Expiry Notification* no Uptime Kuma para `santaluziafarmacias.com.br`, `staging.santaluziafarmacias.com.br`, `status.santaluziafarmacias.com.br` e `glitchtip.santaluziafarmacias.com.br` (alerta com 21, 14 e 7 dias antes do vencimento).
+6. **Uso de disco da VPS e volumes Docker**: cron/script no host (ex.: a cada 15 min) verificando `df -P / /var/lib/docker` com push de heartbeat ao Uptime Kuma — falha/alerta se uso ≥ **80%** (aviso) ou ≥ **90%** (crítico), incluindo crescimento de `pg_data` e `app_uploads`.
+
+### GlitchTip
+7. **Pico de taxa de erros (error-rate spike)**: configurar regra de alerta no projeto do GlitchTip para disparar notificação quando ocorrerem ≥ **10 eventos em 5 minutos** (ou qualquer evento `level: fatal`), identificando a `release` (`APP_VERSION+APP_COMMIT_SHA`).
+
+### Painel interno de jobs
+8. Em caso de alerta de `jobs: "degraded"`, inspecionar `/admin/jobs` (dead-letter / fila presa / jobs com tentativas esgotadas) e logs estruturados (`pino`).
 
 ## Canais de alerta e silenciamento
 

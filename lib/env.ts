@@ -106,6 +106,69 @@ export function parseRequiredEnv<T extends z.ZodObject<z.ZodRawShape>>(
   return result.data;
 }
 
+const base64Key32BytesSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (val) => {
+      try {
+        return Buffer.from(val, "base64").length === 32;
+      } catch {
+        return false;
+      }
+    },
+    "Must be a base64-encoded 32-byte key",
+  );
+
+/**
+ * Production boot guard schema (WS1):
+ * Refuses to start the production server if any required secret, database URL,
+ * HTTPS public URL, or SMTP configuration is missing or invalid.
+ */
+export const productionBootEnvSchema = z.object({
+  NODE_ENV: z.literal("production"),
+  NEXT_PUBLIC_APP_URL: z
+    .url()
+    .refine(
+      (val) => val.startsWith("https://"),
+      "NEXT_PUBLIC_APP_URL must use https:// in production",
+    ),
+  DATABASE_URL: z
+    .string()
+    .min(1)
+    .refine(
+      (val) => val.startsWith("postgres://") || val.startsWith("postgresql://"),
+      "DATABASE_URL must be a postgres:// connection string",
+    ),
+  AUTH_CUSTOMER_SECRET: z.string().min(32),
+  AUTH_STAFF_SECRET: z.string().min(32),
+  ORDER_ACCESS_COOKIE_SECRET: z.string().min(32),
+  FIELD_ENCRYPTION_KEY: base64Key32BytesSchema,
+  MAIL_FROM: z.string().min(3),
+  SMTP_HOST: z.string().min(1),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535),
+  SMTP_USER: z.string().min(1),
+  SMTP_PASS: z.string().min(1),
+  CSP_MODE: z.enum(["report-only", "enforce"]).default("enforce"),
+});
+
+export type ProductionBootEnv = z.infer<typeof productionBootEnvSchema>;
+
+/**
+ * Validates all required production runtime variables on server startup (WS1).
+ * No-op outside `NODE_ENV=production`. Throws `EnvValidationError` listing only
+ * invalid/missing keys (never values).
+ */
+export function validateProductionBootEnv(
+  source: Record<string, string | undefined> = process.env,
+): ProductionBootEnv | null {
+  const normalized = normalizeSource(source);
+  if (normalized.NODE_ENV !== "production") {
+    return null;
+  }
+  return parseRequiredEnv(productionBootEnvSchema, normalized);
+}
+
 let cachedEnv: AppEnv | undefined;
 
 export function getEnv(): AppEnv {

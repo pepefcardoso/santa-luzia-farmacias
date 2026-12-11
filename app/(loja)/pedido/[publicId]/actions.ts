@@ -8,9 +8,11 @@ import { cancelOrderByViewer } from "@/modules/orders/commands";
 import { PUBLIC_ORDER_ID_REGEX } from "@/modules/orders/dto";
 import { getOrderViewer } from "@/modules/orders/queries";
 
-const cancelViewerOrderFormSchema = z.object({
-  publicId: z.string().regex(PUBLIC_ORDER_ID_REGEX, "Pedido inválido."),
-});
+const cancelViewerOrderFormSchema = z
+  .object({
+    publicId: z.string().regex(PUBLIC_ORDER_ID_REGEX, "Pedido inválido."),
+  })
+  .strict();
 
 export const cancelOrderByViewerAction = withPublicAction(
   cancelViewerOrderFormSchema,
@@ -26,5 +28,13 @@ export const cancelOrderByViewerAction = withPublicAction(
       return ok({ status: res.value.status });
     }
     return res;
+  },
+  {
+    rateLimit: {
+      key: ({ input, clientIp }) =>
+        `cancel_order:${input.publicId}:${clientIp}`,
+      limit: 5,
+      windowSeconds: 600,
+    },
   },
 );

@@ -669,22 +669,26 @@ export function isValidBrazilPhone(value: string): boolean {
   return normalized.length === 10 || normalized.length === 11;
 }
 
-export const quoteCartInputSchema = z.object({
-  unitSlug: z.enum(VALID_UNIT_SLUGS, "Unidade inválida."),
-  items: z
-    .array(
-      z.object({
-        productId: z.uuid("Produto inválido."),
-        qty: z.number().int("Quantidade inválida.").min(1).max(999),
-        /**
-         * Optional last price seen in UI ONLY for detecting price changes;
-         * NEVER used for computing totals.
-         */
-        knownUnitPriceCents: z.number().int().nonnegative().optional(),
-      }),
-    )
-    .max(200),
-});
+export const quoteCartInputSchema = z
+  .object({
+    unitSlug: z.enum(VALID_UNIT_SLUGS, "Unidade inválida."),
+    items: z
+      .array(
+        z
+          .object({
+            productId: z.uuid("Produto inválido."),
+            qty: z.number().int("Quantidade inválida.").min(1).max(999),
+            /**
+             * Optional last price seen in UI ONLY for detecting price changes;
+             * NEVER used for computing totals.
+             */
+            knownUnitPriceCents: z.number().int().nonnegative().optional(),
+          })
+          .strict(),
+      )
+      .max(200),
+  })
+  .strict();
 
 export type QuoteCartInput = z.infer<typeof quoteCartInputSchema>;
 
