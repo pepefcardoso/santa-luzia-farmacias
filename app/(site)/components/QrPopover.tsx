@@ -6,9 +6,10 @@ import Image from "next/image";
 interface QrPopoverProps {
   url: string;
   alt: string;
+  qrDataUrl: string;
 }
 
-export default function QrPopover({ url, alt }: QrPopoverProps) {
+export default function QrPopover({ url, alt, qrDataUrl }: QrPopoverProps) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   
@@ -24,7 +25,11 @@ export default function QrPopover({ url, alt }: QrPopoverProps) {
   }, [isOpen]);
 
   return (
-    <div className="relative inline-flex items-center gap-2" ref={containerRef}>
+    <div
+      data-testid="qr-popover"
+      className="relative inline-flex items-center gap-2"
+      ref={containerRef}
+    >
       <a
         href={url}
         target="_blank"
@@ -51,7 +56,7 @@ export default function QrPopover({ url, alt }: QrPopoverProps) {
       {isOpen && (
         <div className="absolute z-20 top-full mt-2 left-1/2 -translate-x-1/2 bg-white rounded-2xl shadow-xl border border-brand-100 p-3">
           <Image
-            src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(url)}`}
+            src={qrDataUrl}
             width={180}
             height={180}
             alt={`QR code para ${alt}`}

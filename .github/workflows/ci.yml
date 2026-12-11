@@ -106,7 +106,7 @@ jobs:
   e2e:
     name: e2e
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17-alpine
@@ -167,6 +167,37 @@ jobs:
 
       - name: Run Playwright tests
         run: pnpm test:e2e
+
+      - name: Report flaky tests (passed on retry)
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const reportPath = "test-results/playwright-report.json";
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+            if (!fs.existsSync(reportPath) || !summaryPath) process.exit(0);
+            const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+            const flaky = [];
+            function walk(suite, prefix) {
+              const title = suite.title ? [...prefix, suite.title] : prefix;
+              for (const spec of suite.specs || []) {
+                for (const t of spec.tests || []) {
+                  if (t.status === "flaky") {
+                    flaky.push([...title, spec.title, t.projectName ? `[${t.projectName}]` : ""].filter(Boolean).join(" > "));
+                  }
+                }
+              }
+              for (const child of suite.suites || []) walk(child, title);
+            }
+            for (const s of report.suites || []) walk(s, []);
+            const lines = ["### Playwright Flaky Tests (passed on retry)", ""];
+            if (flaky.length === 0) {
+              lines.push("None.");
+            } else {
+              for (const name of flaky) lines.push(`- ${name}`);
+            }
+            fs.appendFileSync(summaryPath, lines.join("\n") + "\n");
+          '
 
       - name: Upload Playwright failure artifacts
         if: failure()

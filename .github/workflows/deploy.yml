@@ -1,7 +1,9 @@
 name: Deploy
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -20,6 +22,9 @@ env:
 jobs:
   build-and-push:
     name: build-and-push
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -27,12 +32,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set image tag
         id: meta
+        env:
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           IMAGE_LOWER=$(echo "${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
-          echo "image_tag=${{ env.REGISTRY }}/${IMAGE_LOWER}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=${{ env.REGISTRY }}/${IMAGE_LOWER}:${TARGET_SHA}" >> "$GITHUB_OUTPUT"
           echo "image_latest=${{ env.REGISTRY }}/${IMAGE_LOWER}:latest" >> "$GITHUB_OUTPUT"
 
       - name: Login to GHCR
@@ -55,7 +65,7 @@ jobs:
             ${{ steps.meta.outputs.image_tag }}
             ${{ steps.meta.outputs.image_latest }}
           build-args: |
-            APP_COMMIT_SHA=${{ github.sha }}
+            APP_COMMIT_SHA=${{ steps.meta.outputs.commit_sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -69,7 +79,7 @@ jobs:
             ${{ steps.meta.outputs.image_tag }}-tools
             ${{ steps.meta.outputs.image_latest }}-tools
           build-args: |
-            APP_COMMIT_SHA=${{ github.sha }}
+            APP_COMMIT_SHA=${{ steps.meta.outputs.commit_sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

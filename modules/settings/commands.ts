@@ -369,37 +369,284 @@ export interface SettingBatchEntry {
   readonly expectedVersion?: number;
 }
 
+const VERSION_CONFLICT_ERROR: SettingError = {
+  code: "VERSION_CONFLICT",
+  message:
+    "Esta configuração foi alterada por outro usuário. Recarregue e tente novamente.",
+};
+
+interface ValidatedSettingWrite {
+  readonly index: number;
+  readonly key: SettingKey;
+  readonly def: NonNullable<ReturnType<typeof getSettingDefinition>>;
+  readonly targetScope: SettingScope;
+  readonly targetScopeId: string;
+  readonly parsedValue: unknown;
+  readonly expectedVersion: number | undefined;
+}
+
 /**
- * Applies multiple `app_setting` updates in a single atomic transaction (all succeed or none commit).
+ * Applies multiple `app_setting` updates in a single atomic transaction:
+ * validates permissions, schemas, and ALL `expectedVersion` checks before any write,
+ * writes all or none, records one `audit_log` row per key (respecting `pii`/`sensitive`),
+ * and returns the same typed `SettingError` on version conflict or validation/auth failure.
  */
-export async function setSettingsBatch(
+export async function setSettings(
   actor: Actor,
   entries: readonly SettingBatchEntry[],
   options?: { db?: AppDatabase },
 ): Promise<Result<SettingRecordDto<unknown>[], SettingError>> {
+  if (entries.length === 0) {
+    return ok([]);
+  }
+
+  // 1. Pre-validate all entries (registry, scope, RBAC, Zod, production fake guard) before touching DB
+  const validated: ValidatedSettingWrite[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i]!;
+    if (!isSettingKey(item.key)) {
+      return err({
+        code: "UNKNOWN_KEY",
+        message: `Configuração desconhecida: "${String(item.key)}".`,
+      });
+    }
+
+    const def = getSettingDefinition(item.key);
+    let targetScope: SettingScope;
+    let targetScopeId: string;
+
+    if (def.scope === "global") {
+      if (item.unitId) {
+        return err({
+          code: "INVALID_SCOPE",
+          message: `A configuração "${item.key}" é global e não aceita unitId.`,
+        });
+      }
+      targetScope = "global";
+      targetScopeId = GLOBAL_SCOPE_ID;
+    } else if (item.unitId) {
+      targetScope = "unit";
+      targetScopeId = item.unitId;
+    } else if (def.fallbackToGlobal) {
+      targetScope = "global";
+      targetScopeId = GLOBAL_SCOPE_ID;
+    } else {
+      return err({
+        code: "INVALID_SCOPE",
+        message: `A configuração "${item.key}" exige unitId.`,
+      });
+    }
+
+    const authz = authorize(
+      actor,
+      def.action,
+      targetScope === "unit" ? { unitId: targetScopeId } : undefined,
+    );
+    if (isErr(authz)) {
+      return err({
+        code: authz.error.code,
+        message: authz.error.message,
+      });
+    }
+
+    const parsed = def.schema.safeParse(item.value);
+    if (!parsed.success) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: parsed.error.issues[0]?.message ?? "Valor inválido.",
+      });
+    }
+
+    if (
+      (item.key === "payments.pix.provider" ||
+        item.key === "payments.card.provider") &&
+      parsed.data === "fake" &&
+      getEnv().NODE_ENV === "production"
+    ) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message:
+          "O provedor de testes (fake) não pode ser selecionado em produção.",
+      });
+    }
+
+    validated.push({
+      index: i,
+      key: item.key,
+      def,
+      targetScope,
+      targetScopeId,
+      parsedValue: parsed.data,
+      expectedVersion: item.expectedVersion,
+    });
+  }
+
   const db = options?.db ?? getDb();
+  const actorId = actor.realm === "staff" ? actor.id : null;
+  const actorRole = actor.realm === "staff" ? actor.role : actor.realm;
+
+  // Deterministic lock order prevents deadlocks between concurrent batch writes
+  const lockOrder = [...validated].sort((a, b) =>
+    `${a.key}:${a.targetScope}:${a.targetScopeId}`.localeCompare(
+      `${b.key}:${b.targetScope}:${b.targetScopeId}`,
+    ),
+  );
 
   try {
     const records = await db.transaction(async (tx) => {
-      const saved: SettingRecordDto<unknown>[] = [];
-      for (const item of entries) {
-        const res = await setSetting(actor, item.key, item.value, {
-          unitId: item.unitId,
-          expectedVersion: item.expectedVersion,
-          db: tx,
-          skipCacheInvalidation: true,
-        });
-        if (isErr(res)) {
-          throw new SettingBatchAbortError(res.error);
+      // 2. Lock and verify ALL expectedVersion constraints before performing any write
+      const existingByIndex = new Map<
+        number,
+        typeof appSetting.$inferSelect | undefined
+      >();
+
+      for (const item of lockOrder) {
+        const [existing] = await tx
+          .select()
+          .from(appSetting)
+          .where(
+            and(
+              eq(appSetting.key, item.key),
+              eq(appSetting.scope, item.targetScope),
+              eq(appSetting.scopeId, item.targetScopeId),
+            ),
+          )
+          .for("update")
+          .limit(1);
+
+        if (!existing) {
+          if (
+            item.expectedVersion !== undefined &&
+            item.expectedVersion !== 0
+          ) {
+            throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
+          }
+        } else if (
+          item.expectedVersion !== undefined &&
+          existing.version !== item.expectedVersion
+        ) {
+          throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
         }
-        saved.push(res.value);
+
+        existingByIndex.set(item.index, existing);
       }
+
+      // 3. Apply all writes and record one audit_log row per key
+      const saved: SettingRecordDto<unknown>[] = [];
+      for (const item of validated) {
+        const existing = existingByIndex.get(item.index);
+        let versionBefore: number;
+        let versionAfter: number;
+        let beforeValue: unknown;
+        let updatedAt: Date;
+
+        if (!existing) {
+          const [inserted] = await tx
+            .insert(appSetting)
+            .values({
+              key: item.key,
+              scope: item.targetScope,
+              scopeId: item.targetScopeId,
+              value: sql`${JSON.stringify(item.parsedValue)}::jsonb`,
+              version: 1,
+              updatedBy: actorId,
+            })
+            .onConflictDoNothing()
+            .returning();
+
+          if (!inserted) {
+            throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
+          }
+
+          versionBefore = 0;
+          versionAfter = inserted.version;
+          beforeValue = item.def.defaultValue;
+          updatedAt = inserted.updatedAt;
+        } else {
+          const [updated] = await tx
+            .update(appSetting)
+            .set({
+              value: sql`${JSON.stringify(item.parsedValue)}::jsonb`,
+              version: existing.version + 1,
+              updatedBy: actorId,
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(appSetting.key, item.key),
+                eq(appSetting.scope, item.targetScope),
+                eq(appSetting.scopeId, item.targetScopeId),
+                eq(appSetting.version, existing.version),
+              ),
+            )
+            .returning();
+
+          if (!updated) {
+            throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
+          }
+
+          versionBefore = existing.version;
+          versionAfter = updated.version;
+          beforeValue = existing.value;
+          updatedAt = updated.updatedAt;
+        }
+
+        const auditPayload: Record<string, unknown> = item.def.pii
+          ? {
+              key: item.key,
+              scope: item.targetScope,
+              versionBefore,
+              versionAfter,
+              changed: true,
+            }
+          : item.def.sensitive
+            ? {
+                key: item.key,
+                scope: item.targetScope,
+                versionBefore,
+                versionAfter,
+                before: "[REDACTED]",
+                after: "[REDACTED]",
+              }
+            : {
+                key: item.key,
+                scope: item.targetScope,
+                versionBefore,
+                versionAfter,
+                before: beforeValue,
+                after: item.parsedValue,
+              };
+
+        await recordAudit(tx, {
+          actor: { id: actorId, role: actorRole },
+          action: "settings.update",
+          entityType: "app_setting",
+          entityId: `${item.key}:${item.targetScope}:${item.targetScopeId}`,
+          unitId: item.targetScope === "unit" ? item.targetScopeId : null,
+          payload: auditPayload,
+        });
+
+        saved.push({
+          key: item.key,
+          scope: item.targetScope,
+          scopeId: item.targetScopeId,
+          value: item.parsedValue,
+          version: versionAfter,
+          updatedBy: actorId,
+          updatedAt: updatedAt.toISOString(),
+          isDefault: false,
+        });
+      }
+
       return saved;
     });
 
     const tags = new Set<string>();
-    for (const item of entries) {
-      for (const tag of settingCacheTags(item.key, item.unitId)) {
+    for (const item of validated) {
+      for (const tag of settingCacheTags(
+        item.key,
+        item.targetScope === "unit" ? item.targetScopeId : undefined,
+      )) {
         tags.add(tag);
       }
     }
@@ -414,6 +661,17 @@ export async function setSettingsBatch(
     }
     throw error;
   }
+}
+
+/**
+ * Alias for `setSettings` retained for backwards compatibility with existing callers.
+ */
+export async function setSettingsBatch(
+  actor: Actor,
+  entries: readonly SettingBatchEntry[],
+  options?: { db?: AppDatabase },
+): Promise<Result<SettingRecordDto<unknown>[], SettingError>> {
+  return setSettings(actor, entries, options);
 }
 
 export async function updateUnitProfile(
