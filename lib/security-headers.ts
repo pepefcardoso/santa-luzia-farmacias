@@ -36,7 +36,7 @@ export const BASE_SECURITY_HEADERS: ReadonlyArray<{
 const SHARED_CSP_DIRECTIVES = [
   "default-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https://api.qrserver.com",
+  "img-src 'self' data:",
   "font-src 'self'",
   "connect-src 'self'",
   "worker-src 'self'",
@@ -110,8 +110,8 @@ export function buildNonceCsp(
 
   const imgDirective =
     extraImg.length > 0
-      ? `img-src 'self' data: https://api.qrserver.com ${extraImg.join(" ")}`
-      : "img-src 'self' data: https://api.qrserver.com";
+      ? `img-src 'self' data: ${extraImg.join(" ")}`
+      : "img-src 'self' data:";
 
   const connectDirective =
     extraConnect.length > 0

@@ -15,12 +15,17 @@ export default function OpenBadge({
   const [isOpen, setIsOpen] = useState(initialOpen);
 
   useEffect(() => {
+    const sync = setTimeout(() => setIsOpen(isUnitOpenNow(unitId)), 0);
     const interval = setInterval(() => setIsOpen(isUnitOpenNow(unitId)), 60000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(sync);
+      clearInterval(interval);
+    };
   }, [unitId]);
 
   return (
     <span
+      data-testid="open-badge"
       className={`inline-flex items-center gap-1.5 text-sm font-bold px-3 py-1 rounded-full ${isOpen ? "bg-brand-100 text-brand-700" : "bg-gray-100 text-gray-500"} ${className}`}
     >
       <span

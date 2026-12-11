@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { refreshActiveCardCspOrigins } from "@/app/_composition/payments-csp";
 import {
   buildCheckoutReadinessProbes,
   buildStoreReadinessProbes,
@@ -21,7 +22,7 @@ import {
   deleteUnitClosure,
   replaceUnitHours,
   setSetting,
-  setSettingsBatch,
+  setSettings,
   updateUnitProfile,
 } from "@/modules/settings/commands";
 import type { SettingKey } from "@/modules/settings/dto";
@@ -124,13 +125,9 @@ export const saveStoreLegalAction = withStaffAction(
       },
     ];
 
-    for (const item of entries) {
-      const res = await setSetting(actor, item.key, item.value, {
-        expectedVersion: item.expectedVersion,
-      });
-      if (isErr(res)) {
-        return res;
-      }
+    const res = await setSettings(actor, entries);
+    if (isErr(res)) {
+      return res;
     }
 
     revalidatePath("/admin/configuracoes");
@@ -380,13 +377,9 @@ export const saveStockSettingsAction = withStaffAction(
       },
     ];
 
-    for (const item of entries) {
-      const res = await setSetting(actor, item.key, item.value, {
-        expectedVersion: item.expectedVersion,
-      });
-      if (isErr(res)) {
-        return res;
-      }
+    const res = await setSettings(actor, entries);
+    if (isErr(res)) {
+      return res;
     }
 
     revalidatePath("/admin/configuracoes");
@@ -445,14 +438,17 @@ export const saveUnitOrderPolicyAction = withStaffAction(
       },
     ];
 
-    for (const item of entries) {
-      const res = await setSetting(actor, item.key, item.value, {
+    const res = await setSettings(
+      actor,
+      entries.map((item) => ({
+        key: item.key,
+        value: item.value,
         unitId: input.unitId,
         expectedVersion: item.expectedVersion,
-      });
-      if (isErr(res)) {
-        return res;
-      }
+      })),
+    );
+    if (isErr(res)) {
+      return res;
     }
 
     revalidatePath("/admin/configuracoes");
@@ -532,13 +528,9 @@ export const saveGlobalOrderPolicyAction = withStaffAction(
       },
     ];
 
-    for (const item of entries) {
-      const res = await setSetting(actor, item.key, item.value, {
-        expectedVersion: item.expectedVersion,
-      });
-      if (isErr(res)) {
-        return res;
-      }
+    const res = await setSettings(actor, entries);
+    if (isErr(res)) {
+      return res;
     }
 
     revalidatePath("/admin/configuracoes");
@@ -653,15 +645,12 @@ export const savePaymentSettingsAction = withStaffAction(
       },
     ];
 
-    for (const item of entries) {
-      const res = await setSetting(actor, item.key, item.value, {
-        expectedVersion: item.expectedVersion,
-      });
-      if (isErr(res)) {
-        return res;
-      }
+    const res = await setSettings(actor, entries);
+    if (isErr(res)) {
+      return res;
     }
 
+    await refreshActiveCardCspOrigins({ force: true });
     revalidatePath("/admin/configuracoes");
     return ok({ saved: true });
   },
@@ -729,7 +718,7 @@ export const saveDeliverySettingsAction = withStaffAction(
   "settings.delivery_manage",
   saveDeliverySettingsFormSchema,
   async ({ actor, input }) => {
-    const res = await setSettingsBatch(actor, [
+    const res = await setSettings(actor, [
       {
         key: "delivery.enabled",
         value: input.enabled,

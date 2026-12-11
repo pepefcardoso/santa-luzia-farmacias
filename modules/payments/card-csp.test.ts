@@ -36,7 +36,8 @@ describe("F3c-01 AC-6: /pagar CSP restricts external origins strictly to active 
     expect(pagarCsp).toContain("script-src 'self' 'nonce-testNonce123' 'strict-dynamic' https://sdk.provider-a.example");
     expect(pagarCsp).toContain("frame-src https://fields.provider-a.example");
     expect(pagarCsp).toContain("connect-src 'self' https://api.provider-a.example");
-    expect(pagarCsp).toContain("img-src 'self' data: https://api.qrserver.com https://cdn.provider-a.example");
+    expect(pagarCsp).toContain("img-src 'self' data: https://cdn.provider-a.example");
+    expect(pagarCsp).not.toContain("qrserver");
     expect(pagarCsp).toContain("frame-ancestors 'none'");
     expect(pagarCsp).not.toContain("provider-b.example");
     expect(pagarCsp).not.toContain("unsafe-eval");

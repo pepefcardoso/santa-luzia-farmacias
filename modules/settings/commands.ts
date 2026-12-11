@@ -240,10 +240,15 @@ export async function setSetting(
           version: 1,
           updatedBy: actorId,
         })
+        .onConflictDoNothing()
         .returning();
 
       if (!inserted) {
-        throw new Error(`Failed to insert app_setting "${key}"`);
+        return err<SettingError>({
+          code: "VERSION_CONFLICT",
+          message:
+            "Esta configuração foi alterada por outro usuário. Recarregue e tente novamente.",
+        });
       }
 
       versionBefore = 0;
@@ -369,18 +374,169 @@ export interface SettingBatchEntry {
   readonly expectedVersion?: number;
 }
 
+const VERSION_CONFLICT_ERROR: SettingError = {
+  code: "VERSION_CONFLICT",
+  message:
+    "Esta configuração foi alterada por outro usuário. Recarregue e tente novamente.",
+};
+
+interface ValidatedSettingWrite {
+  readonly index: number;
+  readonly key: SettingKey;
+  readonly def: NonNullable<ReturnType<typeof getSettingDefinition>>;
+  readonly targetScope: SettingScope;
+  readonly targetScopeId: string;
+  readonly parsedValue: unknown;
+  readonly expectedVersion: number | undefined;
+}
+
+export interface SetSettingsOptions {
+  db?: AppDatabase;
+  readinessProbes?: Partial<StoreReadinessProbes>;
+  checkoutReadinessProbes?: Partial<CheckoutReadinessProbes>;
+  legalDocuments?: Record<LegalDocumentKey, LegalDocumentMeta>;
+}
+
 /**
- * Applies multiple `app_setting` updates in a single atomic transaction (all succeed or none commit).
+ * Applies multiple `app_setting` updates in a single atomic transaction:
+ * validates permissions, schemas, and ALL `expectedVersion` checks before any write,
+ * delegates every write through `setSetting` (preserving readiness guards and audit semantics),
+ * and commits all or none.
  */
-export async function setSettingsBatch(
+export async function setSettings(
   actor: Actor,
   entries: readonly SettingBatchEntry[],
-  options?: { db?: AppDatabase },
+  options?: SetSettingsOptions,
 ): Promise<Result<SettingRecordDto<unknown>[], SettingError>> {
+  if (entries.length === 0) {
+    return ok([]);
+  }
+
+  // 1. Pre-validate all entries (registry, scope, RBAC, Zod, production fake guard) before touching DB
+  const validated: ValidatedSettingWrite[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i]!;
+    if (!isSettingKey(item.key)) {
+      return err({
+        code: "UNKNOWN_KEY",
+        message: `Configuração desconhecida: "${String(item.key)}".`,
+      });
+    }
+
+    const def = getSettingDefinition(item.key);
+    let targetScope: SettingScope;
+    let targetScopeId: string;
+
+    if (def.scope === "global") {
+      if (item.unitId) {
+        return err({
+          code: "INVALID_SCOPE",
+          message: `A configuração "${item.key}" é global e não aceita unitId.`,
+        });
+      }
+      targetScope = "global";
+      targetScopeId = GLOBAL_SCOPE_ID;
+    } else if (item.unitId) {
+      targetScope = "unit";
+      targetScopeId = item.unitId;
+    } else if (def.fallbackToGlobal) {
+      targetScope = "global";
+      targetScopeId = GLOBAL_SCOPE_ID;
+    } else {
+      return err({
+        code: "INVALID_SCOPE",
+        message: `A configuração "${item.key}" exige unitId.`,
+      });
+    }
+
+    const authz = authorize(
+      actor,
+      def.action,
+      targetScope === "unit" ? { unitId: targetScopeId } : undefined,
+    );
+    if (isErr(authz)) {
+      return err({
+        code: authz.error.code,
+        message: authz.error.message,
+      });
+    }
+
+    const parsed = def.schema.safeParse(item.value);
+    if (!parsed.success) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message: parsed.error.issues[0]?.message ?? "Valor inválido.",
+      });
+    }
+
+    if (
+      (item.key === "payments.pix.provider" ||
+        item.key === "payments.card.provider") &&
+      parsed.data === "fake" &&
+      getEnv().NODE_ENV === "production"
+    ) {
+      return err({
+        code: "VALIDATION_ERROR",
+        message:
+          "O provedor de testes (fake) não pode ser selecionado em produção.",
+      });
+    }
+
+    validated.push({
+      index: i,
+      key: item.key,
+      def,
+      targetScope,
+      targetScopeId,
+      parsedValue: parsed.data,
+      expectedVersion: item.expectedVersion,
+    });
+  }
+
   const db = options?.db ?? getDb();
+
+  // Deterministic lock order prevents deadlocks between concurrent batch writes
+  const lockOrder = [...validated].sort((a, b) =>
+    `${a.key}:${a.targetScope}:${a.targetScopeId}`.localeCompare(
+      `${b.key}:${b.targetScope}:${b.targetScopeId}`,
+    ),
+  );
 
   try {
     const records = await db.transaction(async (tx) => {
+      // 2. Lock and verify ALL expectedVersion constraints before performing any write
+      for (const item of lockOrder) {
+        const [existing] = await tx
+          .select({ version: appSetting.version })
+          .from(appSetting)
+          .where(
+            and(
+              eq(appSetting.key, item.key),
+              eq(appSetting.scope, item.targetScope),
+              eq(appSetting.scopeId, item.targetScopeId),
+            ),
+          )
+          .for("update")
+          .limit(1);
+
+        if (!existing) {
+          if (
+            item.expectedVersion !== undefined &&
+            item.expectedVersion !== 0
+          ) {
+            throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
+          }
+        } else if (
+          item.expectedVersion !== undefined &&
+          existing.version !== item.expectedVersion
+        ) {
+          throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
+        }
+      }
+
+      // 3. Delegate every write through `setSetting` inside the same transaction
+      //    so readiness guards (`store.enabled`, `checkout.enabled`), optimistic locking,
+      //    and audit redaction (`pii`/`sensitive`) stay in a single authoritative gateway.
       const saved: SettingRecordDto<unknown>[] = [];
       for (const item of entries) {
         const res = await setSetting(actor, item.key, item.value, {
@@ -388,18 +544,25 @@ export async function setSettingsBatch(
           expectedVersion: item.expectedVersion,
           db: tx,
           skipCacheInvalidation: true,
+          readinessProbes: options?.readinessProbes,
+          checkoutReadinessProbes: options?.checkoutReadinessProbes,
+          legalDocuments: options?.legalDocuments,
         });
         if (isErr(res)) {
           throw new SettingBatchAbortError(res.error);
         }
         saved.push(res.value);
       }
+
       return saved;
     });
 
     const tags = new Set<string>();
-    for (const item of entries) {
-      for (const tag of settingCacheTags(item.key, item.unitId)) {
+    for (const item of validated) {
+      for (const tag of settingCacheTags(
+        item.key,
+        item.targetScope === "unit" ? item.targetScopeId : undefined,
+      )) {
         tags.add(tag);
       }
     }
@@ -414,6 +577,17 @@ export async function setSettingsBatch(
     }
     throw error;
   }
+}
+
+/**
+ * Alias for `setSettings` retained for backwards compatibility with existing callers.
+ */
+export async function setSettingsBatch(
+  actor: Actor,
+  entries: readonly SettingBatchEntry[],
+  options?: { db?: AppDatabase },
+): Promise<Result<SettingRecordDto<unknown>[], SettingError>> {
+  return setSettings(actor, entries, options);
 }
 
 export async function updateUnitProfile(

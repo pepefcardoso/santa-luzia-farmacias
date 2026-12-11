@@ -8,10 +8,18 @@ export async function register(): Promise<void> {
     return;
   }
 
-  const [{ getEnv }, { startJobs }] = await Promise.all([
-    import("@/lib/env"),
-    import("@/app/_composition/jobs"),
-  ]);
+  const [{ getEnv }, { startJobs }, { warmActiveCardCspSnapshot }] =
+    await Promise.all([
+      import("@/lib/env"),
+      import("@/app/_composition/jobs"),
+      import("@/app/_composition/payments-csp"),
+    ]);
+
+  try {
+    await warmActiveCardCspSnapshot();
+  } catch {
+    // Fail-closed: DB errors during boot must not crash application startup.
+  }
 
   const env = getEnv();
   if (!env.WORKER_ENABLED || env.NODE_ENV === "test") {

@@ -15,7 +15,7 @@
 
 ## Inventário de origens externas (auditado em `app/` e `next.config.ts`)
 
-- `img-src`: `'self' data: https://api.qrserver.com` (QR code em `QrPopover.tsx` e `remotePatterns` em `next.config.ts`).
+- `img-src`: `'self' data:` (QR codes de `QrPopover.tsx` e do Pix são gerados localmente como `data:image/svg+xml;base64,...`, sem origem externa).
 - `font-src`: `'self'` (`next/font` auto-hospedado).
 - `connect-src`: `'self'`.
 - `frame-src`: `'none'`.

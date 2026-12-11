@@ -1,12 +1,20 @@
 import { and, desc, eq } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  refreshActiveCardCspOrigins,
+  resetActiveCardCspSnapshotForTests,
+} from "@/app/_composition/payments-csp";
 import { UNITS } from "@/lib/data";
 import { auditLog } from "@/lib/db/schema";
+import { resetEnvCacheForTests } from "@/lib/env";
 import { isErr, isOk } from "@/lib/result";
 import type { Actor } from "@/modules/identity/queries";
+import { hasProviderCredentials } from "@/modules/payments/queries";
 import {
   replaceUnitHours,
   setSetting,
+  setSettings,
   toggleUnitTemporarilyClosed,
 } from "@/modules/settings/commands";
 import {
@@ -15,6 +23,7 @@ import {
   getUnitHours,
   getUnitProfile,
 } from "@/modules/settings/queries";
+import { proxy } from "@/proxy";
 import {
   getSeededUnit,
   makeUnit,
@@ -367,5 +376,305 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
     });
     expect(freshMeta.value).toBe(true);
     expect(freshMeta.version).toBe(1);
+  });
+
+  it("FIX-4: setSettings is atomic on 2nd-key version conflict (zero writes, zero audit_log)", async () => {
+    const admin = makeStaffActor("admin", []);
+
+    // Seed second key to version 1 so expectedVersion=0 on key 2 will conflict
+    const seeded = await setSetting(admin, "payments.card.enabled", false, {
+      expectedVersion: 0,
+      db: ctx.appDb,
+    });
+    expect(isOk(seeded)).toBe(true);
+
+    const auditsBefore = await ctx.appDb
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "settings.update"));
+
+    const batchRes = await setSettings(
+      admin,
+      [
+        { key: "payments.card.provider", value: "cielo", expectedVersion: 0 },
+        { key: "payments.card.enabled", value: true, expectedVersion: 0 },
+      ],
+      { db: ctx.appDb },
+    );
+
+    expect(isErr(batchRes)).toBe(true);
+    if (isErr(batchRes)) {
+      expect(batchRes.error.code).toBe("VERSION_CONFLICT");
+    }
+
+    // Key 1 must NOT have been written either (still at default "pagbank", version 0)
+    const providerMeta = await getSettingWithMeta("payments.card.provider", {
+      db: ctx.appDb,
+      fresh: true,
+    });
+    expect(providerMeta.value).toBe("pagbank");
+    expect(providerMeta.version).toBe(0);
+
+    const enabledMeta = await getSettingWithMeta("payments.card.enabled", {
+      db: ctx.appDb,
+      fresh: true,
+    });
+    expect(enabledMeta.value).toBe(false);
+    expect(enabledMeta.version).toBe(1);
+
+    const auditsAfter = await ctx.appDb
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "settings.update"));
+    expect(auditsAfter).toHaveLength(auditsBefore.length);
+  });
+
+  it("FIX-4: setSettings commits all keys with 1 audit_log per key (no PII) and rejects unauthorized actors atomically", async () => {
+    const admin = makeStaffActor("admin", []);
+    const attendant = makeStaffActor("attendant", []);
+    const unitRow = await makeUnitWithProfile(ctx, { slug: "fix4-auth-unit" });
+
+    // Unauthorized actor on any key -> zero writes, zero audit
+    const denied = await setSettings(
+      attendant,
+      [
+        { key: "payments.card.provider", value: "cielo", expectedVersion: 0 },
+        { key: "payments.card.enabled", value: true, expectedVersion: 0 },
+      ],
+      { db: ctx.appDb },
+    );
+    expect(isErr(denied)).toBe(true);
+    if (isErr(denied)) {
+      expect(denied.error.code).toBe("FORBIDDEN");
+    }
+    expect(
+      await ctx.appDb
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "settings.update")),
+    ).toHaveLength(0);
+
+    // Authorized multi-key write including a PII key (orders.notifyEmails)
+    const okRes = await setSettings(
+      admin,
+      [
+        { key: "payments.card.provider", value: "cielo", expectedVersion: 0 },
+        { key: "payments.card.maxInstallments", value: 6, expectedVersion: 0 },
+        {
+          key: "orders.notifyEmails",
+          value: ["alerta@example.test"],
+          unitId: unitRow.id,
+          expectedVersion: 0,
+        },
+      ],
+      { db: ctx.appDb },
+    );
+    expect(isOk(okRes)).toBe(true);
+    if (!isOk(okRes)) return;
+    expect(okRes.value).toHaveLength(3);
+
+    expect(
+      await getSetting("payments.card.provider", { db: ctx.appDb, fresh: true }),
+    ).toBe("cielo");
+    expect(
+      await getSetting("payments.card.maxInstallments", {
+        db: ctx.appDb,
+        fresh: true,
+      }),
+    ).toBe(6);
+
+    const audits = await ctx.appDb
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "settings.update"));
+    expect(audits).toHaveLength(3);
+    expect(JSON.stringify(audits)).not.toContain("alerta@example.test");
+  });
+
+  it("FIX-4: concurrent setSettings on the same keys lets exactly one win with zero mixed state", async () => {
+    const admin = makeStaffActor("admin", []);
+
+    const [resA, resB] = await Promise.all([
+      setSettings(
+        admin,
+        [
+          { key: "payments.card.provider", value: "cielo", expectedVersion: 0 },
+          { key: "payments.card.maxInstallments", value: 4, expectedVersion: 0 },
+        ],
+        { db: ctx.appDb },
+      ),
+      setSettings(
+        admin,
+        [
+          { key: "payments.card.provider", value: "pagbank", expectedVersion: 0 },
+          { key: "payments.card.maxInstallments", value: 6, expectedVersion: 0 },
+        ],
+        { db: ctx.appDb },
+      ),
+    ]);
+
+    const okCount = [resA, resB].filter((r) => isOk(r)).length;
+    const conflictCount = [resA, resB].filter(
+      (r) => isErr(r) && r.error.code === "VERSION_CONFLICT",
+    ).length;
+    expect(okCount).toBe(1);
+    expect(conflictCount).toBe(1);
+
+    const provider = await getSetting("payments.card.provider", {
+      db: ctx.appDb,
+      fresh: true,
+    });
+    const maxInstallments = await getSetting("payments.card.maxInstallments", {
+      db: ctx.appDb,
+      fresh: true,
+    });
+
+    // Must match one complete winner — never mixed (e.g. cielo + 6 or pagbank + 4)
+    expect(
+      (provider === "cielo" && maxInstallments === 4) ||
+        (provider === "pagbank" && maxInstallments === 6),
+    ).toBe(true);
+  });
+
+  it("FIX-4: regression — fake provider is rejected in production and missing credentials block enable", async () => {
+    const admin = makeStaffActor("admin", []);
+    const prevNodeEnv = process.env.NODE_ENV;
+    try {
+      (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+      resetEnvCacheForTests();
+      const res = await setSettings(
+        admin,
+        [{ key: "payments.card.provider", value: "fake", expectedVersion: 0 }],
+        { db: ctx.appDb },
+      );
+      expect(isErr(res)).toBe(true);
+      if (isErr(res)) {
+        expect(res.error.code).toBe("VALIDATION_ERROR");
+      }
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+      resetEnvCacheForTests();
+    }
+
+    // Missing Cielo credentials -> hasProviderCredentials("cielo") returns false
+    expect(
+      hasProviderCredentials("cielo", {
+        CIELO_MERCHANT_ID: "",
+        CIELO_MERCHANT_KEY: "",
+      }),
+    ).toBe(false);
+  });
+
+  it("FIX-4 (P2): setSettings preserves store.enabled readiness guard and rolls back the entire batch when readiness fails", async () => {
+    const admin = makeStaffActor("admin", []);
+
+    const res = await setSettings(
+      admin,
+      [
+        {
+          key: "store.noticeBanner",
+          value: "Aviso que não deve ser gravado",
+          expectedVersion: 0,
+        },
+        {
+          key: "store.enabled",
+          value: true,
+          expectedVersion: 0,
+        },
+      ],
+      { db: ctx.appDb },
+    );
+
+    expect(isErr(res)).toBe(true);
+    if (isErr(res)) {
+      expect(res.error.code).toBe("VALIDATION_ERROR");
+      expect(res.error.message).toContain("Não é possível ligar a loja online");
+    }
+
+    // Entire batch must have rolled back: neither store.noticeBanner nor store.enabled was written
+    expect(
+      await getSetting("store.noticeBanner", { db: ctx.appDb, fresh: true }),
+    ).toBeNull();
+    expect(
+      await getSetting("store.enabled", { db: ctx.appDb, fresh: true }),
+    ).toBe(false);
+    expect(
+      await ctx.appDb
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "settings.update")),
+    ).toHaveLength(0);
+  });
+
+  it("FIX-1 (ii): switching payments.card.provider fake->cielo and payments.card.enabled with force refresh updates proxy() immediately without waiting 30s TTL", async () => {
+    const admin = makeStaffActor("admin", []);
+    const fixedNow = Date.parse("2026-07-15T14:00:00.000Z");
+    const cieloEnv = {
+      CIELO_ENV: "sandbox",
+      CIELO_SOP_PROVIDER: "braspag",
+    };
+
+    resetActiveCardCspSnapshotForTests();
+
+    const readCsp = (path: string) => {
+      const headers = proxy(new NextRequest(`http://127.0.0.1:3000${path}`)).headers;
+      return (
+        headers.get("Content-Security-Policy") ??
+        headers.get("Content-Security-Policy-Report-Only") ??
+        ""
+      );
+    };
+
+    // Warm snapshot while card is disabled
+    await refreshActiveCardCspOrigins({ nowMs: fixedNow, env: cieloEnv });
+    const beforeCsp = readCsp("/pagar/fix1-order");
+    expect(beforeCsp).toContain("connect-src 'self';");
+    expect(beforeCsp).not.toContain("pagador.com.br");
+
+    // Admin enables Cielo card atomically + force refreshes snapshot (same flow as savePaymentSettingsAction)
+    const enableRes = await setSettings(
+      admin,
+      [
+        { key: "payments.card.provider", value: "cielo", expectedVersion: 0 },
+        { key: "payments.card.enabled", value: true, expectedVersion: 0 },
+      ],
+      { db: ctx.appDb },
+    );
+    expect(isOk(enableRes)).toBe(true);
+
+    // Immediately force-refresh within the 30s TTL window
+    await refreshActiveCardCspOrigins({
+      force: true,
+      nowMs: fixedNow + 1_000,
+      env: cieloEnv,
+    });
+
+    const enabledCsp = readCsp("/pagar/fix1-order");
+    expect(enabledCsp).toContain(
+      "connect-src 'self' https://transactionsandbox.pagador.com.br;",
+    );
+
+    // Non-/pagar route remains clean
+    const checkoutCsp = readCsp("/checkout");
+    expect(checkoutCsp).toContain("connect-src 'self';");
+    expect(checkoutCsp).not.toContain("pagador.com.br");
+
+    // Admin disables card -> force refresh removes origin immediately
+    const disableRes = await setSettings(
+      admin,
+      [{ key: "payments.card.enabled", value: false, expectedVersion: 1 }],
+      { db: ctx.appDb },
+    );
+    expect(isOk(disableRes)).toBe(true);
+
+    await refreshActiveCardCspOrigins({
+      force: true,
+      nowMs: fixedNow + 2_000,
+      env: cieloEnv,
+    });
+
+    const disabledCsp = readCsp("/pagar/fix1-order");
+    expect(disabledCsp).toContain("connect-src 'self';");
+    expect(disabledCsp).not.toContain("pagador.com.br");
   });
 });

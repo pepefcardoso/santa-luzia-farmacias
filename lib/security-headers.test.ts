@@ -16,17 +16,20 @@ describe("F1-06 AC-6: security headers and CSP builders", () => {
     expect(map.get("X-Frame-Options")).toBe("DENY");
   });
 
-  it("builds static CSP without unsafe-eval and with qrserver img-src", () => {
+  it("FIX-5: builds static CSP without unsafe-eval and without qrserver in img-src", () => {
     const csp = buildStaticCsp();
     expect(csp).not.toContain("unsafe-eval");
     expect(csp).toContain("frame-ancestors 'none'");
-    expect(csp).toContain("img-src 'self' data: https://api.qrserver.com");
+    expect(csp).toContain("img-src 'self' data:;");
+    expect(csp).not.toContain("qrserver");
   });
 
-  it("builds strict nonce CSP without unsafe-eval or script unsafe-inline", () => {
+  it("FIX-5: builds strict nonce CSP without unsafe-eval, script unsafe-inline, or qrserver", () => {
     const csp = buildNonceCsp("abc123nonce");
     expect(csp).not.toContain("unsafe-eval");
     expect(csp).toContain("script-src 'self' 'nonce-abc123nonce' 'strict-dynamic'");
+    expect(csp).toContain("img-src 'self' data:;");
+    expect(csp).not.toContain("qrserver");
     expect(csp).toContain("frame-ancestors 'none'");
   });
 

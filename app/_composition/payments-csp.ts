@@ -17,6 +17,7 @@ import { getActiveCardCspOrigins } from "@/modules/payments/queries";
 
 const CSP_SNAPSHOT_TTL_MS = 30_000;
 const GLOBAL_KEY = "__santaLuziaActiveCardCspSnapshot";
+const GLOBAL_GEN_KEY = "__santaLuziaActiveCardCspGeneration";
 
 interface CspSnapshot {
   origins: CspExtraOrigins;
@@ -34,39 +35,73 @@ function setSnapshot(value: CspSnapshot | null): void {
   g[GLOBAL_KEY] = value;
 }
 
-/**
- * Re-reads `payments.card.enabled` / `payments.card.provider` via `getSetting()` and stores the
- * resulting origins. Concurrent callers share one in-flight refresh.
- */
-export async function refreshActiveCardCspOrigins(options?: {
+function getGeneration(): number {
+  const g = globalThis as unknown as Record<string, number | undefined>;
+  return g[GLOBAL_GEN_KEY] ?? 0;
+}
+
+function nextGeneration(): number {
+  const g = globalThis as unknown as Record<string, number | undefined>;
+  const next = (g[GLOBAL_GEN_KEY] ?? 0) + 1;
+  g[GLOBAL_GEN_KEY] = next;
+  return next;
+}
+
+export interface RefreshActiveCardCspOptions {
   cspOverrides?: Partial<Record<PaymentProviderName, CspExtraOrigins>>;
   env?: Record<string, string | undefined>;
   nowMs?: number;
-}): Promise<CspExtraOrigins> {
+  /** Bypass in-flight deduplication and force a fresh read (e.g. after admin settings save). */
+  force?: boolean;
+  /** Optional resolver override for unit tests (defaults to `getActiveCardCspOrigins`). */
+  resolver?: () => Promise<CspExtraOrigins>;
+}
+
+/**
+ * Re-reads `payments.card.enabled` / `payments.card.provider` via `getSetting()` and stores the
+ * resulting origins. Concurrent callers share one in-flight refresh unless `force` is set.
+ */
+export async function refreshActiveCardCspOrigins(
+  options?: RefreshActiveCardCspOptions,
+): Promise<CspExtraOrigins> {
   const current = getSnapshot();
-  if (current?.refreshing && !options?.cspOverrides && !options?.env) {
+  if (
+    current?.refreshing &&
+    !options?.force &&
+    !options?.cspOverrides &&
+    !options?.env &&
+    !options?.resolver
+  ) {
     return current.refreshing;
   }
 
+  const gen = nextGeneration();
+
   const run = (async () => {
     try {
-      const origins = await getActiveCardCspOrigins({
-        cspOverrides: options?.cspOverrides,
-        env: options?.env,
-      });
-      setSnapshot({
-        origins,
-        fetchedAtMs: options?.nowMs ?? Date.now(),
-        refreshing: null,
-      });
+      const origins = options?.resolver
+        ? await options.resolver()
+        : await getActiveCardCspOrigins({
+            cspOverrides: options?.cspOverrides,
+            env: options?.env,
+          });
+      if (getGeneration() === gen) {
+        setSnapshot({
+          origins,
+          fetchedAtMs: options?.nowMs ?? Date.now(),
+          refreshing: null,
+        });
+      }
       return origins;
     } catch {
       // Fail closed: drop any previous snapshot so no provider origin is allowed.
-      setSnapshot({
-        origins: EMPTY_CSP_ORIGINS,
-        fetchedAtMs: options?.nowMs ?? Date.now(),
-        refreshing: null,
-      });
+      if (getGeneration() === gen) {
+        setSnapshot({
+          origins: EMPTY_CSP_ORIGINS,
+          fetchedAtMs: options?.nowMs ?? Date.now(),
+          refreshing: null,
+        });
+      }
       return EMPTY_CSP_ORIGINS;
     }
   })();
@@ -78,6 +113,20 @@ export async function refreshActiveCardCspOrigins(options?: {
   });
 
   return run;
+}
+
+/**
+ * Boot-time warmup called from `instrumentation.ts` (`register()`, nodejs runtime).
+ * Never throws and preserves fail-closed semantics (returns EMPTY origins on DB error).
+ */
+export async function warmActiveCardCspSnapshot(
+  options?: RefreshActiveCardCspOptions,
+): Promise<CspExtraOrigins> {
+  try {
+    return await refreshActiveCardCspOrigins(options);
+  } catch {
+    return EMPTY_CSP_ORIGINS;
+  }
 }
 
 /**
