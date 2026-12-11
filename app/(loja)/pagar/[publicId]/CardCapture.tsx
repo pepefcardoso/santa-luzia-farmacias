@@ -14,6 +14,7 @@ export interface ProviderCardCaptureProps extends CardCaptureProps {
   readonly provider: PaymentProviderName;
   readonly cieloScriptStatus?: "loading" | "ready" | "error";
   readonly cieloTokenConsumed?: boolean;
+  readonly cieloTokenDeadlineMs?: number | null;
   readonly onCieloTokenConsumed?: () => void;
   readonly onRefreshCieloToken?: () => Promise<CieloSopTokenRefreshOutcome>;
 }
@@ -28,6 +29,7 @@ export function CardCapture({
   provider,
   cieloScriptStatus,
   cieloTokenConsumed,
+  cieloTokenDeadlineMs,
   onCieloTokenConsumed,
   onRefreshCieloToken,
   ...props
@@ -42,6 +44,7 @@ export function CardCapture({
         {...props}
         scriptStatus={cieloScriptStatus}
         tokenConsumed={cieloTokenConsumed}
+        tokenDeadlineMs={cieloTokenDeadlineMs}
         onTokenConsumed={onCieloTokenConsumed}
         onRefreshAccessToken={onRefreshCieloToken}
       />

@@ -4,7 +4,9 @@ import {
   CIELO_SOP_CSS_CLASSES,
   CIELO_SOP_ERROR_MESSAGES,
   CIELO_SOP_TOKEN_REFRESH_MARGIN_MS,
+  computeMonotonicTokenDeadlineMs,
   extractValidCieloPaymentToken,
+  formatCieloSopRefreshErrorMessage,
   isCieloSopTokenNearExpiry,
   mapCieloSopErrorToMessage,
   normalizeCieloCardNumber,
@@ -163,38 +165,78 @@ describe("F3c-04 AC-6: Cielo SOP normalization and options mapping", () => {
     expect(msgOther).not.toContain(rawSecret);
   });
 
-  it("REV-1: isCieloSopTokenNearExpiry enforces explicit 2-minute margin before expiry", () => {
+  it("FIX-B: computeMonotonicTokenDeadlineMs and isCieloSopTokenNearExpiry enforce explicit 2-minute monotonic margin", () => {
     expect(CIELO_SOP_TOKEN_REFRESH_MARGIN_MS).toBe(2 * 60 * 1_000);
 
-    const expiresAtIso = "2026-12-10T12:20:00.000Z";
-    const expiresAtMs = Date.parse(expiresAtIso);
+    const startMonotonicMs = 5_000;
+    const deadlineMs = computeMonotonicTokenDeadlineMs(1200, startMonotonicMs);
+    expect(deadlineMs).toBe(startMonotonicMs + 1_200_000);
 
     // 1 ms before margin window -> still fresh
     expect(
       isCieloSopTokenNearExpiry(
-        expiresAtIso,
-        expiresAtMs - CIELO_SOP_TOKEN_REFRESH_MARGIN_MS - 1,
+        deadlineMs,
+        deadlineMs! - CIELO_SOP_TOKEN_REFRESH_MARGIN_MS - 1,
       ),
     ).toBe(false);
 
     // Exactly at margin boundary (18:00 of 20:00 TTL) -> needs refresh
     expect(
       isCieloSopTokenNearExpiry(
-        expiresAtIso,
-        expiresAtMs - CIELO_SOP_TOKEN_REFRESH_MARGIN_MS,
+        deadlineMs,
+        deadlineMs! - CIELO_SOP_TOKEN_REFRESH_MARGIN_MS,
       ),
     ).toBe(true);
 
-    // Past expiry -> needs refresh
-    expect(isCieloSopTokenNearExpiry(expiresAtIso, expiresAtMs + 60_000)).toBe(
+    // Past deadline -> needs refresh
+    expect(isCieloSopTokenNearExpiry(deadlineMs, deadlineMs! + 60_000)).toBe(
       true,
     );
 
-    // Malformed ISO -> conservatively treated as expired
-    expect(isCieloSopTokenNearExpiry("not-a-date", expiresAtMs)).toBe(true);
+    // Small TTL (60 s <= 2 min margin) -> immediately near expiry
+    const shortDeadline = computeMonotonicTokenDeadlineMs(60, startMonotonicMs);
+    expect(isCieloSopTokenNearExpiry(shortDeadline, startMonotonicMs)).toBe(
+      true,
+    );
 
-    // Absent expiry -> does not force unnecessary refresh
-    expect(isCieloSopTokenNearExpiry(null, expiresAtMs)).toBe(false);
-    expect(isCieloSopTokenNearExpiry(undefined, expiresAtMs)).toBe(false);
+    // Non-finite deadline -> conservatively treated as expired
+    expect(isCieloSopTokenNearExpiry(Number.NaN, startMonotonicMs)).toBe(true);
+
+    // Absent deadline -> does not force unnecessary refresh
+    expect(computeMonotonicTokenDeadlineMs(null, startMonotonicMs)).toBeNull();
+    expect(isCieloSopTokenNearExpiry(null, startMonotonicMs)).toBe(false);
+    expect(isCieloSopTokenNearExpiry(undefined, startMonotonicMs)).toBe(false);
+  });
+
+  it("FIX-G: formatCieloSopRefreshErrorMessage preserves RATE_LIMITED message and retryAfterSeconds while keeping generic fallback for other errors", () => {
+    const rateLimitedMin = formatCieloSopRefreshErrorMessage({
+      code: "RATE_LIMITED",
+      message: "Muitas tentativas. Aguarde alguns minutos e tente novamente.",
+      retryAfterSeconds: 185,
+    });
+    expect(rateLimitedMin).toContain("Muitas tentativas.");
+    expect(rateLimitedMin).toContain("4 min");
+    expect(rateLimitedMin).toContain("Pix");
+
+    const rateLimitedSec = formatCieloSopRefreshErrorMessage({
+      code: "RATE_LIMITED",
+      message: "Muitas tentativas.",
+      retryAfterSeconds: 45,
+    });
+    expect(rateLimitedSec).toContain("45 s");
+
+    const rateLimitedNoRetry = formatCieloSopRefreshErrorMessage({
+      code: "RATE_LIMITED",
+      message: "Muitas tentativas. Aguarde alguns minutos e tente novamente.",
+    });
+    expect(rateLimitedNoRetry).toBe(
+      "Muitas tentativas. Aguarde alguns minutos e tente novamente.",
+    );
+
+    const generic = formatCieloSopRefreshErrorMessage({
+      code: "ProviderError",
+      message: "Internal detail should not override generic message",
+    });
+    expect(generic).toBe(CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed);
   });
 });

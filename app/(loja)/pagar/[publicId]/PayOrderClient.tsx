@@ -30,7 +30,10 @@ import type { CieloSopTokenRefreshOutcome } from "./CieloCardCapture";
 import {
   CIELO_SOP_ERROR_MESSAGES,
   CIELO_SOP_SCRIPT_SRC,
+  computeMonotonicTokenDeadlineMs,
+  formatCieloSopRefreshErrorMessage,
 } from "./cielo-sop-helpers";
+import { createLatestOnlyGuard, type LatestOnlyGuard } from "./latest-only";
 
 const POLL_INTERVAL_MS = 3_000;
 const REDIRECT_AFTER_PAID_MS = 1_500;
@@ -93,6 +96,23 @@ export function PayOrderClient({
 
   const [cieloSopState, setCieloSopState] = useState(cardConfig.cieloSop);
   const [cieloTokenConsumed, setCieloTokenConsumed] = useState(false);
+  const [cieloTokenDeadlineMs, setCieloTokenDeadlineMs] = useState<
+    number | null
+  >(() =>
+    computeMonotonicTokenDeadlineMs(
+      cardConfig.cieloSop?.accessTokenTtlSeconds,
+      typeof performance !== "undefined" ? performance.now() : 0,
+    ),
+  );
+  const [refreshGuard] = useState<LatestOnlyGuard>(() =>
+    createLatestOnlyGuard(),
+  );
+
+  useEffect(() => {
+    return () => {
+      refreshGuard.invalidate();
+    };
+  }, [refreshGuard]);
 
   const shouldLoadCieloSopScript =
     cardConfig.enabled &&
@@ -257,13 +277,19 @@ export function PayOrderClient({
           message: CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed,
         };
       }
+      const gen = refreshGuard.begin();
+
       const res = await refreshCieloSopAccessTokenAction({
         publicId: order.publicId,
       });
+      if (!refreshGuard.isCurrent(gen)) {
+        return { ok: false, stale: true };
+      }
+
       if (!isOk(res)) {
         return {
           ok: false,
-          message: CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed,
+          message: formatCieloSopRefreshErrorMessage(res.error),
         };
       }
       const data = res.value;
@@ -284,22 +310,27 @@ export function PayOrderClient({
           message: CIELO_SOP_ERROR_MESSAGES.tokenRefreshFailed,
         };
       }
+      const nextDeadlineMs = computeMonotonicTokenDeadlineMs(
+        data.accessTokenTtlSeconds,
+        typeof performance !== "undefined" ? performance.now() : 0,
+      );
       setCieloSopState((prev) =>
         prev
           ? {
               ...prev,
               accessToken: data.accessToken,
-              accessTokenExpiresAtIso: data.accessTokenExpiresAtIso,
+              accessTokenTtlSeconds: data.accessTokenTtlSeconds,
             }
           : prev,
       );
+      setCieloTokenDeadlineMs(nextDeadlineMs);
       setCieloTokenConsumed(false);
       return {
         ok: true,
         accessToken: data.accessToken,
-        accessTokenExpiresAtIso: data.accessTokenExpiresAtIso,
+        deadlineMonotonicMs: nextDeadlineMs,
       };
-    }, [isCardLocked, isLinkValid, order.publicId]);
+    }, [isCardLocked, isLinkValid, order.publicId, refreshGuard]);
 
   async function handleCardTokenReady(tokenResult: CardCaptureTokenResult) {
     if (cardSubmitting || !isLinkValid || isCardLocked) return;
@@ -708,6 +739,7 @@ export function PayOrderClient({
                   cieloSop={cieloSopState}
                   cieloScriptStatus={cieloScriptStatus}
                   cieloTokenConsumed={cieloTokenConsumed}
+                  cieloTokenDeadlineMs={cieloTokenDeadlineMs}
                   onCieloTokenConsumed={handleCieloTokenConsumed}
                   onRefreshCieloToken={handleRefreshCieloToken}
                   onTokenReady={handleCardTokenReady}

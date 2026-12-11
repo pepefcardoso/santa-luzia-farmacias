@@ -7,7 +7,7 @@ import {
   refreshActiveCardCspOrigins,
   resetActiveCardCspSnapshotForTests,
 } from "@/app/_composition/payments-csp";
-import { auditLog, domainEvent } from "@/lib/db/schema";
+import { auditLog, domainEvent, rateLimit } from "@/lib/db/schema";
 import { createLogger } from "@/lib/logger";
 import { isErr, isOk } from "@/lib/result";
 import {
@@ -785,9 +785,7 @@ describe.skipIf(!hasDatabase)(
       expect(isOk(first)).toBe(true);
       if (!isOk(first)) return;
       expect(first.value.accessToken.length).toBeGreaterThanOrEqual(8);
-      expect(first.value.accessTokenExpiresAtIso).toBe(
-        "2026-12-10T12:20:00.000Z",
-      );
+      expect(first.value.accessTokenTtlSeconds).toBe(1200);
 
       // Second call issues a distinct unique AccessToken
       const second = await refreshCieloSopAccessTokenForOrder(
@@ -873,6 +871,115 @@ describe.skipIf(!hasDatabase)(
         expect(disabledRes.error.code).toBe("PaymentMethodDisabled");
       }
       expect(mockCielo.issuedSopAccessTokens.length).toBe(issuedBeforeDisabled);
+    });
+
+    it("FIX-C: per-order rate limit (10/10 min) blocks rotating IPs on 11th call, recovers after window, and creates zero rate_limit rows for missing/IDOR/non-payable orders", async () => {
+      const clock = makeMutableClock("2026-12-10T14:00:00.000Z");
+      const s = await seedAwaitingPaymentOrder({ totalCents: 10_000, clock });
+      const sopEnv = {
+        CIELO_ENV: "sandbox",
+        CIELO_SOP_PROVIDER: "braspag",
+        CIELO_MERCHANT_ID: mockCielo.merchantId,
+        CIELO_MERCHANT_KEY: mockCielo.merchantKey,
+        CIELO_API_URL: mockCielo.apiUrl,
+        CIELO_QUERY_URL: mockCielo.queryUrl,
+        CIELO_SOP_URL: mockCielo.sopUrl,
+        CIELO_SOP_AUTH_URL: `${mockCielo.sopUrl}/oauth2/token`,
+        CIELO_SOP_CLIENT_ID: mockCielo.sopClientId,
+        CIELO_SOP_CLIENT_SECRET: mockCielo.sopClientSecret,
+      };
+
+      const countRateLimitRows = async () => {
+        const rows = await ctx.appDb.select().from(rateLimit);
+        return rows.length;
+      };
+
+      const rowsBeforeInvalid = await countRateLimitRows();
+
+      // Non-existent order -> NotFound and ZERO new rows in rate_limit
+      const missingRes = await refreshCieloSopAccessTokenForOrder(
+        { realm: "anon" },
+        randomUUID(),
+        {
+          db: ctx.appDb,
+          clock,
+          env: sopEnv,
+          allowAccessLink: true,
+          clientIp: "10.0.0.1",
+        },
+      );
+      expect(isErr(missingRes)).toBe(true);
+      if (isErr(missingRes)) {
+        expect(missingRes.error.code).toBe("NotFound");
+      }
+      expect(await countRateLimitRows()).toBe(rowsBeforeInvalid);
+
+      // Other customer (IDOR) -> refused and ZERO new rows in rate_limit
+      const idorRes = await refreshCieloSopAccessTokenForOrder(
+        {
+          realm: "customer",
+          id: randomUUID(),
+          name: "Outro",
+          email: "outro2@example.test",
+          emailVerified: true,
+        },
+        s.orderId,
+        { db: ctx.appDb, clock, env: sopEnv, clientIp: "10.0.0.2" },
+      );
+      expect(isErr(idorRes)).toBe(true);
+      expect(await countRateLimitRows()).toBe(rowsBeforeInvalid);
+
+      // 10 re-issuances from 10 DIFFERENT rotating IPs all succeed
+      for (let i = 1; i <= 10; i += 1) {
+        const res = await refreshCieloSopAccessTokenForOrder(
+          { realm: "anon" },
+          s.orderId,
+          {
+            db: ctx.appDb,
+            clock,
+            env: sopEnv,
+            allowAccessLink: true,
+            clientIp: `10.0.0.${i}`,
+          },
+        );
+        expect(isOk(res)).toBe(true);
+      }
+
+      // 11th re-issuance from a brand-new 11th IP -> RateLimited with retryAfterSeconds and ZERO Cielo calls
+      const issuedBefore11th = mockCielo.issuedSopAccessTokens.length;
+      const blocked11th = await refreshCieloSopAccessTokenForOrder(
+        { realm: "anon" },
+        s.orderId,
+        {
+          db: ctx.appDb,
+          clock,
+          env: sopEnv,
+          allowAccessLink: true,
+          clientIp: "10.0.0.11",
+        },
+      );
+      expect(isErr(blocked11th)).toBe(true);
+      if (isErr(blocked11th)) {
+        expect(blocked11th.error.code).toBe("RateLimited");
+        expect(blocked11th.error.retryAfterSeconds).toBeGreaterThan(0);
+        expect(blocked11th.error.retryAfterSeconds).toBeLessThanOrEqual(600);
+      }
+      expect(mockCielo.issuedSopAccessTokens.length).toBe(issuedBefore11th);
+
+      // After 10-minute window expires -> re-issuance works again
+      clock.advanceMs(10 * 60_000 + 1_000);
+      const afterWindow = await refreshCieloSopAccessTokenForOrder(
+        { realm: "anon" },
+        s.orderId,
+        {
+          db: ctx.appDb,
+          clock,
+          env: sopEnv,
+          allowAccessLink: true,
+          clientIp: "10.0.0.12",
+        },
+      );
+      expect(isOk(afterWindow)).toBe(true);
     });
   },
 );

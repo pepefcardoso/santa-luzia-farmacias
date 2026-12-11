@@ -102,7 +102,7 @@ export interface CieloSopClientConfig {
   readonly environment: "sandbox" | "production";
   readonly provider: CieloSopProvider;
   readonly accessToken: string | null;
-  readonly accessTokenExpiresAtIso?: string | null;
+  readonly accessTokenTtlSeconds?: number | null;
 }
 
 export interface CardCaptureProps {
@@ -409,6 +409,7 @@ export type PaymentErrorCode =
   | "PayloadTooLarge"
   | "Conflict"
   | "CardAttemptsLocked"
+  | "RateLimited"
   | "TokenReused"
   | "InvalidInstallments";
 
@@ -417,6 +418,7 @@ export interface PaymentError {
   message: string;
   httpStatus?: number;
   retryAfterIso?: string;
+  retryAfterSeconds?: number;
 }
 
 const FORBIDDEN_PAYMENT_SECRET_KEY_TOKENS = new Set([

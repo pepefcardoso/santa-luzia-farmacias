@@ -36,17 +36,19 @@ export type CieloSopTokenRefreshOutcome =
   | {
       readonly ok: true;
       readonly accessToken: string;
-      readonly accessTokenExpiresAtIso: string | null;
+      readonly deadlineMonotonicMs: number | null;
     }
   | {
       readonly ok: false;
       readonly locked?: boolean;
+      readonly stale?: boolean;
       readonly message?: string;
     };
 
 export interface CieloCardCaptureProps extends CardCaptureProps {
   readonly scriptStatus?: "loading" | "ready" | "error";
   readonly tokenConsumed?: boolean;
+  readonly tokenDeadlineMs?: number | null;
   readonly onTokenConsumed?: () => void;
   readonly onRefreshAccessToken?: () => Promise<CieloSopTokenRefreshOutcome>;
 }
@@ -70,6 +72,7 @@ export function CieloCardCapture({
   cieloSop,
   scriptStatus = "ready",
   tokenConsumed = false,
+  tokenDeadlineMs = null,
   onTokenConsumed,
   onRefreshAccessToken,
   onTokenReady,
@@ -137,12 +140,26 @@ export function CieloCardCapture({
     }
   }, []);
 
-  // AC-5: Always clear sensitive card inputs and cancel pending timers on unmount
+  // AC-5 & FIX-F: Capture DOM input references inside effect body because React 19 clears
+  // ref.current before running useEffect cleanups; zero every detached input on unmount.
   useEffect(() => {
+    const capturedInputs = [
+      holderRef.current,
+      numberRef.current,
+      expRef.current,
+      cvvRef.current,
+      sopHolderRef.current,
+      sopNumberRef.current,
+      sopExpRef.current,
+      sopCvvRef.current,
+    ];
     return () => {
       activeRequestIdRef.current += 1;
       clearPendingTimeout();
       clearAllCardInputs();
+      for (const el of capturedInputs) {
+        if (el) el.value = "";
+      }
     };
   }, [clearAllCardInputs, clearPendingTimeout]);
 
@@ -200,10 +217,12 @@ export function CieloCardCapture({
     }
 
     let effectiveAccessToken = cieloSop.accessToken;
+    const nowMonotonicMs =
+      typeof performance !== "undefined" ? performance.now() : 0;
     const needsFreshToken =
       tokenConsumed ||
       !effectiveAccessToken ||
-      isCieloSopTokenNearExpiry(cieloSop.accessTokenExpiresAtIso, Date.now());
+      isCieloSopTokenNearExpiry(tokenDeadlineMs, nowMonotonicMs);
 
     if (needsFreshToken) {
       if (!onRefreshAccessToken) {
@@ -235,7 +254,7 @@ export function CieloCardCapture({
 
       if (!refreshResult.ok) {
         setTokenizing(false);
-        if (!refreshResult.locked) {
+        if (!refreshResult.locked && !refreshResult.stale) {
           setTokenRefreshFailed(true);
           reportError(
             refreshResult.message ??

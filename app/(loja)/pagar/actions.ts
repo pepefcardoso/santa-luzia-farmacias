@@ -327,17 +327,17 @@ const refreshCieloSopAccessTokenInputSchema = z
 export interface RefreshCieloSopAccessTokenActionDto {
   outcome: "issued" | "locked";
   accessToken: string | null;
-  accessTokenExpiresAtIso: string | null;
+  accessTokenTtlSeconds: number | null;
   lockedUntilIso: string | null;
   message: string | null;
 }
 
 /**
- * Re-issues a single-use Cielo Silent Order Post `AccessToken` for an `AWAITING_PAYMENT` order (REV-1).
+ * Re-issues a single-use Cielo Silent Order Post `AccessToken` for an `AWAITING_PAYMENT` order (REV-1, FIX-B, FIX-C).
  * - Server-only issuance (never exposes MerchantKey, ClientSecret, or OAuth access_token).
- * - Identical `NOT_FOUND` response for non-existent or unauthorized `publicId` (IDOR).
- * - Refuses when order is locked out (3 failures / 30 min), not payable, or Cielo card is disabled.
- * - Rate limited per order + IP (`10 / 10 min`) to prevent upstream Cielo abuse.
+ * - Identical `NOT_FOUND` response for non-existent, unauthorized, non-payable, or disabled `publicId` (IDOR).
+ * - Enforces per-order (`10 / 10 min`) AND per-order+IP (`10 / 10 min`) rate limits ONLY after validating
+ *   that the order exists and is payable (so non-existent `publicId` never creates rows in `rate_limit`).
  */
 export const refreshCieloSopAccessTokenAction = withPublicAction(
   refreshCieloSopAccessTokenInputSchema,
@@ -353,7 +353,10 @@ export const refreshCieloSopAccessTokenAction = withPublicAction(
     const res = await refreshCieloSopAccessTokenForOrder(
       ctx.actor,
       ctx.viewer.orderId,
-      { allowAccessLink: ctx.allowAccessLink },
+      {
+        allowAccessLink: ctx.allowAccessLink,
+        clientIp: ctx.rateLimitSubject,
+      },
     );
 
     if (isErr(res)) {
@@ -361,12 +364,24 @@ export const refreshCieloSopAccessTokenAction = withPublicAction(
         return ok<RefreshCieloSopAccessTokenActionDto>({
           outcome: "locked",
           accessToken: null,
-          accessTokenExpiresAtIso: null,
+          accessTokenTtlSeconds: null,
           lockedUntilIso: res.error.retryAfterIso ?? null,
           message: res.error.message,
         });
       }
-      if (res.error.code === "NotFound" || res.error.code === "Forbidden") {
+      if (res.error.code === "RateLimited") {
+        return err({
+          code: "RATE_LIMITED",
+          message: res.error.message,
+          retryAfterSeconds: res.error.retryAfterSeconds,
+        });
+      }
+      if (
+        res.error.code === "NotFound" ||
+        res.error.code === "Forbidden" ||
+        res.error.code === "InvalidState" ||
+        res.error.code === "PaymentMethodDisabled"
+      ) {
         return err({
           code: "NOT_FOUND",
           message: "Link de pagamento indisponível ou expirado.",
@@ -381,17 +396,9 @@ export const refreshCieloSopAccessTokenAction = withPublicAction(
     return ok<RefreshCieloSopAccessTokenActionDto>({
       outcome: "issued",
       accessToken: res.value.accessToken,
-      accessTokenExpiresAtIso: res.value.accessTokenExpiresAtIso,
+      accessTokenTtlSeconds: res.value.accessTokenTtlSeconds,
       lockedUntilIso: null,
       message: null,
     });
-  },
-  {
-    rateLimit: {
-      key: ({ input, clientIp }) =>
-        `pay:cielo_sop_token:${input.publicId}:${clientIp}`,
-      limit: 10,
-      windowSeconds: 600,
-    },
   },
 );

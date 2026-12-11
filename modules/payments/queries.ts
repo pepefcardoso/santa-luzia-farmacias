@@ -2,6 +2,7 @@ import "server-only";
 import { and, desc, eq, gt, inArray, lte } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import type { DbExecutor } from "@/lib/db/types";
+import { consume } from "@/lib/rate-limit";
 import { err, isErr, isOk, ok, type Result } from "@/lib/result";
 import { EMPTY_CSP_ORIGINS, type CspExtraOrigins } from "@/lib/security-headers";
 import { systemClock, type Clock } from "@/lib/time";
@@ -329,7 +330,7 @@ export async function getCardPaymentConfigForOrder(
 
   const cieloSop =
     resolved.value.name === "cielo" && !lockout.locked
-      ? await resolveCieloSopClientConfig(deps?.env, deps?.clock)
+      ? await resolveCieloSopClientConfig(deps?.env)
       : undefined;
 
   return {
@@ -343,15 +344,20 @@ export async function getCardPaymentConfigForOrder(
   };
 }
 
+export const CIELO_SOP_REFRESH_PER_ORDER_LIMIT = 10;
+export const CIELO_SOP_REFRESH_WINDOW_SECONDS = 600;
+
 export interface RefreshCieloSopAccessTokenDto {
   readonly accessToken: string;
-  readonly accessTokenExpiresAtIso: string | null;
+  readonly accessTokenTtlSeconds: number | null;
 }
 
 /**
- * Re-issues a single-use Cielo Silent Order Post `AccessToken` for a payable order (REV-1).
- * Refuses to issue if the actor lacks access, the order is not `AWAITING_PAYMENT` or expired,
- * Cielo credit card is disabled, or the order is locked out (3 failures / 30 min).
+ * Re-issues a single-use Cielo Silent Order Post `AccessToken` for a payable order (REV-1, FIX-B, FIX-C).
+ * - Refuses before touching `rate_limit` or Cielo if actor lacks access, order is not `AWAITING_PAYMENT`
+ *   or expired, Cielo card is disabled, or order is locked out (3 failures / 30 min).
+ * - Enforces a per-order rate limit (`10 / 10 min`) and optional per-order+IP bucket via `lib/rate-limit.ts`
+ *   BEFORE calling Cielo so rotating IPs cannot abuse upstream OAuth2/SOP endpoints (FIX-C).
  */
 export async function refreshCieloSopAccessTokenForOrder(
   actor: PaymentActor,
@@ -361,6 +367,7 @@ export async function refreshCieloSopAccessTokenForOrder(
     clock?: Clock;
     env?: Record<string, string | undefined>;
     allowAccessLink?: boolean;
+    clientIp?: string;
   },
 ): Promise<Result<RefreshCieloSopAccessTokenDto, PaymentError>> {
   const db = deps?.db ?? getDb();
@@ -426,7 +433,51 @@ export async function refreshCieloSopAccessTokenForOrder(
     });
   }
 
-  const sopConfig = await resolveCieloSopClientConfig(deps?.env, clock);
+  // FIX-C: Per-order rate limit consumed ONLY after validating order exists and is payable,
+  // and BEFORE calling Cielo. Protects against rotating-IP abuse on a single valid order.
+  const orderRl = await consume(
+    `pay:cielo_sop_token:order:${orderId}`,
+    {
+      limit: CIELO_SOP_REFRESH_PER_ORDER_LIMIT,
+      windowSeconds: CIELO_SOP_REFRESH_WINDOW_SECONDS,
+    },
+    { db, clock },
+  );
+  if (!orderRl.allowed) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((orderRl.resetAt.getTime() - now.getTime()) / 1_000),
+    );
+    return err({
+      code: "RateLimited",
+      message: "Muitas tentativas. Aguarde alguns minutos e tente novamente.",
+      retryAfterSeconds,
+    });
+  }
+
+  if (deps?.clientIp) {
+    const ipRl = await consume(
+      `pay:cielo_sop_token:${orderId}:${deps.clientIp}`,
+      {
+        limit: CIELO_SOP_REFRESH_PER_ORDER_LIMIT,
+        windowSeconds: CIELO_SOP_REFRESH_WINDOW_SECONDS,
+      },
+      { db, clock },
+    );
+    if (!ipRl.allowed) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((ipRl.resetAt.getTime() - now.getTime()) / 1_000),
+      );
+      return err({
+        code: "RateLimited",
+        message: "Muitas tentativas. Aguarde alguns minutos e tente novamente.",
+        retryAfterSeconds,
+      });
+    }
+  }
+
+  const sopConfig = await resolveCieloSopClientConfig(deps?.env);
   if (!sopConfig?.accessToken) {
     return err({
       code: "ProviderError",
@@ -437,7 +488,7 @@ export async function refreshCieloSopAccessTokenForOrder(
 
   return ok({
     accessToken: sopConfig.accessToken,
-    accessTokenExpiresAtIso: sopConfig.accessTokenExpiresAtIso ?? null,
+    accessTokenTtlSeconds: sopConfig.accessTokenTtlSeconds ?? null,
   });
 }
 
