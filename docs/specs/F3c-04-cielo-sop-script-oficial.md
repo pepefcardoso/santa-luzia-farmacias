@@ -1,8 +1,10 @@
 <!-- docs/specs/F3c-04-cielo-sop-script-oficial.md -->
 
-# F3c-04 — Cielo Silent Order Post via Script Oficial Self-Hosted
+# [CONGELADA] F3c-04 — Cielo Silent Order Post via Script Oficial Self-Hosted
 
-Fase: 3c · Depende de: F3c-01, F3c-03 · Tamanho: M · Protegido: sim (`modules/payments/**`, `docs/security/**`, `.env*`, `eslint.config.mjs`) · ADRs: 004, 005
+> **Status: CONGELADA (FROZEN).** Implementação preservada (sem exclusão) atrás de `payments.card.enabled = false` até decisão final de provedor de cartão (PagBank é o provedor alvo em `F3c-02` + `F3c-05`). Não ativar em produção sem validação manual em sandbox e confirmação por escrito da Cielo.
+
+Fase: 3c · Depende de: F3c-01, F3c-03 · Tamanho: M · Protegido: sim (`modules/payments/**`, `docs/security/**`, `.env*`, `eslint.config.mjs`) · ADRs: 004, 005, 014
 
 ## Objetivo
 
