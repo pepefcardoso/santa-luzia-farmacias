@@ -240,10 +240,15 @@ export async function setSetting(
           version: 1,
           updatedBy: actorId,
         })
+        .onConflictDoNothing()
         .returning();
 
       if (!inserted) {
-        throw new Error(`Failed to insert app_setting "${key}"`);
+        return err<SettingError>({
+          code: "VERSION_CONFLICT",
+          message:
+            "Esta configuração foi alterada por outro usuário. Recarregue e tente novamente.",
+        });
       }
 
       versionBefore = 0;
@@ -385,16 +390,23 @@ interface ValidatedSettingWrite {
   readonly expectedVersion: number | undefined;
 }
 
+export interface SetSettingsOptions {
+  db?: AppDatabase;
+  readinessProbes?: Partial<StoreReadinessProbes>;
+  checkoutReadinessProbes?: Partial<CheckoutReadinessProbes>;
+  legalDocuments?: Record<LegalDocumentKey, LegalDocumentMeta>;
+}
+
 /**
  * Applies multiple `app_setting` updates in a single atomic transaction:
  * validates permissions, schemas, and ALL `expectedVersion` checks before any write,
- * writes all or none, records one `audit_log` row per key (respecting `pii`/`sensitive`),
- * and returns the same typed `SettingError` on version conflict or validation/auth failure.
+ * delegates every write through `setSetting` (preserving readiness guards and audit semantics),
+ * and commits all or none.
  */
 export async function setSettings(
   actor: Actor,
   entries: readonly SettingBatchEntry[],
-  options?: { db?: AppDatabase },
+  options?: SetSettingsOptions,
 ): Promise<Result<SettingRecordDto<unknown>[], SettingError>> {
   if (entries.length === 0) {
     return ok([]);
@@ -482,8 +494,6 @@ export async function setSettings(
   }
 
   const db = options?.db ?? getDb();
-  const actorId = actor.realm === "staff" ? actor.id : null;
-  const actorRole = actor.realm === "staff" ? actor.role : actor.realm;
 
   // Deterministic lock order prevents deadlocks between concurrent batch writes
   const lockOrder = [...validated].sort((a, b) =>
@@ -495,14 +505,9 @@ export async function setSettings(
   try {
     const records = await db.transaction(async (tx) => {
       // 2. Lock and verify ALL expectedVersion constraints before performing any write
-      const existingByIndex = new Map<
-        number,
-        typeof appSetting.$inferSelect | undefined
-      >();
-
       for (const item of lockOrder) {
         const [existing] = await tx
-          .select()
+          .select({ version: appSetting.version })
           .from(appSetting)
           .where(
             and(
@@ -527,115 +532,26 @@ export async function setSettings(
         ) {
           throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
         }
-
-        existingByIndex.set(item.index, existing);
       }
 
-      // 3. Apply all writes and record one audit_log row per key
+      // 3. Delegate every write through `setSetting` inside the same transaction
+      //    so readiness guards (`store.enabled`, `checkout.enabled`), optimistic locking,
+      //    and audit redaction (`pii`/`sensitive`) stay in a single authoritative gateway.
       const saved: SettingRecordDto<unknown>[] = [];
-      for (const item of validated) {
-        const existing = existingByIndex.get(item.index);
-        let versionBefore: number;
-        let versionAfter: number;
-        let beforeValue: unknown;
-        let updatedAt: Date;
-
-        if (!existing) {
-          const [inserted] = await tx
-            .insert(appSetting)
-            .values({
-              key: item.key,
-              scope: item.targetScope,
-              scopeId: item.targetScopeId,
-              value: sql`${JSON.stringify(item.parsedValue)}::jsonb`,
-              version: 1,
-              updatedBy: actorId,
-            })
-            .onConflictDoNothing()
-            .returning();
-
-          if (!inserted) {
-            throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
-          }
-
-          versionBefore = 0;
-          versionAfter = inserted.version;
-          beforeValue = item.def.defaultValue;
-          updatedAt = inserted.updatedAt;
-        } else {
-          const [updated] = await tx
-            .update(appSetting)
-            .set({
-              value: sql`${JSON.stringify(item.parsedValue)}::jsonb`,
-              version: existing.version + 1,
-              updatedBy: actorId,
-              updatedAt: new Date(),
-            })
-            .where(
-              and(
-                eq(appSetting.key, item.key),
-                eq(appSetting.scope, item.targetScope),
-                eq(appSetting.scopeId, item.targetScopeId),
-                eq(appSetting.version, existing.version),
-              ),
-            )
-            .returning();
-
-          if (!updated) {
-            throw new SettingBatchAbortError(VERSION_CONFLICT_ERROR);
-          }
-
-          versionBefore = existing.version;
-          versionAfter = updated.version;
-          beforeValue = existing.value;
-          updatedAt = updated.updatedAt;
+      for (const item of entries) {
+        const res = await setSetting(actor, item.key, item.value, {
+          unitId: item.unitId,
+          expectedVersion: item.expectedVersion,
+          db: tx,
+          skipCacheInvalidation: true,
+          readinessProbes: options?.readinessProbes,
+          checkoutReadinessProbes: options?.checkoutReadinessProbes,
+          legalDocuments: options?.legalDocuments,
+        });
+        if (isErr(res)) {
+          throw new SettingBatchAbortError(res.error);
         }
-
-        const auditPayload: Record<string, unknown> = item.def.pii
-          ? {
-              key: item.key,
-              scope: item.targetScope,
-              versionBefore,
-              versionAfter,
-              changed: true,
-            }
-          : item.def.sensitive
-            ? {
-                key: item.key,
-                scope: item.targetScope,
-                versionBefore,
-                versionAfter,
-                before: "[REDACTED]",
-                after: "[REDACTED]",
-              }
-            : {
-                key: item.key,
-                scope: item.targetScope,
-                versionBefore,
-                versionAfter,
-                before: beforeValue,
-                after: item.parsedValue,
-              };
-
-        await recordAudit(tx, {
-          actor: { id: actorId, role: actorRole },
-          action: "settings.update",
-          entityType: "app_setting",
-          entityId: `${item.key}:${item.targetScope}:${item.targetScopeId}`,
-          unitId: item.targetScope === "unit" ? item.targetScopeId : null,
-          payload: auditPayload,
-        });
-
-        saved.push({
-          key: item.key,
-          scope: item.targetScope,
-          scopeId: item.targetScopeId,
-          value: item.parsedValue,
-          version: versionAfter,
-          updatedBy: actorId,
-          updatedAt: updatedAt.toISOString(),
-          isDefault: false,
-        });
+        saved.push(res.value);
       }
 
       return saved;

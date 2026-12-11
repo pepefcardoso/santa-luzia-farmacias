@@ -565,6 +565,47 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
     ).toBe(false);
   });
 
+  it("FIX-4 (P2): setSettings preserves store.enabled readiness guard and rolls back the entire batch when readiness fails", async () => {
+    const admin = makeStaffActor("admin", []);
+
+    const res = await setSettings(
+      admin,
+      [
+        {
+          key: "store.noticeBanner",
+          value: "Aviso que não deve ser gravado",
+          expectedVersion: 0,
+        },
+        {
+          key: "store.enabled",
+          value: true,
+          expectedVersion: 0,
+        },
+      ],
+      { db: ctx.appDb },
+    );
+
+    expect(isErr(res)).toBe(true);
+    if (isErr(res)) {
+      expect(res.error.code).toBe("VALIDATION_ERROR");
+      expect(res.error.message).toContain("Não é possível ligar a loja online");
+    }
+
+    // Entire batch must have rolled back: neither store.noticeBanner nor store.enabled was written
+    expect(
+      await getSetting("store.noticeBanner", { db: ctx.appDb, fresh: true }),
+    ).toBeNull();
+    expect(
+      await getSetting("store.enabled", { db: ctx.appDb, fresh: true }),
+    ).toBe(false);
+    expect(
+      await ctx.appDb
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "settings.update")),
+    ).toHaveLength(0);
+  });
+
   it("FIX-1 (ii): switching payments.card.provider fake->cielo and payments.card.enabled with force refresh updates proxy() immediately without waiting 30s TTL", async () => {
     const admin = makeStaffActor("admin", []);
     const fixedNow = Date.parse("2026-07-15T14:00:00.000Z");
