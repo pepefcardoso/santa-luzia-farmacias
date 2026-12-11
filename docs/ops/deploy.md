@@ -31,4 +31,4 @@
   ```bash
   /opt/santaluzia/scripts/deploy.sh production ghcr.io/pepefcardoso/santa-luzia-farmacias:<SHA_ANTERIOR>
   ```
-- **Rollback de banco**: migrations são forward-only; para reverter esquema destrutivo, restaurar o backup pré-deploy (ver `docs/ops/backup.md`).
+- **Rollback de banco**: migrations são forward-only; para reverter esquema destrutivo, restaurar o dump pré-deploy gerado automaticamente em `/opt/santaluzia/backups/pre-deploy/` antes das migrations (ver `docs/ops/backup.md` e `docs/runbooks/restore-drill.md`).

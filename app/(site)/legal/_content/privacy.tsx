@@ -129,12 +129,12 @@ export function PrivacyContent({ legal }: { legal: PublicStoreLegalInfoDto }) {
         <ul className="list-disc space-y-1 pl-5">
           <li>
             <strong>Hospedagem e infraestrutura:</strong> servidor próprio da
-            operação ([[PREENCHER: provedor de hospedagem]]).
+            operação (VPS dedicada Contabo).
           </li>
           <li>
             <strong>Envio de e-mails transacionais (SMTP):</strong> provedor de
             e-mail utilizado para verificação de conta e avisos de pedido
-            ([[PREENCHER: provedor SMTP]]).
+            (Amazon SES — região sa-east-1, com fallback Resend).
           </li>
           <li>
             <strong>Meios de pagamento (quando habilitados):</strong> provedores
