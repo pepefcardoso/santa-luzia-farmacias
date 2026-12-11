@@ -25,6 +25,7 @@ interface UnitSlaContext {
   hours: Awaited<ReturnType<typeof getUnitHours>>;
   closures: Awaited<ReturnType<typeof listUnitClosures>>;
   slaMinutes: number;
+  alertMinutes: number;
 }
 
 async function loadUnitSlaContextMap(
@@ -44,10 +45,15 @@ async function loadUnitSlaContextMap(
 
   const entries = await Promise.all(
     uniqueIds.map(async (uid) => {
-      const [hours, closures, slaMinutes] = await Promise.all([
+      const [hours, closures, slaMinutes, alertMinutes] = await Promise.all([
         getUnitHours(uid, { db }),
         listUnitClosures({ unitId: uid, includeGlobal: true, db }),
         getSetting("orders.confirmSlaMinutes", {
+          unitId: uid,
+          fresh: true,
+          db,
+        }),
+        getSetting("orders.confirmationAlertMinutes", {
           unitId: uid,
           fresh: true,
           db,
@@ -62,6 +68,7 @@ async function loadUnitSlaContextMap(
           hours,
           closures,
           slaMinutes,
+          alertMinutes,
         },
       ] as const;
     }),
@@ -305,8 +312,9 @@ export async function listStaffOrders(
       : 0;
     const sla = computeOrderSlaStatus(
       businessMinutes,
-      ctx?.slaMinutes ?? 30,
+      ctx?.slaMinutes ?? 60,
       r.status,
+      ctx?.alertMinutes,
     );
 
     return {
@@ -418,8 +426,9 @@ export async function getStaffOrderDetail(
     : 0;
   const sla = computeOrderSlaStatus(
     businessMinutes,
-    ctx?.slaMinutes ?? 30,
+    ctx?.slaMinutes ?? 60,
     row.status,
+    ctx?.alertMinutes,
   );
 
   const waRes = toWhatsAppNumber(row.contactPhone);

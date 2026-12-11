@@ -57,6 +57,21 @@ describe("F3a-04 AC-5: SLA badge computation", () => {
     );
   });
 
+  it("WS3: respects explicit 30/60 business min warning/escalation thresholds for pending-time badge", () => {
+    expect(computeOrderSlaStatus(29, 60, "PENDING_CONFIRMATION", 30).level).toBe(
+      "ok",
+    );
+    expect(computeOrderSlaStatus(30, 60, "PENDING_CONFIRMATION", 30).level).toBe(
+      "warning",
+    );
+    expect(computeOrderSlaStatus(59, 60, "PENDING_CONFIRMATION", 30).level).toBe(
+      "warning",
+    );
+    expect(computeOrderSlaStatus(60, 60, "PENDING_CONFIRMATION", 30).level).toBe(
+      "breached",
+    );
+  });
+
   it("marks non-pending orders as level none while preserving elapsed business minutes", () => {
     const res = computeOrderSlaStatus(45, 30, "PREPARING");
     expect(res.level).toBe("none");

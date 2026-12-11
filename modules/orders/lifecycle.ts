@@ -21,7 +21,10 @@ import { isErr } from "@/lib/result";
 import { systemClock, type Clock } from "@/lib/time";
 import { expireReservations } from "@/modules/inventory/commands";
 import type { JobQueue } from "@/modules/jobs/dto";
-import { enqueueOrderEmail } from "@/modules/notifications/commands";
+import {
+  enqueueOrderEmail,
+  enqueueOrderPush,
+} from "@/modules/notifications/commands";
 import {
   getSetting,
   getUnitHours,
@@ -32,6 +35,7 @@ import type { OrderStatus } from "./dto";
 import { emitOrderEvent } from "./events";
 import {
   evaluateBusinessMinutesThreshold,
+  evaluateUnconfirmedOrderAlertTier,
   isOrderPaidForLifecycle,
   isPickupHoldExpired,
 } from "./lifecycle-helpers";
@@ -334,16 +338,19 @@ export async function runExpireReservationsJob(
 
 export interface SlaAlertsJobResult {
   scanned: number;
+  warned: number;
   alerted: number;
   skipped: number;
   failed: number;
 }
 
 /**
- * `orders.sla_alerts` (every 5m): detects `PENDING_CONFIRMATION` orders exceeding
- * `orders.confirmationSlaMinutes` business minutes and sends `order.sla_breach`
- * ONCE per order (deduped via `domain_event` type `order.sla_breached` under
- * `FOR UPDATE SKIP LOCKED`, F3a-06 AC-3, AC-6, AC-7).
+ * `orders.sla_alerts` (every 5m): two-tier unconfirmed-order alerting in business minutes
+ * (F3a-06 AC-3, AC-6, AC-7 / WS3):
+ * - Tier 1 (warning): `>= orders.confirmationAlertMinutes` (default 30 business min) ->
+ *   emits `order.sla_warned`, notifies `orders.notifyEmails` and optional Web Push ONCE.
+ * - Tier 2 (escalation): `>= orders.confirmationSlaMinutes` (default 60 business min) ->
+ *   emits `order.sla_breached` and sends `order.sla_breach` escalation ONCE.
  */
 export async function runSlaAlertsJob(
   deps?: LifecycleJobDeps,
@@ -355,16 +362,20 @@ export async function runSlaAlertsJob(
   const log = deps?.logger ?? defaultLogger;
 
   const hoursCache = new Map<string, UnitHoursCacheEntry>();
-  const slaMinutesCache = new Map<string, number>();
+  const thresholdsCache = new Map<
+    string,
+    { alertMinutes: number; slaMinutes: number }
+  >();
 
   let scanned = 0;
+  let warned = 0;
   let alerted = 0;
   let skipped = 0;
   let failed = 0;
   let cursor: { createdAt: Date; id: string } | null = null;
 
   while (true) {
-    const notYetAlerted = sql`NOT EXISTS (
+    const notYetEscalated = sql`NOT EXISTS (
       SELECT 1 FROM "domain_event" de
       WHERE de."aggregate_type" = 'order'
         AND de."aggregate_id" = ${order.id}::text
@@ -374,13 +385,13 @@ export async function runSlaAlertsJob(
     const whereClause: SQL | undefined = cursor
       ? and(
           eq(order.status, "PENDING_CONFIRMATION"),
-          notYetAlerted,
+          notYetEscalated,
           or(
             gt(order.createdAt, cursor.createdAt),
             and(eq(order.createdAt, cursor.createdAt), gt(order.id, cursor.id)),
           ),
         )
-      : and(eq(order.status, "PENDING_CONFIRMATION"), notYetAlerted);
+      : and(eq(order.status, "PENDING_CONFIRMATION"), notYetEscalated);
 
     const rows: Array<{ id: string; unitId: string; createdAt: Date }> = await db
       .select({
@@ -399,24 +410,33 @@ export async function runSlaAlertsJob(
       scanned += 1;
       try {
         const unitCtx = await getCachedUnitHours(hoursCache, row.unitId, db);
-        let slaMinutes = slaMinutesCache.get(row.unitId);
-        if (slaMinutes === undefined) {
-          slaMinutes = await getSetting("orders.confirmationSlaMinutes", {
-            unitId: row.unitId,
-            fresh: true,
-            db,
-          });
-          slaMinutesCache.set(row.unitId, slaMinutes);
+        let thresholds = thresholdsCache.get(row.unitId);
+        if (!thresholds) {
+          const [alertMinutes, slaMinutes] = await Promise.all([
+            getSetting("orders.confirmationAlertMinutes", {
+              unitId: row.unitId,
+              fresh: true,
+              db,
+            }),
+            getSetting("orders.confirmationSlaMinutes", {
+              unitId: row.unitId,
+              fresh: true,
+              db,
+            }),
+          ]);
+          thresholds = { alertMinutes, slaMinutes };
+          thresholdsCache.set(row.unitId, thresholds);
         }
 
-        const { elapsedMinutes, exceeded } = evaluateBusinessMinutesThreshold(
+        const { elapsedMinutes, tier } = evaluateUnconfirmedOrderAlertTier(
           unitCtx.hours,
           unitCtx.closures,
           row.createdAt,
           now,
-          slaMinutes,
+          thresholds.alertMinutes,
+          thresholds.slaMinutes,
         );
-        if (!exceeded) {
+        if (tier === "none") {
           continue;
         }
 
@@ -436,6 +456,55 @@ export async function runSlaAlertsJob(
 
           if (!locked || locked.status !== "PENDING_CONFIRMATION") {
             return "skipped" as const;
+          }
+
+          if (tier === "warning") {
+            const [existingWarn] = await tx
+              .select({ id: domainEvent.id })
+              .from(domainEvent)
+              .where(
+                and(
+                  eq(domainEvent.aggregateType, "order"),
+                  eq(domainEvent.aggregateId, locked.id),
+                  eq(domainEvent.eventType, "order.sla_warned"),
+                ),
+              )
+              .limit(1);
+
+            if (existingWarn) {
+              return "skipped" as const;
+            }
+
+            await emitOrderEvent(tx, {
+              type: "order.sla_warned",
+              orderId: locked.id,
+              payload: {
+                unitId: locked.unitId,
+                businessMinutes: elapsedMinutes,
+                alertMinutes: thresholds.alertMinutes,
+              },
+            });
+
+            await enqueueOrderEmail(
+              tx,
+              {
+                template: "order.sla_breach",
+                orderId: locked.id,
+                revision: 1,
+              },
+              deps?.jobQueue,
+            );
+
+            await enqueueOrderPush(
+              tx,
+              {
+                orderId: locked.id,
+                unitId: locked.unitId,
+              },
+              deps?.jobQueue,
+            );
+
+            return "warned" as const;
           }
 
           const [existingEvent] = await tx
@@ -460,7 +529,7 @@ export async function runSlaAlertsJob(
             payload: {
               unitId: locked.unitId,
               businessMinutes: elapsedMinutes,
-              slaMinutes,
+              slaMinutes: thresholds.slaMinutes,
             },
           });
 
@@ -479,6 +548,8 @@ export async function runSlaAlertsJob(
 
         if (outcome === "alerted") {
           alerted += 1;
+        } else if (outcome === "warned") {
+          warned += 1;
         } else {
           skipped += 1;
         }
@@ -501,7 +572,7 @@ export async function runSlaAlertsJob(
     if (rows.length < batchSize) break;
   }
 
-  return { scanned, alerted, skipped, failed };
+  return { scanned, warned, alerted, skipped, failed };
 }
 
 export interface PickupHoldJobResult {
