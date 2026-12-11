@@ -1303,6 +1303,42 @@ function ReadinessTab({
           ))}
         </ul>
       </section>
+
+      <section className="rounded-xl border border-brand-200/80 bg-white p-5 shadow-xs">
+        <div className="mb-3">
+          <h2 className="font-display text-base font-semibold text-ink">
+            Recursos pós-V1 (feature flags)
+          </h2>
+          <p className="text-sm text-ink-muted">
+            Na V1 (retirada com pagamento na loja), estes recursos permanecem
+            desligados por design e não bloqueiam a abertura da loja.
+          </p>
+        </div>
+
+        <ul className="divide-y divide-brand-100">
+          {readiness.featureFlags.map((item) => {
+            const isOffByDesign = item.detail.startsWith("Desligado");
+            return (
+              <li
+                key={item.id}
+                className="flex flex-wrap items-start justify-between gap-3 py-3"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <Badge tone={isOffByDesign ? "neutral" : "brand"}>
+                      {isOffByDesign ? "Desligado por design" : "Ativo (pós-V1)"}
+                    </Badge>
+                    <span className="text-sm font-semibold text-ink">
+                      {item.label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-ink-muted">{item.detail}</p>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
     </div>
   );
 }

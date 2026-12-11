@@ -107,4 +107,13 @@ describe("F2-01 AC-1: settings registry completeness and safety", () => {
     expect(SETTINGS_REGISTRY["delivery.freeAboveCents"].schema.safeParse(-1).success).toBe(false);
     expect(SETTINGS_REGISTRY["delivery.distanceProvider"].schema.safeParse("invalid").success).toBe(false);
   });
+
+  it("WS3: enforces V1 cut defaults (pix, card, delivery false; confirmation alert 30 / escalation 60 business min)", () => {
+    expect(SETTINGS_REGISTRY["payments.pix.enabled"].defaultValue).toBe(false);
+    expect(SETTINGS_REGISTRY["payments.card.enabled"].defaultValue).toBe(false);
+    expect(SETTINGS_REGISTRY["delivery.enabled"].defaultValue).toBe(false);
+    expect(SETTINGS_REGISTRY["orders.confirmationAlertMinutes"].defaultValue).toBe(30);
+    expect(SETTINGS_REGISTRY["orders.confirmationSlaMinutes"].defaultValue).toBe(60);
+    expect(SETTINGS_REGISTRY["orders.confirmSlaMinutes"].defaultValue).toBe(60);
+  });
 });

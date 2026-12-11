@@ -5,9 +5,11 @@ import type {
 } from "@/lib/business-hours";
 import {
   evaluateBusinessMinutesThreshold,
+  evaluateUnconfirmedOrderAlertTier,
   isOrderPaidForLifecycle,
   isPickupHoldExpired,
 } from "./lifecycle-helpers";
+import type { Clock } from "@/lib/time";
 
 // KM 60 schedule: Mon-Sat 08:00-12:00 and 13:30-20:00 (10.5h = 630 business min/day), Sun closed
 const KM60_HOURS: WeeklyHourInterval[] = [1, 2, 3, 4, 5, 6].flatMap(
@@ -106,5 +108,66 @@ describe("F3a-06 AC-1 & AC-4: order lifecycle pure helpers (unit)", () => {
         storePaymentRecordedAt: new Date("2026-12-07T11:00:00.000Z"),
       }),
     ).toBe(true);
+  });
+
+  it("WS3: two-tier unconfirmed-order alerting triggers warning at 30 business min and escalates at 60 business min with injected Clock", () => {
+    // Morrotes schedule: Mon-Fri 08:00-12:00 and 13:30-18:30, Sat 08:00-12:00
+    const morrotesHours: WeeklyHourInterval[] = [
+      ...[1, 2, 3, 4, 5].flatMap((weekday) => [
+        { weekday, opens: "08:00", closes: "12:00" },
+        { weekday, opens: "13:30", closes: "18:30" },
+      ]),
+      { weekday: 6, opens: "08:00", closes: "12:00" },
+    ];
+    const createdAt = new Date("2026-12-07T14:40:00.000Z"); // Mon 11:40 BRT (20 min before lunch)
+    const clockAt = (iso: string): Clock => ({ now: () => new Date(iso) });
+
+    // Mon 13:39 BRT -> 20 (morning) + 9 (afternoon) = 29 business min -> none
+    expect(
+      evaluateUnconfirmedOrderAlertTier(
+        morrotesHours,
+        [],
+        createdAt,
+        clockAt("2026-12-07T16:39:00.000Z").now(),
+        30,
+        60,
+      ),
+    ).toEqual({ elapsedMinutes: 29, tier: "none" });
+
+    // Mon 13:40 BRT -> 20 + 10 = 30 business min -> warning
+    expect(
+      evaluateUnconfirmedOrderAlertTier(
+        morrotesHours,
+        [],
+        createdAt,
+        clockAt("2026-12-07T16:40:00.000Z").now(),
+        30,
+        60,
+      ),
+    ).toEqual({ elapsedMinutes: 30, tier: "warning" });
+
+    // Mon 14:09 BRT -> 20 + 39 = 59 business min -> still warning
+    expect(
+      evaluateUnconfirmedOrderAlertTier(
+        morrotesHours,
+        [],
+        createdAt,
+        clockAt("2026-12-07T17:09:00.000Z").now(),
+        30,
+        60,
+      ),
+    ).toEqual({ elapsedMinutes: 59, tier: "warning" });
+
+    // Mon 14:10 BRT -> 20 + 40 = 60 business min -> escalated
+    expect(
+      evaluateUnconfirmedOrderAlertTier(
+        morrotesHours,
+        [],
+        createdAt,
+        clockAt("2026-12-07T17:10:00.000Z").now(),
+        30,
+        60,
+      ),
+    ).toEqual({ elapsedMinutes: 60, tier: "escalated" });
   });
 });

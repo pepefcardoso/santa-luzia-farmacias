@@ -76,9 +76,14 @@ export function computeOrderSlaStatus(
   businessMinutes: number,
   slaMinutes: number,
   status: OrderStatus,
+  alertMinutes?: number,
 ): OrderSlaStatusDto {
   const safeMinutes = Math.max(0, Math.floor(businessMinutes));
   const safeSla = Math.max(1, Math.floor(slaMinutes));
+  const safeAlert =
+    alertMinutes !== undefined
+      ? Math.max(1, Math.floor(alertMinutes))
+      : Math.floor(safeSla * 0.7);
   const label = formatBusinessMinutesPt(safeMinutes);
 
   if (status !== "PENDING_CONFIRMATION") {
@@ -99,7 +104,7 @@ export function computeOrderSlaStatus(
     };
   }
 
-  if (safeMinutes >= Math.floor(safeSla * 0.7)) {
+  if (safeMinutes >= safeAlert) {
     return {
       businessMinutes: safeMinutes,
       slaMinutes: safeSla,

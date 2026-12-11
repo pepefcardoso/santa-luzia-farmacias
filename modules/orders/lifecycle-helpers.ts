@@ -23,6 +23,31 @@ export function evaluateBusinessMinutesThreshold(
   };
 }
 
+export type UnconfirmedOrderAlertTier = "none" | "warning" | "escalated";
+
+/**
+ * Pure helper (WS3): evaluates two-tier unconfirmed-order alerting in business minutes
+ * using `alertMinutes` (default 30) for initial unit warning and `escalationMinutes`
+ * (default 60) for manager escalation.
+ */
+export function evaluateUnconfirmedOrderAlertTier(
+  hours: readonly WeeklyHourInterval[],
+  closures: readonly ClosureOverride[],
+  since: Date,
+  now: Date,
+  alertMinutes: number,
+  escalationMinutes: number,
+): { elapsedMinutes: number; tier: UnconfirmedOrderAlertTier } {
+  const elapsedMinutes = businessMinutesBetween(hours, closures, since, now);
+  if (elapsedMinutes >= escalationMinutes) {
+    return { elapsedMinutes, tier: "escalated" };
+  }
+  if (alertMinutes < escalationMinutes && elapsedMinutes >= alertMinutes) {
+    return { elapsedMinutes, tier: "warning" };
+  }
+  return { elapsedMinutes, tier: "none" };
+}
+
 /**
  * Pure helper: returns true when an order's pickup hold window has elapsed (F3a-06 AC-4).
  */

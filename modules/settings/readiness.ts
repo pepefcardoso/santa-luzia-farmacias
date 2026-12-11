@@ -18,8 +18,10 @@ import type {
 } from "./dto";
 import {
   getPublicStoreLegalInfo,
+  getSetting,
   hasCompleteUnitProfileAndHours,
   isUnitProfileAndHoursComplete,
+  listUnitProfiles,
 } from "./queries";
 
 export interface EvaluateReadinessOptions {
@@ -214,12 +216,66 @@ export async function evaluateStoreReadiness(
     },
   ];
 
+  // WS3: Post-V1 feature flags status (informational — off by design in V1)
+  const [pixEnabled, cardEnabled, unitProfiles] = await Promise.all([
+    getSetting("payments.pix.enabled", { db: options?.db, fresh: true }),
+    getSetting("payments.card.enabled", { db: options?.db, fresh: true }),
+    listUnitProfiles({ db: options?.db }),
+  ]);
+  const unitDeliveryStates = await Promise.all(
+    unitProfiles.map((u) =>
+      getSetting("delivery.enabled", {
+        unitId: u.unitId,
+        db: options?.db,
+        fresh: true,
+      }),
+    ),
+  );
+  const anyDeliveryEnabled = unitDeliveryStates.some(Boolean);
+
+  const featureFlags: ReadinessCheckItem[] = [
+    {
+      id: "flag_payments_pix",
+      label: "Pix online (payments.pix.enabled)",
+      ok: true,
+      severity: "info",
+      detail: pixEnabled
+        ? "Habilitado (release pós-V1)."
+        : "Desligado por design (V1 = retirada com pagamento na loja).",
+      fixHref: "/admin/configuracoes?aba=pagamentos",
+      fixLabel: "Ver pagamentos",
+    },
+    {
+      id: "flag_payments_card",
+      label: "Cartão online (payments.card.enabled)",
+      ok: true,
+      severity: "info",
+      detail: cardEnabled
+        ? "Habilitado (release pós-V1)."
+        : "Desligado por design (V1 = retirada com pagamento na loja).",
+      fixHref: "/admin/configuracoes?aba=pagamentos",
+      fixLabel: "Ver pagamentos",
+    },
+    {
+      id: "flag_delivery",
+      label: "Entrega local (delivery.enabled)",
+      ok: true,
+      severity: "info",
+      detail: anyDeliveryEnabled
+        ? "Habilitado em ao menos uma unidade (release pós-V1)."
+        : "Desligado por design (V1 = retirada em loja).",
+      fixHref: "/admin/configuracoes?aba=entrega",
+      fixLabel: "Ver entrega",
+    },
+  ];
+
   const failedBlockers = blockers.filter((b) => !b.ok);
 
   return {
     ready: failedBlockers.length === 0,
     blockers,
     warnings,
+    featureFlags,
     missingLabels: failedBlockers.map((b) => `${b.label} (${b.detail})`),
   };
 }

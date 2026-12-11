@@ -101,6 +101,15 @@ export type OrderDomainEvent =
       };
     }
   | {
+      type: "order.sla_warned";
+      orderId: string;
+      payload: {
+        unitId: string;
+        businessMinutes: number;
+        alertMinutes: number;
+      };
+    }
+  | {
       type: "order.sla_breached";
       orderId: string;
       payload: {
