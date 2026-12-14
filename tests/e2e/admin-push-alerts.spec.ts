@@ -160,6 +160,7 @@ test.describe("F3a-08 Optional Staff Web Push Alerts (E2E)", () => {
         env: {
           ...process.env,
           NEXT_PUBLIC_APP_URL: origin,
+          FAKE_PAYMENT_ALLOW_LOCAL_E2E: "true",
           WORKER_ENABLED: "false",
           VAPID_PUBLIC_KEY: randomBytes(65).toString("base64url"),
           VAPID_PRIVATE_KEY: randomBytes(32).toString("base64url"),

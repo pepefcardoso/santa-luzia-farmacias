@@ -8,12 +8,24 @@ export async function register(): Promise<void> {
     return;
   }
 
-  const [{ getEnv }, { startJobs }, { warmActiveCardCspSnapshot }] =
-    await Promise.all([
-      import("@/lib/env"),
-      import("@/app/_composition/jobs"),
-      import("@/app/_composition/payments-csp"),
-    ]);
+  const [
+    { getEnv, isLocalE2eBootBypass, validateProductionBootEnv },
+    { startJobs },
+    { warmActiveCardCspSnapshot },
+  ] = await Promise.all([
+    import("@/lib/env"),
+    import("@/app/_composition/jobs"),
+    import("@/app/_composition/payments-csp"),
+  ]);
+
+  const env = getEnv();
+  const isBuildPhase = env.NEXT_PHASE === "phase-production-build";
+  const isLocalE2e = isLocalE2eBootBypass(env);
+
+  // WS1: Fail fast on production server boot if required secrets, HTTPS URL, or SMTP vars are missing.
+  if (env.NODE_ENV === "production" && !isBuildPhase && !isLocalE2e) {
+    validateProductionBootEnv();
+  }
 
   try {
     await warmActiveCardCspSnapshot();
@@ -21,7 +33,6 @@ export async function register(): Promise<void> {
     // Fail-closed: DB errors during boot must not crash application startup.
   }
 
-  const env = getEnv();
   if (!env.WORKER_ENABLED || env.NODE_ENV === "test") {
     return;
   }

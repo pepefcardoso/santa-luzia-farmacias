@@ -18,13 +18,15 @@ import {
   refreshCieloSopAccessTokenForOrder,
 } from "@/modules/payments/queries";
 
-const startPixPaymentInputSchema = z.object({
-  publicId: z
-    .string()
-    .trim()
-    .regex(PUBLIC_ORDER_ID_REGEX, "Link de pagamento inválido."),
-  idempotencyKey: z.string().trim().min(8).max(120).optional(),
-});
+const startPixPaymentInputSchema = z
+  .object({
+    publicId: z
+      .string()
+      .trim()
+      .regex(PUBLIC_ORDER_ID_REGEX, "Link de pagamento inválido."),
+    idempotencyKey: z.string().trim().min(8).max(120).optional(),
+  })
+  .strict();
 
 export interface StartPixPaymentActionDto {
   paymentId: string;
@@ -118,13 +120,15 @@ export const startPixPaymentAction = withPublicAction(
   },
 );
 
-const pollPixPaymentInputSchema = z.object({
-  publicId: z
-    .string()
-    .trim()
-    .regex(PUBLIC_ORDER_ID_REGEX, "Link de pagamento inválido."),
-  paymentId: z.uuid("Pagamento inválido."),
-});
+const pollPixPaymentInputSchema = z
+  .object({
+    publicId: z
+      .string()
+      .trim()
+      .regex(PUBLIC_ORDER_ID_REGEX, "Link de pagamento inválido."),
+    paymentId: z.uuid("Pagamento inválido."),
+  })
+  .strict();
 
 export interface PollPixPaymentStatusDto {
   paymentId: string;
