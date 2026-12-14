@@ -293,7 +293,7 @@ export const SETTINGS_REGISTRY = {
   "orders.confirmationAlertMinutes": defineSetting({
     key: "orders.confirmationAlertMinutes",
     schema: z.number().int().min(1).max(1440),
-    defaultValue: 60,
+    defaultValue: 30,
     scope: "unit",
     fallbackToGlobal: true,
     action: "settings.order_policy_manage",
