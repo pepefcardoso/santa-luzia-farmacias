@@ -75,7 +75,9 @@ else
   restic backup --tag santaluzia --tag daily "${BACKUP_TARGETS[@]}"
 
   echo "[backup:nightly] Applying retention policy (48 hourly / 7 daily / 4 weekly / 6 monthly)..."
+  # Group by host,tags so mktemp dump paths still group together under `hourly` and `daily`.
   restic forget \
+    --group-by host,tags \
     --keep-hourly 48 \
     --keep-daily 7 \
     --keep-weekly 4 \

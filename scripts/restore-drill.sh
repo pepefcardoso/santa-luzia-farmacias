@@ -72,10 +72,26 @@ SELECT 'domain_event' AS table_name, COUNT(*) AS row_count FROM domain_event;
 EOSQL
 
 echo "[restore-drill] Verifying latest migration in drizzle.__drizzle_migrations..."
-docker exec "$DB_CONTAINER" psql -U "$POSTGRES_USER" -d "$TEMP_DB" -v ON_ERROR_STOP=1 <<'EOSQL'
+JOURNAL_FILE="${JOURNAL_FILE:-/opt/santaluzia/drizzle/meta/_journal.json}"
+if [[ ! -f "$JOURNAL_FILE" && -f "drizzle/meta/_journal.json" ]]; then
+  JOURNAL_FILE="drizzle/meta/_journal.json"
+fi
+
+EXPECTED_MIGRATIONS="${EXPECTED_MIGRATIONS:-0}"
+if [[ "$EXPECTED_MIGRATIONS" == "0" && -f "$JOURNAL_FILE" ]]; then
+  if command -v node >/dev/null 2>&1; then
+    EXPECTED_MIGRATIONS="$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).entries.length);' "$JOURNAL_FILE")"
+  else
+    EXPECTED_MIGRATIONS="$(grep -c '"idx":' "$JOURNAL_FILE")"
+  fi
+fi
+
+docker exec "$DB_CONTAINER" psql -U "$POSTGRES_USER" -d "$TEMP_DB" -v ON_ERROR_STOP=1 -v expected_migrations="$EXPECTED_MIGRATIONS" <<'EOSQL'
+SELECT set_config('restore_drill.expected_migrations', :'expected_migrations', false);
 DO $$
 DECLARE
   mig_count integer;
+  expected_count integer := COALESCE(NULLIF(current_setting('restore_drill.expected_migrations', true), '')::integer, 0);
   last_id integer;
   last_hash text;
   last_created bigint;
@@ -84,11 +100,14 @@ BEGIN
   IF mig_count = 0 THEN
     RAISE EXCEPTION 'drizzle.__drizzle_migrations is empty';
   END IF;
+  IF expected_count > 0 AND mig_count < expected_count THEN
+    RAISE EXCEPTION 'Migration lag detected: restored % migrations, expected at least % per _journal.json', mig_count, expected_count;
+  END IF;
   SELECT id, hash, created_at INTO last_id, last_hash, last_created
   FROM drizzle.__drizzle_migrations
   ORDER BY created_at DESC, id DESC
   LIMIT 1;
-  RAISE NOTICE 'Migrations applied: %, latest id=%, hash=%, created_at=%', mig_count, last_id, last_hash, last_created;
+  RAISE NOTICE 'Migrations applied: % (expected >= %), latest id=%, hash=%, created_at=%', mig_count, expected_count, last_id, last_hash, last_created;
 END
 $$;
 EOSQL
