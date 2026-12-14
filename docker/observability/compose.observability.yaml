@@ -1,12 +1,24 @@
-# F0-10: Self-hosted observability stack (GlitchTip + Uptime Kuma)
+# F0-10 / WS1: Self-hosted observability stack (GlitchTip + Uptime Kuma)
 # Runs in its own Compose project on the VPS, sharing only traefik-public.
 # Both UIs require authentication and emit X-Robots-Tag: noindex, nofollow (AC-3).
 services:
   glitchtip-db:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
     container_name: obs-glitchtip-db
     restart: unless-stopped
+    init: true
+    read_only: true
+    user: postgres
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    cpus: 0.5
     mem_limit: 256m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+      - /var/run/postgresql:rw,noexec,nosuid,size=16m
     env_file:
       - .env.observability
     environment:
@@ -24,18 +36,38 @@ services:
       retries: 5
 
   glitchtip-valkey:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
     container_name: obs-glitchtip-valkey
     restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    cpus: 0.25
     mem_limit: 64m
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=64m
     networks:
       - obs-internal
 
   glitchtip-web:
-    image: glitchtip/glitchtip:v4.2
+    image: glitchtip/glitchtip:v4.2@sha256:41c4c0ac813eda1c605c30ce55d72c09f4d427f30f795db1de3def43c4977c7a
     container_name: obs-glitchtip-web
     restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    cpus: 1.0
     mem_limit: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     depends_on:
       glitchtip-db:
         condition: service_healthy
@@ -59,14 +91,25 @@ services:
       - "traefik.http.routers.glitchtip.entrypoints=websecure"
       - "traefik.http.routers.glitchtip.tls.certresolver=letsencrypt"
       - "traefik.http.routers.glitchtip.middlewares=security-headers@file,obs-noindex"
+      - "traefik.http.routers.glitchtip.service=glitchtip"
       - "traefik.http.services.glitchtip.loadbalancer.server.port=8000"
       - "traefik.http.middlewares.obs-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow, noarchive"
 
   glitchtip-worker:
-    image: glitchtip/glitchtip:v4.2
+    image: glitchtip/glitchtip:v4.2@sha256:41c4c0ac813eda1c605c30ce55d72c09f4d427f30f795db1de3def43c4977c7a
     container_name: obs-glitchtip-worker
     restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    cpus: 0.75
     mem_limit: 384m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     command: ./bin/run-celery-with-beat.sh
     depends_on:
       glitchtip-db:
@@ -83,10 +126,20 @@ services:
       - obs-internal
 
   uptime-kuma:
-    image: louislam/uptime-kuma:1
+    image: louislam/uptime-kuma:1.23.16@sha256:431fee3be822b04861cf0e35daf4beef6b7cb37391c5f26c3ad6e12ce280fe18
     container_name: obs-uptime-kuma
     restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    cpus: 0.5
     mem_limit: 256m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
     networks:
       - traefik-public
     volumes:
@@ -97,6 +150,7 @@ services:
       - "traefik.http.routers.uptime.entrypoints=websecure"
       - "traefik.http.routers.uptime.tls.certresolver=letsencrypt"
       - "traefik.http.routers.uptime.middlewares=security-headers@file,obs-noindex"
+      - "traefik.http.routers.uptime.service=uptime"
       - "traefik.http.services.uptime.loadbalancer.server.port=3001"
 
 volumes:

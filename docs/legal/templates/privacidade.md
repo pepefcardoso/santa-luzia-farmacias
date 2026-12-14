@@ -35,8 +35,8 @@
 
 ## 3. Operadores e compartilhamento
 Os dados pessoais podem ser tratados por operadores estritamente necessários ao funcionamento da loja:
-- **Hospedagem e infraestrutura:** servidor próprio da operação (`[[PREENCHER: provedor de hospedagem e localização dos servidores]]`).
-- **Envio de e-mails transacionais (SMTP):** `[[PREENCHER: provedor SMTP contratado]]`.
+- **Hospedagem e infraestrutura:** servidor próprio da operação (VPS dedicada Contabo; `[[CONFIRMAR COM JURÍDICO: detalhamento contratual de transferência internacional, se aplicável]]`).
+- **Envio de e-mails transacionais (SMTP):** Amazon SES (região `sa-east-1` — São Paulo, com fallback Resend).
 - **Meios de pagamento (quando habilitados):** provedores de pagamento responsáveis pelo processamento seguro de Pix e cartão (`[[PREENCHER: gateways ativos]]`).
 - **Cálculo de rotas e entrega (quando habilitado na etapa de entrega):** OpenRouteService (HeiGIT — geocodificação estruturada e cálculo de distância de rota) e serviços públicos de consulta de CEP (ViaCEP e BrasilAPI como fallback), recebendo exclusivamente CEP, logradouro, número, cidade e UF — nunca nome, telefone, e-mail ou número do pedido (`[[CONFIRMAR COM JURÍDICO: validar plano/termos do OpenRouteService e listagem de operadores antes de habilitar entregas]]`).
 - **Monitoramento técnico de erros:** instância própria de monitoramento (GlitchTip auto-hospedado), sem envio de dados pessoais identificáveis.

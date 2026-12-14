@@ -169,6 +169,11 @@ export interface GeneratedDeliverySlot {
   readonly remainingCapacity: number;
 }
 
+/**
+ * Delivery quote input schema (F3d-02 AC-4):
+ * Intentionally strips any unknown/PII fields (such as customer name, email, phone)
+ * so only minimal address data can ever reach outbound CEP/geocode/route providers.
+ */
 export const quoteDeliveryInputSchema = z.object({
   unitId: z.uuid("Unidade inválida."),
   cep: z
@@ -235,9 +240,11 @@ export type DeliveryQuoteResultDto =
       readonly approx?: boolean;
     };
 
-export const availableDeliverySlotsInputSchema = z.object({
-  unitId: z.uuid("Unidade inválida."),
-});
+export const availableDeliverySlotsInputSchema = z
+  .object({
+    unitId: z.uuid("Unidade inválida."),
+  })
+  .strict();
 
 export type AvailableDeliverySlotsInput = z.infer<
   typeof availableDeliverySlotsInputSchema
