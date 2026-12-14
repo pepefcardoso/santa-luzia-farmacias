@@ -23,14 +23,18 @@ export const submitPrivacyRequestSchema = z.object({
   type: z.enum(["export", "erasure"]),
 });
 
-export const publicPrivacyRequestSchema = z.object({
-  email: z.string().trim().email("Informe um e-mail válido.").max(254),
-  type: z.enum(["export", "erasure"]),
-});
+export const publicPrivacyRequestSchema = z
+  .object({
+    email: z.string().trim().email("Informe um e-mail válido.").max(254),
+    type: z.enum(["export", "erasure"]),
+  })
+  .strict();
 
-export const confirmPublicPrivacyRequestSchema = z.object({
-  token: z.string().trim().min(1, "Link de confirmação inválido ou expirado."),
-});
+export const confirmPublicPrivacyRequestSchema = z
+  .object({
+    token: z.string().trim().min(1, "Link de confirmação inválido ou expirado."),
+  })
+  .strict();
 
 export const adminPrivacyListFilterSchema = z.object({
   status: z

@@ -17,14 +17,14 @@
 
 ### Staging
 ```bash
-docker compose -p santaluzia-staging --env-file .env.staging \
+docker compose -p santaluzia-staging --env-file .env.staging --env-file .env.staging.tools \
   -f docker-compose.yml -f compose.staging.yaml \
   --profile tools run --rm tools pnpm db:migrate
 ```
 
 ### Produção
 ```bash
-docker compose -p santaluzia-prod --env-file .env \
+docker compose -p santaluzia-prod --env-file .env --env-file .env.tools \
   -f docker-compose.yml \
   --profile tools run --rm tools pnpm db:migrate
 ```
@@ -35,14 +35,14 @@ O script roda com a role `app` (`DATABASE_URL`) e imprime o link de convite **um
 
 ### Staging
 ```bash
-docker compose -p santaluzia-staging --env-file .env.staging \
+docker compose -p santaluzia-staging --env-file .env.staging --env-file .env.staging.tools \
   -f docker-compose.yml -f compose.staging.yaml \
   --profile tools run --rm tools pnpm staff:create-admin --email admin@santaluziafarmacias.com.br
 ```
 
 ### Produção
 ```bash
-docker compose -p santaluzia-prod --env-file .env \
+docker compose -p santaluzia-prod --env-file .env --env-file .env.tools \
   -f docker-compose.yml \
   --profile tools run --rm tools pnpm staff:create-admin --email admin@santaluziafarmacias.com.br
 ```

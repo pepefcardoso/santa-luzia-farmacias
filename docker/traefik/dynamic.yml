@@ -1,0 +1,77 @@
+# docker/traefik/dynamic.yml — Reference Traefik file-provider template (WS1)
+# Deploy to Traefik's dynamic config directory on the VPS (e.g. /opt/traefik/dynamic/santaluzia.yml).
+#
+# Header ownership (docs/ops/security-headers.md):
+# - Traefik sends ONLY HSTS (`Strict-Transport-Security`) so headers are never duplicated with the Next.js app.
+# - Next.js (`next.config.ts` + `proxy.ts`) sends CSP, X-Content-Type-Options, Referrer-Policy,
+#   Permissions-Policy, X-Frame-Options, and Cache-Control.
+#
+# HSTS preload decision:
+# - `stsPreload: false` in V1. Enable preload only after 90 days of stable HTTPS across apex + all subdomains
+#   (including mail/staging/status/glitchtip) and explicit owner sign-off.
+http:
+  middlewares:
+    security-headers:
+      headers:
+        stsSeconds: 63072000
+        stsIncludeSubdomains: true
+        stsPreload: false
+        forceSTSHeader: true
+
+    # Edge rate limits (defense in depth on top of app-level Postgres rate limits)
+    rl-auth:
+      rateLimit:
+        average: 20
+        burst: 40
+        period: 1m
+
+    rl-admin-login:
+      rateLimit:
+        average: 10
+        burst: 20
+        period: 1m
+
+    rl-webhooks:
+      rateLimit:
+        average: 60
+        burst: 120
+        period: 1m
+
+  routers:
+    # Optional higher-priority path routers attaching edge rate limits to sensitive paths.
+    # Replace service name if Traefik discovers the container under a different Docker service key.
+    santaluzia-auth:
+      rule: "Host(`santaluziafarmacias.com.br`) && PathPrefix(`/api/auth`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: letsencrypt
+      middlewares:
+        - security-headers@file
+        - rl-auth@file
+      service: santaluzia@docker
+      priority: 100
+
+    santaluzia-admin-login:
+      rule: "Host(`santaluziafarmacias.com.br`) && PathPrefix(`/admin/login`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: letsencrypt
+      middlewares:
+        - security-headers@file
+        - rl-admin-login@file
+      service: santaluzia@docker
+      priority: 100
+
+    santaluzia-webhooks:
+      rule: "Host(`santaluziafarmacias.com.br`) && PathPrefix(`/api/webhooks`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: letsencrypt
+      middlewares:
+        - security-headers@file
+        - rl-webhooks@file
+      service: santaluzia@docker
+      priority: 100
