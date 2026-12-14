@@ -15,7 +15,7 @@ Adicionar proteção contra fraude e transferência de responsabilidade (*liabil
 2. **SDK JavaScript oficial no navegador:**
    - Script: `https://assets.pagseguro.com.br/checkout-sdk-js/rc/dist/browser/pagseguro.min.js` (avaliar self-host + hash/SRI ou `nonce` + CSP estrita apenas em `/pagar/*`).
    - Inicialização: `window.PagSeguro.setUp({ session, env })`.
-   - Autenticação 3DS: `await window.PagSeguro.authenticate3DS({ amount, card, customer, billingAddress, shippingAddress, dataOnly: false })` — executa fluxo silencioso (*frictionless*) ou abre o desafio do emissor (*challenge* via SMS/push/app) e retorna `{ id: "3DS_...", status, authenticationStatus }`.
+   - Autenticação 3DS (conforme guia oficial `developer.pagbank.com.br/reference/criar-pagar-pedido-com-3ds-validacao-pagbank`): `await window.PagSeguro.authenticate3DS({ data: { customer, paymentMethod, amount, billingAddress, dataOnly: false } })` — executa fluxo silencioso (*frictionless*) ou abre o desafio do emissor (*challenge* via SMS/push/app) e retorna `{ id: "3DS_...", status, authenticationStatus }`.
    - Criptografia do cartão: `window.PagSeguro.encryptCard({ publicKey, holder, number, expMonth, expYear, securityCode })` (RSA com `PAGBANK_PUBLIC_KEY`).
 3. **Cobrança na Orders API (`POST /orders`, servidor):**
    - Enviar o cartão criptografado (`card.encrypted`) **e** `payment_method.authentication_method: { type: "THREEDS", id: "<3DS_ID>" }`.
@@ -41,8 +41,9 @@ Adicionar proteção contra fraude e transferência de responsabilidade (*liabil
 
 - **Escopo esperado:** **SAQ A-EP** (a página `/pagar/[publicId]` hospeda campos HTML de cartão que são criptografados/autenticados no navegador pelo SDK do PagBank antes do envio).
 - **Requisitos PCI DSS v4.0:** Req. 6.4.3 (inventário, autorização e integridade dos scripts carregados na página de pagamento) e Req. 11.6.1 (detecção de adulteração de scripts/cabeçalhos).
-- **CSP em `/pagar/*`:** somente quando `payments.card.enabled = true` e `payments.card.provider = "pagbank"`, incluir estritamente as origens exigidas pelo SDK 3DS do PagBank (`script-src`, `connect-src`, `frame-src` para o desafio 3DS do emissor — documentar a lista exata confirmada em sandbox na `docs/security/pci.md` sem usar curingas amplos).
-- **Alternativa de menor escopo PCI (a decidir antes da implementação):** avaliar se o PagBank Checkout Hospedado (redirect) reduz para SAQ A vs. manter página própria `/pagar/[publicId]` com SAQ A-EP.
+- **CSP em `/pagar/*` e trade-off de domínios de emissores (3DS challenge):** segundo a documentação oficial do PagBank, desafios 3DS carregam iframes/scripts dos servidores ACS de cada banco emissor (domínios variáveis por emissor, com recomendação explícita do PagBank de não restringir a uma lista estática de domínios). Logo:
+  - Se optar por SDK embutido em `/pagar/[publicId]` (**SAQ A-EP**): isolar a política exclusivamente em `/pagar/*` (somente quando `payments.card.enabled = true` e `payments.card.provider = "pagbank"`), documentando em `docs/security/pci.md` a abertura controlada de `frame-src https:` (necessária para os desafios ACS dos emissores) e os controles compensatórios exigidos por PCI DSS v4.0 Req. 6.4.3 / 11.6.1.
+  - **Alternativa recomendada de menor escopo PCI e CSP mais estrita (a decidir antes da aprovação):** avaliar **PagBank Checkout Hospedado (redirect)**, que reduz o escopo para **SAQ A** e evita carregar iframes/scripts de emissores 3DS no domínio da farmácia.
 
 ## Custos e pré-requisitos comerciais (não inventar)
 
@@ -57,5 +58,5 @@ Adicionar proteção contra fraude e transferência de responsabilidade (*liabil
 - **AC-4** Webhook + `getPayment` transicionam `IN_REVIEW → PAID` (e pedido → `PAID`) ou `IN_REVIEW → FAILED` de forma idempotente; eventos duplicados são no-op.
 - **AC-5** Reserva de estoque não expira enquanto houver pagamento em `IN_REVIEW` dentro do teto configurado; job de reconciliação consulta `getPayment` periodicamente para `IN_REVIEW` sem webhook.
 - **AC-6** Mensagens ao cliente em `IN_REVIEW` e recusa antifraude são genéricas em PT-BR (sem código interno do emissor/antifraude e sem PII).
-- **AC-7** `docs/security/pci.md` atualizado com origens CSP exatas do 3DS e avaliação SAQ A-EP revisada por humano.
+- **AC-7** `docs/security/pci.md` atualizado refletindo o modelo aprovado (CSP de `/pagar/*` compatível com desafios ACS 3DS no modelo SAQ A-EP, ou redirect no modelo SAQ A) e revisado por humano.
 - **AC-8** Evidência manual em sandbox PagBank cobrindo: 3DS *frictionless* aprovado, 3DS *challenge* aprovado, 3DS recusado e `IN_ANALYSIS → PAID` / `FAILED`.
