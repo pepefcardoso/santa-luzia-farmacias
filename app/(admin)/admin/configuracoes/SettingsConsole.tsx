@@ -93,6 +93,7 @@ export interface GlobalOrderSettingsBundle {
 }
 
 export interface PaymentSettingsBundle {
+  payAtStoreEnabled: SettingRecordDto<boolean>;
   pixEnabled: SettingRecordDto<boolean>;
   cardEnabled: SettingRecordDto<boolean>;
   pixProvider: SettingRecordDto<PaymentProviderName>;
@@ -1900,6 +1901,11 @@ function PaymentsSettingsTab({
 
         <input
           type="hidden"
+          name="payAtStoreEnabledVersion"
+          value={paymentSettings.payAtStoreEnabled.version}
+        />
+        <input
+          type="hidden"
           name="pixEnabledVersion"
           value={paymentSettings.pixEnabled.version}
         />
@@ -1938,6 +1944,27 @@ function PaymentsSettingsTab({
           name="cardStatementDescriptorVersion"
           value={paymentSettings.cardStatementDescriptor.version}
         />
+
+        <div className="space-y-2 rounded-lg border border-brand-100 p-4">
+          <label
+            htmlFor="payments-pay-at-store-enabled"
+            className="flex items-center gap-2 text-sm font-semibold text-ink"
+          >
+            <input
+              id="payments-pay-at-store-enabled"
+              name="payAtStoreEnabled"
+              type="checkbox"
+              defaultChecked={paymentSettings.payAtStoreEnabled.value}
+              className="h-4 w-4 rounded border-brand-300 text-brand-700"
+            />
+            Habilitar pagamento na retirada na loja (payment.payAtStoreEnabled)
+          </label>
+          <p className="text-xs text-ink-muted">
+            Permite que o cliente pague no balcão ao retirar o pedido (dinheiro,
+            Pix ou cartão). Se todas as formas de pagamento estiverem
+            desativadas, o checkout fica bloqueado.
+          </p>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-3 rounded-lg border border-brand-100 p-4">

@@ -118,13 +118,13 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
   it("F2-01 AC-2: setSetting enforces optimistic locking and records before/after in audit_log", async () => {
     const admin = makeStaffActor("admin", []);
 
-    const initial = await getSettingWithMeta("payment.pixEnabled", {
+    const initial = await getSettingWithMeta("payment.payAtStoreEnabled", {
       db: ctx.appDb,
     });
     expect(initial.value).toBe(true);
     expect(initial.version).toBe(0);
 
-    const first = await setSetting(admin, "payment.pixEnabled", false, {
+    const first = await setSetting(admin, "payment.payAtStoreEnabled", false, {
       expectedVersion: 0,
       db: ctx.appDb,
     });
@@ -134,7 +134,7 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
     expect(first.value.value).toBe(false);
 
     // Stale expectedVersion (0 instead of 1) must fail with VERSION_CONFLICT
-    const stale = await setSetting(admin, "payment.pixEnabled", true, {
+    const stale = await setSetting(admin, "payment.payAtStoreEnabled", true, {
       expectedVersion: 0,
       db: ctx.appDb,
     });
@@ -144,9 +144,9 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
     }
 
     // Current value remains false
-    expect(await getSetting("payment.pixEnabled", { db: ctx.appDb })).toBe(
-      false,
-    );
+    expect(
+      await getSetting("payment.payAtStoreEnabled", { db: ctx.appDb }),
+    ).toBe(false);
 
     // Audit log recorded before: true, after: false
     const [audit] = await ctx.appDb
@@ -162,7 +162,7 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
       .limit(1);
 
     expect(audit?.payload).toMatchObject({
-      key: "payment.pixEnabled",
+      key: "payment.payAtStoreEnabled",
       scope: "global",
       versionBefore: 0,
       versionAfter: 1,

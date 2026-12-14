@@ -116,4 +116,14 @@ describe("F2-01 AC-1: settings registry completeness and safety", () => {
     expect(SETTINGS_REGISTRY["orders.confirmationSlaMinutes"].defaultValue).toBe(60);
     expect(SETTINGS_REGISTRY["orders.confirmSlaMinutes"].defaultValue).toBe(60);
   });
+
+  it("FX4: removes duplicate legacy payment.pixEnabled and payment.cardEnabled while keeping payment.payAtStoreEnabled", () => {
+    expect(isSettingKey("payment.pixEnabled")).toBe(false);
+    expect(isSettingKey("payment.cardEnabled")).toBe(false);
+    expect(isSettingKey("payment.payAtStoreEnabled")).toBe(true);
+    expect(SETTINGS_REGISTRY["payment.payAtStoreEnabled"].defaultValue).toBe(true);
+    expect(SETTINGS_REGISTRY["payment.payAtStoreEnabled"].action).toBe(
+      "settings.payment_manage",
+    );
+  });
 });

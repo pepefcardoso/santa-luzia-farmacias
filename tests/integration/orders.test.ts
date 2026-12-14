@@ -643,5 +643,46 @@ describe.skipIf(!hasDatabase)(
         ),
       ).rejects.toThrow();
     });
+
+    it("FX4: rejects pay_at_store order on the server when payment.payAtStoreEnabled is false", async () => {
+      const admin = makeStaff("admin", []);
+      const { unitId, productId } = await seedUnitAndProduct(ctx, admin);
+      const payload = {
+        unitId,
+        fulfillmentType: "pickup" as const,
+        paymentMode: "pay_at_store" as const,
+        contact: {
+          name: "Cliente FX4",
+          email: "fx4@example.test",
+          phone: "48999990000",
+        },
+        items: [{ productId, quantity: 1 }],
+        idempotencyKey: "idem-fx4-pay-at-store-off",
+      };
+
+      const disabled = await setSetting(
+        admin,
+        "payment.payAtStoreEnabled",
+        false,
+        { db: ctx.appDb },
+      );
+      expect(isOk(disabled)).toBe(true);
+
+      const rejected = await createOrder(ANON_ACTOR, payload, {
+        db: ctx.appDb,
+      });
+      expect(isErr(rejected) && rejected.error.code).toBe(
+        "PaymentMethodUnavailable",
+      );
+
+      // Re-enabling restores the pay-at-store flow
+      await setSetting(admin, "payment.payAtStoreEnabled", true, {
+        db: ctx.appDb,
+      });
+      const accepted = await createOrder(ANON_ACTOR, payload, {
+        db: ctx.appDb,
+      });
+      expect(isOk(accepted)).toBe(true);
+    });
   },
 );

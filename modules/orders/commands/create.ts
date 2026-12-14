@@ -87,6 +87,19 @@ export async function createOrder(
     }
   }
 
+  if (input.paymentMode === "pay_at_store") {
+    const payAtStoreEnabled = await getSetting("payment.payAtStoreEnabled", {
+      fresh: true,
+      db,
+    });
+    if (!payAtStoreEnabled) {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "Pagamento na retirada na loja não está disponível no momento.",
+      });
+    }
+  }
+
   if (input.paymentMode === "online") {
     const onlineAvailable = await isAnyOnlinePaymentAvailable({
       db,
@@ -567,6 +580,19 @@ export async function placeOrder(
       });
     }
   }
+  if (input.paymentMode === "pay_at_store") {
+    const payAtStoreEnabled = await getSetting("payment.payAtStoreEnabled", {
+      fresh: true,
+      db,
+    });
+    if (!payAtStoreEnabled) {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "Pagamento na retirada na loja não está disponível no momento.",
+      });
+    }
+  }
+
   if (input.paymentMode === "online") {
     const onlineAvailable = await isAnyOnlinePaymentAvailable({
       db,

@@ -540,6 +540,8 @@ export const saveGlobalOrderPolicyAction = withStaffAction(
 );
 
 const savePaymentSettingsFormSchema = z.object({
+  payAtStoreEnabled: boolFromForm,
+  payAtStoreEnabledVersion: versionFromForm.default(0),
   pixEnabled: boolFromForm,
   pixEnabledVersion: versionFromForm,
   cardEnabled: boolFromForm,
@@ -632,6 +634,11 @@ export const savePaymentSettingsAction = withStaffAction(
         key: "payments.card.statementDescriptor",
         value: input.cardStatementDescriptor,
         expectedVersion: input.cardStatementDescriptorVersion,
+      },
+      {
+        key: "payment.payAtStoreEnabled",
+        value: input.payAtStoreEnabled,
+        expectedVersion: input.payAtStoreEnabledVersion,
       },
       {
         key: "payments.pix.enabled",

@@ -308,5 +308,42 @@ describe.skipIf(!hasDatabase)(
         consents.find((c) => c.purpose === "privacy")?.documentVersion,
       ).toBe("4.2");
     });
+
+    it("FX4: readiness reports payment_method_enabled blocker when payAtStore, pix, and card are all disabled", async () => {
+      const admin = makeAdminActor();
+      await setSetting(admin, "payment.payAtStoreEnabled", false, {
+        db: ctx.appDb,
+      });
+      await setSetting(admin, "payments.pix.enabled", false, {
+        db: ctx.appDb,
+      });
+      await setSetting(admin, "payments.card.enabled", false, {
+        db: ctx.appDb,
+      });
+
+      const blockedReport = await evaluateStoreReadiness({
+        db: ctx.appDb,
+        probes: PASSING_PROBES,
+        legalDocuments: APPROVED_DOCS,
+      });
+      const paymentBlocker = blockedReport.blockers.find(
+        (b) => b.id === "payment_method_enabled",
+      );
+      expect(paymentBlocker?.ok).toBe(false);
+      expect(blockedReport.ready).toBe(false);
+
+      // Re-enabling payAtStore clears the payment blocker
+      await setSetting(admin, "payment.payAtStoreEnabled", true, {
+        db: ctx.appDb,
+      });
+      const okReport = await evaluateStoreReadiness({
+        db: ctx.appDb,
+        probes: PASSING_PROBES,
+        legalDocuments: APPROVED_DOCS,
+      });
+      expect(
+        okReport.blockers.find((b) => b.id === "payment_method_enabled")?.ok,
+      ).toBe(true);
+    });
   },
 );

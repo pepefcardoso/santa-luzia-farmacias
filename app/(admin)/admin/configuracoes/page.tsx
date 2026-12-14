@@ -156,6 +156,7 @@ export default async function AdminSettingsPage() {
     maxItemsPerOrder,
     maxOpenPerCustomer,
     confirmationMode,
+    payAtStoreEnabled,
     pixEnabled,
     cardEnabled,
     pixProvider,
@@ -168,6 +169,7 @@ export default async function AdminSettingsPage() {
     getSettingWithMeta("orders.maxItemsPerOrder", { fresh: true }),
     getSettingWithMeta("orders.maxOpenPerCustomer", { fresh: true }),
     getSettingWithMeta("orders.confirmationMode", { fresh: true }),
+    getSettingWithMeta("payment.payAtStoreEnabled", { fresh: true }),
     getSettingWithMeta("payments.pix.enabled", { fresh: true }),
     getSettingWithMeta("payments.card.enabled", { fresh: true }),
     getSettingWithMeta("payments.pix.provider", { fresh: true }),
@@ -179,6 +181,7 @@ export default async function AdminSettingsPage() {
   ]);
 
   const paymentSettings: PaymentSettingsBundle = {
+    payAtStoreEnabled,
     pixEnabled,
     cardEnabled,
     pixProvider,

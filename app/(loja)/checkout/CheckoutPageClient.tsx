@@ -172,19 +172,27 @@ export function CheckoutPageClient({
   const effectiveFulfillmentType: "pickup" | "delivery" = isDeliveryAllowed
     ? fulfillmentType
     : "pickup";
+  const hasAnyPaymentMethod =
+    effectiveFulfillmentType === "delivery"
+      ? initialData.onlinePaymentEnabled
+      : initialData.payAtStoreEnabled || initialData.onlinePaymentEnabled;
   const effectivePaymentMode: "pay_at_store" | "online" =
     effectiveFulfillmentType === "delivery"
       ? "online"
-      : initialData.onlinePaymentEnabled
+      : initialData.payAtStoreEnabled && initialData.onlinePaymentEnabled
         ? paymentMode
-        : "pay_at_store";
-  const isCheckoutBlocked = quote
-    ? !quote.unit.storeEnabled ||
-      !quote.unit.checkoutEnabled ||
-      quote.unit.temporarilyClosed
-    : unitInfo
-      ? !unitInfo.checkoutEnabled || unitInfo.temporarilyClosed
-      : true;
+        : initialData.onlinePaymentEnabled
+          ? "online"
+          : "pay_at_store";
+  const isCheckoutBlocked =
+    !hasAnyPaymentMethod ||
+    (quote
+      ? !quote.unit.storeEnabled ||
+        !quote.unit.checkoutEnabled ||
+        quote.unit.temporarilyClosed
+      : unitInfo
+        ? !unitInfo.checkoutEnabled || unitInfo.temporarilyClosed
+        : true);
 
   const isOpenNow = quote
     ? quote.unit.isOpenNow
@@ -308,9 +316,11 @@ export function CheckoutPageClient({
         >
           <p className="font-semibold">Checkout indisponível nesta unidade</p>
           <p className="mt-1">
-            {quote?.unit.temporarilyClosed || unitInfo?.temporarilyClosed
-              ? "Esta unidade está fechada temporariamente e não está recebendo pedidos no momento."
-              : "Os pedidos online estão desativados nesta unidade no momento."}
+            {!hasAnyPaymentMethod
+              ? "Nenhuma forma de pagamento está habilitada no momento."
+              : quote?.unit.temporarilyClosed || unitInfo?.temporarilyClosed
+                ? "Esta unidade está fechada temporariamente e não está recebendo pedidos no momento."
+                : "Os pedidos online estão desativados nesta unidade no momento."}
           </p>
         </div>
       )}
@@ -637,7 +647,8 @@ export function CheckoutPageClient({
 
             <fieldset className="space-y-2.5">
               <legend className="sr-only">Escolha a forma de pagamento</legend>
-              {effectiveFulfillmentType === "pickup" && (
+              {effectiveFulfillmentType === "pickup" &&
+                initialData.payAtStoreEnabled && (
                 <label
                   className={`flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border-2 p-3 ${
                     effectivePaymentMode === "pay_at_store"
@@ -696,6 +707,12 @@ export function CheckoutPageClient({
                     </span>
                   </span>
                 </label>
+              )}
+              {!hasAnyPaymentMethod && (
+                <p className="rounded-lg border border-accent-700/30 bg-accent-50 p-3 text-sm text-accent-900">
+                  Nenhuma forma de pagamento está disponível no momento. Não é
+                  possível finalizar o pedido.
+                </p>
               )}
             </fieldset>
           </section>
