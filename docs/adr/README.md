@@ -19,3 +19,6 @@ ADR aceito só muda por novo ADR. Caminho protegido (revisão humana).
 | 011 | Pedido: carrinho no cliente, reserva na confirmação, baixa na separação | Aceito |
 | 012 | Jobs: fila em Postgres, execução no processo do web | Aceito |
 | 013 | Mídia de produtos em volume local, servida por rota própria | Aceito |
+| 014 | Corte da V1 e política de feature flags | Aceito |
+| 015 | E-mail transacional via Amazon SES (sa-east-1) e entregabilidade | Aceito |
+| 016 | Política de backup V1 (RPO 1 h / RTO 4 h) e plano WAL/PITR pré-3b | Aceito |
