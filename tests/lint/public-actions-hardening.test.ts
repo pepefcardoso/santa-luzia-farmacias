@@ -71,14 +71,13 @@ describe("WS1: Public Server Actions rate limiting and strict Zod schemas", () =
       }).success,
     ).toBe(false);
 
-    expect(
-      quoteDeliveryInputSchema.safeParse({
-        unitId: "00000000-0000-4000-8000-000000000001",
-        cep: "88704-000",
-        number: "100",
-        extraField: "injected",
-      }).success,
-    ).toBe(false);
+    const parsedQuote = quoteDeliveryInputSchema.parse({
+      unitId: "00000000-0000-4000-8000-000000000001",
+      cep: "88704-000",
+      number: "100",
+      extraField: "injected",
+    });
+    expect("extraField" in parsedQuote).toBe(false);
 
     expect(
       availableDeliverySlotsInputSchema.safeParse({

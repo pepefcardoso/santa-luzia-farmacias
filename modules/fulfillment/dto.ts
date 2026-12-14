@@ -169,29 +169,32 @@ export interface GeneratedDeliverySlot {
   readonly remainingCapacity: number;
 }
 
-export const quoteDeliveryInputSchema = z
-  .object({
-    unitId: z.uuid("Unidade inválida."),
-    cep: z
-      .string()
-      .trim()
-      .min(1, "Informe o CEP.")
-      .max(20, "CEP inválido."),
-    street: z.string().trim().max(200).optional(),
-    number: z
-      .string()
-      .trim()
-      .min(1, "Informe o número do endereço.")
-      .max(30, "Número muito longo."),
-    subtotalCents: z
-      .number()
-      .int("Subtotal deve ser inteiro em centavos.")
-      .min(0, "Subtotal não pode ser negativo.")
-      .max(100_000_000, "Subtotal excede o limite permitido.")
-      .optional()
-      .default(0),
-  })
-  .strict();
+/**
+ * Delivery quote input schema (F3d-02 AC-4):
+ * Intentionally strips any unknown/PII fields (such as customer name, email, phone)
+ * so only minimal address data can ever reach outbound CEP/geocode/route providers.
+ */
+export const quoteDeliveryInputSchema = z.object({
+  unitId: z.uuid("Unidade inválida."),
+  cep: z
+    .string()
+    .trim()
+    .min(1, "Informe o CEP.")
+    .max(20, "CEP inválido."),
+  street: z.string().trim().max(200).optional(),
+  number: z
+    .string()
+    .trim()
+    .min(1, "Informe o número do endereço.")
+    .max(30, "Número muito longo."),
+  subtotalCents: z
+    .number()
+    .int("Subtotal deve ser inteiro em centavos.")
+    .min(0, "Subtotal não pode ser negativo.")
+    .max(100_000_000, "Subtotal excede o limite permitido.")
+    .optional()
+    .default(0),
+});
 
 export type QuoteDeliveryInput = z.input<typeof quoteDeliveryInputSchema>;
 export type ParsedQuoteDeliveryInput = z.infer<typeof quoteDeliveryInputSchema>;
