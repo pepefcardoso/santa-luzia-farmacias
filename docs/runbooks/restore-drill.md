@@ -16,25 +16,30 @@ Validar que os backups criptografados do PostgreSQL 17 armazenados no bucket ext
 
 ## Passo a passo
 
+> **Atalho automatizado:** execute `/opt/santaluzia/scripts/restore-drill.sh` em staging. O script restaura o último snapshot do restic em um banco temporário descartável, valida contagens, última migration em `drizzle.__drizzle_migrations`, revogação de `DELETE` da role `app` e imprime o RTO em segundos.
+
 1. **Selecionar o backup mais recente**
-   - Baixar o arquivo de dump criptografado mais recente do bucket externo (B2/R2) e o respectivo arquivo de checksum (SHA-256).
-   - Validar o checksum (`sha256sum -c`).
+   - Baixar/restaurar o snapshot mais recente do bucket externo (B2/R2) via `restic restore latest`.
 2. **Descriptografar em diretório temporário seguro**
-   - Descriptografar o arquivo em diretório com permissão `0700` (nunca em `/tmp` compartilhado nem dentro do repositório).
+   - Restaurar em diretório com permissão `0700` (nunca em `/tmp` compartilhado nem dentro do repositório).
 3. **Provisionar banco limpo**
    - Criar um banco vazio (ex.: `santa_luzia_drill`) e garantir as roles `migrator` e `app` com `docker/db/init/01-roles.sh`.
 4. **Restaurar o dump**
    - Registrar o horário de início (`t0`).
    - Executar `pg_restore --no-owner --role=migrator --dbname="$DRILL_MIGRATOR_URL" <arquivo.dump>` (ou `psql` se dump SQL).
-   - Registrar o horário de término (`t1`) e calcular o tempo total (`RTO = t1 - t0`).
+   - Registrar o horário de término (`t1`) e calcular o tempo total (`RTO = t1 - t0`). Meta V1: **RTO ≤ 4 horas**.
 5. **Verificações obrigatórias de integridade**
-   - Confirmar que a tabela `__drizzle_migrations` contém a última migration aplicada em produção (incluindo `0019_f3b_05_reconciliation_and_refunds.sql`).
-   - Conferir contagens básicas (`unit`, `product`, `order`, `payment`, `refund`, `audit_log`, `domain_event`).
-   - Confirmar permissões da role `app` (ex.: `DELETE` negado em `audit_log`, `domain_event`, `payment`, `payment_event`, `refund`).
+   - Derivar dinamicamente a última migration esperada a partir de `drizzle/meta/_journal.json`:
+     ```bash
+     node -e 'const j = require("./drizzle/meta/_journal.json"); console.log(j.entries.length, j.entries.at(-1).tag);'
+     ```
+     e confirmar que `drizzle.__drizzle_migrations` no banco restaurado possui o mesmo número de migrations aplicadas.
+   - Conferir contagens básicas (`unit`, `product`, `"order"`, `payment`, `refund`, `audit_log`, `domain_event`).
+   - Confirmar permissões da role `app` (`DELETE` negado em `audit_log`, `domain_event`, `payment`, `payment_event`, `refund`).
    - Subir a aplicação em staging apontando para o banco restaurado com `WORKER_ENABLED=false` e verificar `GET /api/health` retornando `200`.
 6. **Limpeza**
    - Remover o dump descriptografado (`shred -u` ou `rm`) e destruir o banco temporário `santa_luzia_drill`.
-7. **Registrar a execução abaixo** (e na descrição do PR / checklist do gate da Fase 3b).
+7. **Registrar a execução abaixo** (e na descrição do PR / checklist do gate correspondente).
 
 ## Registro de execuções (AC-9)
 

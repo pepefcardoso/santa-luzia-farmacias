@@ -206,7 +206,7 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
             `Recebemos o seu pedido ${d.orderNumber} no valor total de ${d.totalBrl}.`,
             contactLine,
             ...buildDeliveryEmailParagraphs(d),
-            "Nossa equipe vai conferir os itens em estoque e enviar uma confirmação em breve.",
+            "Nossa equipe vai conferir os itens em estoque e enviar uma confirmação em até 1 hora útil.",
           ],
           ctaLabel: "Acompanhar pedido",
           ctaUrl: actionUrl,
@@ -457,6 +457,24 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
             "Caso ainda deseje adquirir os itens, você pode realizar um novo pedido na loja online ou falar com a unidade.",
           ],
           ctaLabel: "Ver pedido",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
+    case "order.sla_warning": {
+      const d = data as EmailTemplateDataMap["order.sla_warning"];
+      return {
+        subject: `Aviso de confirmação: pedido ${d.orderNumber} aguardando (${d.unitName})`,
+        ...renderLayout({
+          title: `Pedido aguardando confirmação — ${d.orderNumber}`,
+          greeting: `Equipe ${d.unitName},`,
+          bodyParagraphs: [
+            `O pedido ${d.orderNumber} (${d.totalBrl}) atingiu o alerta intermediário em minutos úteis na unidade ${d.unitName} e ainda aguarda confirmação.`,
+            "Acesse o painel administrativo para revisar o estoque e confirmar ou ajustar o pedido dentro do prazo de SLA.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
           ctaUrl: actionUrl,
           footerText: d.legalFooter,
         }),

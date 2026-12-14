@@ -367,6 +367,7 @@ describe("F1-02: transactional email (transport, templates, env)", () => {
     for (const template of ORDER_EMAIL_TEMPLATE_NAMES) {
       const actionPath =
         template === "order.staff_new" ||
+        template === "order.sla_warning" ||
         template === "order.sla_breach" ||
         template === "order.pickup_hold_paid_alert"
           ? "/admin/pedidos/SL-000042"
@@ -393,6 +394,10 @@ describe("F1-02: transactional email (transport, templates, env)", () => {
       expect(rendered.text).toContain("SL-000042");
       expect(rendered.html).toContain(actionPath);
       expect(rendered.html).toContain("11.222.333/0001-81");
+      if (template === "order.sla_warning") {
+        expect(rendered.subject).toContain("Aviso de confirmação");
+        expect(rendered.text).not.toMatch(/estourado/i);
+      }
     }
   });
 

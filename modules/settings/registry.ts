@@ -282,7 +282,7 @@ export const SETTINGS_REGISTRY = {
   "orders.confirmSlaMinutes": defineSetting({
     key: "orders.confirmSlaMinutes",
     schema: z.number().int().min(1).max(1440),
-    defaultValue: 30,
+    defaultValue: 60,
     scope: "unit",
     fallbackToGlobal: true,
     action: "settings.order_policy_manage",
@@ -290,8 +290,8 @@ export const SETTINGS_REGISTRY = {
     pii: false,
     description: "SLA em minutos úteis para confirmação de pedido pela equipe (legado).",
   }),
-  "orders.confirmationSlaMinutes": defineSetting({
-    key: "orders.confirmationSlaMinutes",
+  "orders.confirmationAlertMinutes": defineSetting({
+    key: "orders.confirmationAlertMinutes",
     schema: z.number().int().min(1).max(1440),
     defaultValue: 30,
     scope: "unit",
@@ -299,7 +299,18 @@ export const SETTINGS_REGISTRY = {
     action: "settings.order_policy_manage",
     sensitive: false,
     pii: false,
-    description: "SLA em minutos úteis para confirmação de pedido pela equipe.",
+    description: "Alerta inicial em minutos úteis para pedido aguardando confirmação (aviso à unidade).",
+  }),
+  "orders.confirmationSlaMinutes": defineSetting({
+    key: "orders.confirmationSlaMinutes",
+    schema: z.number().int().min(1).max(1440),
+    defaultValue: 60,
+    scope: "unit",
+    fallbackToGlobal: true,
+    action: "settings.order_policy_manage",
+    sensitive: false,
+    pii: false,
+    description: "SLA em minutos úteis para confirmação de pedido pela equipe (escalação).",
   }),
   "orders.paymentLinkTtlHours": defineSetting({
     key: "orders.paymentLinkTtlHours",

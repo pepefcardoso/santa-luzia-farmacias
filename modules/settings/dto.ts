@@ -194,7 +194,7 @@ export interface ReadinessCheckItem {
   id: string;
   label: string;
   ok: boolean;
-  severity: "blocker" | "warning";
+  severity: "blocker" | "warning" | "info";
   detail: string;
   fixHref: string;
   fixLabel: string;
@@ -204,6 +204,7 @@ export interface StoreReadinessReport {
   ready: boolean;
   blockers: ReadinessCheckItem[];
   warnings: ReadinessCheckItem[];
+  featureFlags: ReadinessCheckItem[];
   missingLabels: string[];
 }
 
