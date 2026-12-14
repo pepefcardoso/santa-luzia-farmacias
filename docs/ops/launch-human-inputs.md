@@ -17,7 +17,7 @@ Este documento consolida **todos os marcadores `[[PREENCHER]]` e `[[CONFIRMAR CO
 | `store.legal.rtCrf` | Número de registro no CRF-SC | Farmacêutico RT | [ ] Pendente |
 | `store.legal.dpoEmail` | E-mail oficial do Encarregado de Dados (DPO / LGPD) | Direção / Jurídico | [ ] Pendente |
 | `orders.notifyEmails` (Morrotes) | Lista de e-mails da equipe de Morrotes para alertas de pedido/SLA | Gerência Morrotes | [ ] Pendente |
-| `privacy.cpfRetentionDays` | Prazo de retenção do CPF opcional na nota (padrão técnico: 30 dias — validar com contador/jurídico) | Contador / Jurídico | [ ] Pendente |
+| `privacy.cpfRetentionDays` | Prazo de retenção do CPF opcional na nota — configurável em `/admin/configuracoes?aba=loja` (padrão: 30 dias — validar com contador/jurídico) | Contador / Jurídico | [ ] Pendente |
 
 ## 2. Textos legais e aprovações jurídicas (`STATUS = "approved"`)
 

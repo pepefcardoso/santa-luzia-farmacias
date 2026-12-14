@@ -68,6 +68,7 @@ export interface StoreLegalSettingsBundle {
   termsVersion: SettingRecordDto<string>;
   privacyVersion: SettingRecordDto<string>;
   returnsVersion: SettingRecordDto<string>;
+  cpfRetentionDays: SettingRecordDto<number>;
 }
 
 export interface StockSettingsBundle {
@@ -367,6 +368,11 @@ function StoreLegalTab({
       <input type="hidden" name="termsVersionVer" value={storeLegal.termsVersion.version} />
       <input type="hidden" name="privacyVersionVer" value={storeLegal.privacyVersion.version} />
       <input type="hidden" name="returnsVersionVer" value={storeLegal.returnsVersion.version} />
+      <input
+        type="hidden"
+        name="cpfRetentionDaysVersion"
+        value={storeLegal.cpfRetentionDays.version}
+      />
 
       <div className="grid gap-4 sm:grid-cols-2">
         <FormField id="legal-name" label="Razão social">
@@ -420,6 +426,22 @@ function StoreLegalTab({
             type="email"
             defaultValue={storeLegal.dpoEmail.value ?? ""}
             placeholder="privacidade@santaluziafarmacias.com.br"
+          />
+        </FormField>
+        <FormField
+          id="privacy-cpf-retention-days"
+          label="Retenção do CPF na nota (dias)"
+          hint="Controla por quantos dias o CPF informado na nota fiscal é mantido após conclusão ou cancelamento do pedido (1 a 3650 dias)."
+        >
+          <Input
+            id="privacy-cpf-retention-days"
+            name="cpfRetentionDays"
+            type="number"
+            min={1}
+            max={3650}
+            step={1}
+            defaultValue={storeLegal.cpfRetentionDays.value}
+            required
           />
         </FormField>
       </div>

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { getCapabilities, type Actor } from "@/modules/identity/queries";
+import {
+  authorize,
+  getCapabilities,
+  type Actor,
+} from "@/modules/identity/queries";
+import { isErr, isOk } from "@/lib/result";
 import {
   getSettingDefinition,
   isSettingKey,
@@ -115,5 +120,41 @@ describe("F2-01 AC-1: settings registry completeness and safety", () => {
     expect(SETTINGS_REGISTRY["orders.confirmationAlertMinutes"].defaultValue).toBe(30);
     expect(SETTINGS_REGISTRY["orders.confirmationSlaMinutes"].defaultValue).toBe(60);
     expect(SETTINGS_REGISTRY["orders.confirmSlaMinutes"].defaultValue).toBe(60);
+  });
+
+  it("FX3: validates privacy.cpfRetentionDays bounds (1-3650 int), metadata, and settings.legal_manage RBAC", () => {
+    const def = SETTINGS_REGISTRY["privacy.cpfRetentionDays"];
+    expect(def.defaultValue).toBe(30);
+    expect(def.scope).toBe("global");
+    expect(def.action).toBe("settings.legal_manage");
+    expect(def.pii).toBe(false);
+    expect(def.sensitive).toBe(false);
+
+    // Valid bounds
+    expect(def.schema.safeParse(1).success).toBe(true);
+    expect(def.schema.safeParse(30).success).toBe(true);
+    expect(def.schema.safeParse(3650).success).toBe(true);
+
+    // Invalid bounds / types
+    expect(def.schema.safeParse(0).success).toBe(false);
+    expect(def.schema.safeParse(-1).success).toBe(false);
+    expect(def.schema.safeParse(3651).success).toBe(false);
+    expect(def.schema.safeParse(30.5).success).toBe(false);
+    expect(def.schema.safeParse("30").success).toBe(false);
+
+    // RBAC: admin allowed; non-legal roles denied
+    expect(isOk(authorize(ADMIN_ACTOR, def.action))).toBe(true);
+    for (const role of ["manager", "attendant", "pharmacist"] as const) {
+      const nonLegalActor: Actor = {
+        realm: "staff",
+        id: `${role}-test`,
+        name: role,
+        email: `${role}@example.test`,
+        role,
+        unitIds: ["unit-1"],
+        isAdmin: false,
+      };
+      expect(isErr(authorize(nonLegalActor, def.action))).toBe(true);
+    }
   });
 });

@@ -677,4 +677,63 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
     expect(disabledCsp).toContain("connect-src 'self';");
     expect(disabledCsp).not.toContain("pagador.com.br");
   });
+
+  it("FX3: persists privacy.cpfRetentionDays, reads fresh, audits without PII, enforces bounds and settings.legal_manage", async () => {
+    const admin = makeStaffActor("admin", []);
+    const manager = makeStaffActor("manager", []);
+
+    // Non-legal role is denied
+    const denied = await setSetting(manager, "privacy.cpfRetentionDays", 60, {
+      db: ctx.appDb,
+    });
+    expect(isErr(denied)).toBe(true);
+    if (isErr(denied)) {
+      expect(denied.error.code).toBe("FORBIDDEN");
+    }
+
+    // Out-of-bounds values rejected
+    const tooLow = await setSetting(admin, "privacy.cpfRetentionDays", 0, {
+      db: ctx.appDb,
+    });
+    expect(isErr(tooLow)).toBe(true);
+    const tooHigh = await setSetting(admin, "privacy.cpfRetentionDays", 3651, {
+      db: ctx.appDb,
+    });
+    expect(isErr(tooHigh)).toBe(true);
+
+    // Valid update persists and is read with fresh: true
+    const updated = await setSetting(admin, "privacy.cpfRetentionDays", 90, {
+      expectedVersion: 0,
+      db: ctx.appDb,
+    });
+    expect(isOk(updated)).toBe(true);
+
+    const freshValue = await getSetting("privacy.cpfRetentionDays", {
+      fresh: true,
+      db: ctx.appDb,
+    });
+    expect(freshValue).toBe(90);
+
+    // Audit log records change without PII
+    const [audit] = await ctx.appDb
+      .select()
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.action, "settings.update"),
+          eq(auditLog.entityType, "app_setting"),
+        ),
+      )
+      .orderBy(desc(auditLog.createdAt))
+      .limit(1);
+
+    expect(audit?.payload).toMatchObject({
+      key: "privacy.cpfRetentionDays",
+      scope: "global",
+      versionBefore: 0,
+      versionAfter: 1,
+      before: 30,
+      after: 90,
+    });
+  });
 });
