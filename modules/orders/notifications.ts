@@ -15,6 +15,7 @@ export const ORDER_EMAIL_TEMPLATES = [
   "order.expired",
   "order.reservation_expired",
   "order.cancelled",
+  "order.sla_warning",
   "order.sla_breach",
   "order.pickup_hold_paid_alert",
 ] as const;

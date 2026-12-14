@@ -1,9 +1,10 @@
 <!-- docs/design/trier-launch-fields.md -->
 
-# Campos do Painel "Lançar no Trier" (F3a-05)
+# [LAYOUT PROVISÓRIO] Campos do Painel "Lançar no Trier" (F3a-05)
 
-> **Status: provisório — aguardando amostra real (prints/exportação de uma venda no PDV do Trier pela equipe da farmácia).**
-> Assim que a amostra real for fornecida (ação humana da F3a-05), revisar a ordem dos campos e o formato do texto de "Copiar tudo".
+> **[LAYOUT PROVISÓRIO — NÃO FINAL]**
+> Status: **layout provisório** — aguardando amostra real (prints/exportação de uma venda no PDV do Trier pela equipe da farmácia).
+> Assim que a amostra real for registrada aqui (sem dados reais de clientes), revisar a ordem dos campos e o formato do texto de "Copiar tudo" antes de encerrar o piloto.
 
 ## Objetivo
 

@@ -14,6 +14,7 @@ export const ORDER_EMAIL_TEMPLATE_NAMES = [
   "order.expired",
   "order.reservation_expired",
   "order.cancelled",
+  "order.sla_warning",
   "order.sla_breach",
   "order.pickup_hold_paid_alert",
   "order.payment_divergence_alert",
@@ -192,6 +193,7 @@ export type EmailTemplateDataMap = {
   "order.expired": OrderEmailData;
   "order.reservation_expired": OrderEmailData;
   "order.cancelled": OrderEmailData;
+  "order.sla_warning": OrderEmailData;
   "order.sla_breach": OrderEmailData;
   "order.pickup_hold_paid_alert": OrderEmailData;
   "order.payment_divergence_alert": OrderEmailData;
@@ -285,6 +287,11 @@ export const sendEmailInputSchema = z.discriminatedUnion("template", [
   z.object({
     to: safeEmailSchema,
     template: z.literal("order.cancelled"),
+    data: orderEmailDataSchema,
+  }),
+  z.object({
+    to: safeEmailSchema,
+    template: z.literal("order.sla_warning"),
     data: orderEmailDataSchema,
   }),
   z.object({
