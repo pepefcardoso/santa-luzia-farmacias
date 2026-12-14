@@ -22,7 +22,7 @@ SMTP_PASS=<SMTP_PASSWORD_SES>
 MAIL_FROM="Santa Luzia Farmácias <nao-responda@mail.santaluziafarmacias.com.br>"
 ```
 
-> Em produção, a guarda de boot (`lib/env.ts` — `validateProductionBootEnv`) recusa iniciar o servidor se `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` ou `SMTP_PASS` estiverem ausentes.
+> Em produção, a guarda de boot (`lib/env.ts` — `validateProductionBootEnv`) recusa iniciar o servidor se `MAIL_FROM`, `SMTP_HOST` ou `SMTP_PORT` estiverem ausentes (`SMTP_USER` e `SMTP_PASS` são opcionais no boot guard para permitir relays SMTP internos sem autenticação, mas obrigatórios para envio autenticado no Amazon SES).
 
 ## 3. Passo a passo de provisionamento no AWS SES (humano)
 
