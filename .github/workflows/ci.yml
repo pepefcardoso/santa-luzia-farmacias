@@ -43,6 +43,90 @@ jobs:
       - name: Check Drizzle migration drift
         run: pnpm db:check
 
+      - name: Verify vendored Cielo SOP script exists
+        run: test -s public/vendor/cielo/silentorderpost-1.0.min.js
+
+      - name: Verify Docker Compose prod/staging isolation (WS0 / F1-09 AC-4)
+        run: |
+          set -euo pipefail
+          TMP_ENV_DIR="$(mktemp -d)"
+          cleanup() {
+            rm -rf "$TMP_ENV_DIR"
+            rm -f .env .env.tools .env.staging .env.staging.tools
+          }
+          trap cleanup EXIT
+
+          cat > .env <<'EOF'
+          NODE_ENV=production
+          NEXT_PUBLIC_APP_URL=https://santaluziafarmacias.com.br
+          DATABASE_URL=postgres://app:synthetic@db:5432/santaluzia
+          PROD_ONLY_SENTINEL=must_never_leak_to_staging
+          EOF
+
+          cat > .env.tools <<'EOF'
+          POSTGRES_DB=santaluzia
+          POSTGRES_USER=migrator
+          POSTGRES_PASSWORD=synthetic_prod_migrator_pw
+          APP_DB_PASSWORD=synthetic_prod_app_pw
+          DATABASE_MIGRATOR_URL=postgres://migrator:synthetic_prod_migrator_pw@db:5432/santaluzia
+          DATABASE_URL=postgres://app:synthetic_prod_app_pw@db:5432/santaluzia
+          EOF
+
+          cat > .env.staging <<'EOF'
+          NODE_ENV=production
+          NEXT_PUBLIC_APP_URL=https://staging.santaluziafarmacias.com.br
+          DATABASE_URL=postgres://app:synthetic@db:5432/santaluzia_staging
+          STAGING_BASIC_AUTH_USERS=staging:$$2y$$05$$synthetic
+          EOF
+
+          cat > .env.staging.tools <<'EOF'
+          POSTGRES_DB=santaluzia_staging
+          POSTGRES_USER=migrator
+          POSTGRES_PASSWORD=synthetic_stg_migrator_pw
+          APP_DB_PASSWORD=synthetic_stg_app_pw
+          DATABASE_MIGRATOR_URL=postgres://migrator:synthetic_stg_migrator_pw@db:5432/santaluzia_staging
+          DATABASE_URL=postgres://app:synthetic_stg_app_pw@db:5432/santaluzia_staging
+          EOF
+
+          docker compose -p santaluzia-prod --env-file .env --env-file .env.tools \
+            -f docker-compose.yml config --format json > "$TMP_ENV_DIR/prod.json"
+
+          docker compose -p santaluzia-staging --env-file .env.staging --env-file .env.staging.tools \
+            -f docker-compose.yml -f compose.staging.yaml config --format json > "$TMP_ENV_DIR/staging.json"
+
+          node -e '
+            const fs = require("node:fs");
+            const prod = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const staging = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+            const forbiddenWebEnv = ["DATABASE_MIGRATOR_URL", "POSTGRES_PASSWORD", "APP_DB_PASSWORD"];
+            for (const [name, cfg] of [["prod", prod], ["staging", staging]]) {
+              if (cfg.services.worker) {
+                throw new Error(`${name}: dead worker service must not exist`);
+              }
+              const webEnv = cfg.services.web.environment || {};
+              for (const key of forbiddenWebEnv) {
+                if (key in webEnv) {
+                  throw new Error(`${name}: web environment must not contain ${key}`);
+                }
+              }
+            }
+
+            const stagingWebEnv = staging.services.web.environment || {};
+            if ("PROD_ONLY_SENTINEL" in stagingWebEnv) {
+              throw new Error("staging: web inherited key unique to .env (PROD_ONLY_SENTINEL)");
+            }
+
+            const stagingLabels = JSON.stringify(staging.services.web.labels || {});
+            if (stagingLabels.includes("Host(`santaluziafarmacias.com.br`)")) {
+              throw new Error("staging: web labels inherited production Host(`santaluziafarmacias.com.br`)");
+            }
+            if (!stagingLabels.includes("Host(`staging.santaluziafarmacias.com.br`)")) {
+              throw new Error("staging: web labels missing staging host");
+            }
+            console.log("Compose isolation checks passed.");
+          ' "$TMP_ENV_DIR/prod.json" "$TMP_ENV_DIR/staging.json"
+
       - name: Build production bundle
         run: pnpm build
 
@@ -244,6 +328,11 @@ jobs:
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Read app version
+        id: app_meta
+        run: |
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
       - name: Build Docker web image (no push)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -252,16 +341,32 @@ jobs:
           tags: santaluzia-web:ci
           load: true
           push: false
+          build-args: |
+            APP_VERSION=${{ steps.app_meta.outputs.version }}
+            APP_COMMIT_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke do sharp na imagem final
+      - name: Smoke do sharp, metadados de build e assets públicos na imagem final
         run: |
           docker run --rm santaluzia-web:ci node -e "
+            const fs = require('node:fs');
             const sharp = require('sharp');
+            if (process.env.APP_COMMIT_SHA !== '${{ github.sha }}') {
+              console.error('Unexpected APP_COMMIT_SHA:', process.env.APP_COMMIT_SHA);
+              process.exit(1);
+            }
+            if (!process.env.APP_VERSION) {
+              console.error('Missing APP_VERSION');
+              process.exit(1);
+            }
+            if (!fs.existsSync('/app/public/vendor/cielo/silentorderpost-1.0.min.js')) {
+              console.error('Missing Cielo SOP vendored script in runner image');
+              process.exit(1);
+            }
             sharp({ create: { width: 8, height: 8, channels: 3, background: '#fff' } })
               .webp().toBuffer()
-              .then(b => { if (!b.length) process.exit(1); console.log('sharp ok'); })
+              .then(b => { if (!b.length) process.exit(1); console.log('runner smoke ok'); })
               .catch(e => { console.error(e); process.exit(1); });
           "
 
@@ -271,5 +376,8 @@ jobs:
           context: .
           target: tools
           push: false
+          build-args: |
+            APP_VERSION=${{ steps.app_meta.outputs.version }}
+            APP_COMMIT_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

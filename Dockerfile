@@ -17,6 +17,10 @@ RUN corepack enable && corepack prepare pnpm@10.28.2 --activate && chmod -R a+rX
 
 # F1-09: Non-root tools stage for forward-only migrations and admin scripts (offline pnpm, no server CMD, no EXPOSE)
 FROM builder AS tools
+ARG APP_VERSION=0.2.0
+ARG APP_COMMIT_SHA=unknown
+ENV APP_VERSION=$APP_VERSION
+ENV APP_COMMIT_SHA=$APP_COMMIT_SHA
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN addgroup --system --gid 1001 nodejs \
   && adduser --system --uid 1001 nextjs \
@@ -26,8 +30,12 @@ USER nextjs
 
 FROM base AS runner
 WORKDIR /app
+ARG APP_VERSION=0.2.0
+ARG APP_COMMIT_SHA=unknown
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
+ENV APP_VERSION=$APP_VERSION
+ENV APP_COMMIT_SHA=$APP_COMMIT_SHA
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 COPY --from=builder /app/public ./public
