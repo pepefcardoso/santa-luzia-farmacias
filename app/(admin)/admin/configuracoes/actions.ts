@@ -57,6 +57,8 @@ const saveStoreLegalFormSchema = z.object({
   privacyVersionVer: versionFromForm,
   returnsVersion: z.string().trim().min(1).max(40),
   returnsVersionVer: versionFromForm,
+  indexingEnabled: boolFromForm,
+  indexingEnabledVersion: versionFromForm,
 });
 
 export const saveStoreLegalAction = withStaffAction(
@@ -65,7 +67,7 @@ export const saveStoreLegalAction = withStaffAction(
   async ({ actor, input }) => {
     const entries: Array<{
       key: SettingKey;
-      value: string | null;
+      value: string | boolean | null;
       expectedVersion: number;
     }> = [
       {
@@ -122,6 +124,11 @@ export const saveStoreLegalAction = withStaffAction(
         key: "legal.returnsVersion",
         value: input.returnsVersion,
         expectedVersion: input.returnsVersionVer,
+      },
+      {
+        key: "store.indexingEnabled",
+        value: input.indexingEnabled,
+        expectedVersion: input.indexingEnabledVersion,
       },
     ];
 

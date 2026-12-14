@@ -68,6 +68,7 @@ export interface StoreLegalSettingsBundle {
   termsVersion: SettingRecordDto<string>;
   privacyVersion: SettingRecordDto<string>;
   returnsVersion: SettingRecordDto<string>;
+  indexingEnabled: SettingRecordDto<boolean>;
 }
 
 export interface StockSettingsBundle {
@@ -367,6 +368,11 @@ function StoreLegalTab({
       <input type="hidden" name="termsVersionVer" value={storeLegal.termsVersion.version} />
       <input type="hidden" name="privacyVersionVer" value={storeLegal.privacyVersion.version} />
       <input type="hidden" name="returnsVersionVer" value={storeLegal.returnsVersion.version} />
+      <input
+        type="hidden"
+        name="indexingEnabledVersion"
+        value={storeLegal.indexingEnabled.version}
+      />
 
       <div className="grid gap-4 sm:grid-cols-2">
         <FormField id="legal-name" label="Razão social">
@@ -459,6 +465,27 @@ function StoreLegalTab({
             required
           />
         </FormField>
+      </div>
+
+      <div className="space-y-1 rounded-lg border border-brand-100 p-4">
+        <label
+          htmlFor="store-indexing-enabled"
+          className="flex items-center gap-2 text-sm font-semibold text-ink"
+        >
+          <input
+            id="store-indexing-enabled"
+            name="indexingEnabled"
+            type="checkbox"
+            defaultChecked={storeLegal.indexingEnabled.value}
+            className="h-4 w-4 rounded border-brand-300 text-brand-700"
+          />
+          Permitir indexação da vitrine por buscadores (store.indexingEnabled)
+        </label>
+        <p className="text-xs text-ink-muted">
+          Desligado por padrão. Mantenha desligado durante o piloto fechado: a
+          vitrine fica fora do sitemap e com noindex. Ligue somente no
+          lançamento público, junto com o link da loja na landing.
+        </p>
       </div>
 
       <div className="flex justify-end">

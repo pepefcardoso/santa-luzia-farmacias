@@ -27,6 +27,9 @@ export async function generateMetadata({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }): Promise<Metadata> {
   const params = await searchParams;
+  const indexingEnabled = await getSetting("store.indexingEnabled", {
+    fresh: true,
+  });
   const hasFiltersOrSort = Boolean(
     firstString(params.categoria) ||
       firstString(params.marca) ||
@@ -41,9 +44,10 @@ export async function generateMetadata({
     alternates: {
       canonical: `${getBaseUrl()}/produtos`,
     },
-    robots: hasFiltersOrSort
-      ? { index: false, follow: true }
-      : { index: true, follow: true },
+    robots:
+      hasFiltersOrSort || !indexingEnabled
+        ? { index: false, follow: true }
+        : { index: true, follow: true },
   };
 }
 

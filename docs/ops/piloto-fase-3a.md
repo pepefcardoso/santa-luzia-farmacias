@@ -37,3 +37,10 @@
 - Retrospectiva com as atendentes de Morrotes; ajustar specs/backlog
 - Decidir abertura para a unidade KM 60 e inclusão do link da loja na landing (mudança manual e revisada)
 - Só então iniciar as releases pós-V1 atrás de flags (3b/3c/3d — ver `docs/ops/pilotos-3b-3c-3d.md`)
+
+## Indexação da vitrine durante o piloto (`store.indexingEnabled`)
+
+- Enquanto `store.indexingEnabled = false` (padrão, em `/admin/configuracoes?aba=loja`), a vitrine **não aparece no `sitemap.xml`** e as páginas `/produtos`, `/produtos/c/<slug>` e `/produtos/<slug>` emitem `noindex, nofollow`/`noindex`. As páginas `/carrinho`, `/checkout`, `/pagar`, `/pedido` e `/busca` já são sempre `noindex`.
+- Isso **não impede** que quem tenha a URL acesse a loja ou faça pedido (risco aceito, ver ADR-014).
+- Ligar `store.indexingEnabled = true` **somente no lançamento público**, no mesmo passo do PR que adiciona o link da loja na landing, depois do encerramento do piloto.
+- Verificação: `curl -s https://<domínio>/sitemap.xml` sem URLs `/produtos`, e `curl -s https://<domínio>/produtos | grep -i robots` com `noindex`.
