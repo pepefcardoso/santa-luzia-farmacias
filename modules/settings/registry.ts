@@ -282,7 +282,7 @@ export const SETTINGS_REGISTRY = {
   "orders.confirmSlaMinutes": defineSetting({
     key: "orders.confirmSlaMinutes",
     schema: z.number().int().min(1).max(1440),
-    defaultValue: 30,
+    defaultValue: 60,
     scope: "unit",
     fallbackToGlobal: true,
     action: "settings.order_policy_manage",
@@ -293,7 +293,7 @@ export const SETTINGS_REGISTRY = {
   "orders.confirmationSlaMinutes": defineSetting({
     key: "orders.confirmationSlaMinutes",
     schema: z.number().int().min(1).max(1440),
-    defaultValue: 30,
+    defaultValue: 60,
     scope: "unit",
     fallbackToGlobal: true,
     action: "settings.order_policy_manage",

@@ -1,0 +1,48 @@
+<!-- docs/ops/launch-human-inputs.md -->
+# Pendências Humanas para Lançamento da V1 (Dados Legais, Fiscais e Operacionais)
+
+Este documento consolida **todos os marcadores `[[PREENCHER]]` e `[[CONFIRMAR COM JURÍDICO]]`** que permanecem intencionalmente abertos no repositório e dependem de fornecimento ou aprovação humana (direção da farmácia, Farmacêutico RT, contador ou jurídico/DPO) antes de ativar a loja em produção.
+
+> **Regra:** Valores técnicos conhecidos (infra Contabo, SMTP Amazon SES `sa-east-1` / fallback Resend, unidade piloto Morrotes, SLA 60 min úteis) já foram preenchidos nos documentos. Nenhum dado legal, CNPJ, CRF ou política jurídica é inventado por agentes.
+
+## 1. Configurações em banco (`/admin/configuracoes`)
+
+| Chave | Descrição | Responsável | Status |
+|---|---|---|---|
+| `store.legal.legalName` | Razão social oficial da farmácia | Direção / Contador | [ ] Pendente |
+| `store.legal.cnpj` | CNPJ principal da empresa | Direção / Contador | [ ] Pendente |
+| `store.legal.afe` | Número da AFE / Anvisa | Farmacêutico RT | [ ] Pendente |
+| `store.legal.sanitaryLicense` | Número do Alvará Sanitário vigente | Farmacêutico RT | [ ] Pendente |
+| `store.legal.rtName` | Nome completo do(a) Farmacêutico(a) Responsável Técnico(a) | Farmacêutico RT | [ ] Pendente |
+| `store.legal.rtCrf` | Número de registro no CRF-SC | Farmacêutico RT | [ ] Pendente |
+| `store.legal.dpoEmail` | E-mail oficial do Encarregado de Dados (DPO / LGPD) | Direção / Jurídico | [ ] Pendente |
+| `orders.notifyEmails` (Morrotes) | Lista de e-mails da equipe de Morrotes para alertas de pedido/SLA | Gerência Morrotes | [ ] Pendente |
+| `privacy.cpfRetentionDays` | Prazo de retenção do CPF opcional na nota (padrão técnico: 30 dias — validar com contador/jurídico) | Contador / Jurídico | [ ] Pendente |
+
+## 2. Textos legais e aprovações jurídicas (`STATUS = "approved"`)
+
+Enquanto qualquer marcador `[[PREENCHER]]` permanecer ou `STATUS = "draft"`, as páginas legais ficam `noindex` e bloqueiam a prontidão da loja (F2-08).
+
+| Documento / Arquivo | Marcadores pendentes | Responsável | Status |
+|---|---|---|---|
+| `docs/legal/templates/termos.md` + `app/(site)/legal/_content/terms.tsx` | Razão social, CNPJ, RT/CRF (via settings), área de atendimento, idade mínima/capacidade civil, validade de preços, regras de estorno/cancelamento, formas de pagamento V1 (pagamento na retirada), prazo `orders.pickupHoldHours`, propriedade intelectual e foro | Jurídico | [ ] Pendente |
+| `docs/legal/templates/privacidade.md` + `app/(site)/legal/_content/privacy.tsx` | Razão social, CNPJ, unidades, DPO (via settings), bases legais por finalidade, transferência internacional (VPS Contabo se fora do Brasil), gateways futuros, termos OpenRouteService (pós-V1), prazos de retenção (conta, pedidos, entrega, CPF, logs) e prazo de resposta ao titular | Jurídico / DPO | [ ] Pendente |
+| `docs/legal/templates/trocas-e-devolucoes.md` + `app/(site)/legal/_content/returns.tsx` | Canais de atendimento e horários, prazos de solicitação/arrependimento (CDC), prazos e meios de devolução/estorno (pagamento na loja na V1; Pix/cartão pós-V1) | Jurídico / Direção | [ ] Pendente |
+| `app/(site)/legal/_content/about-store.tsx` | Dados legais via `store.legal.*` e revisão do texto institucional ("não vendemos medicamentos") | Farmacêutico RT / Jurídico | [ ] Pendente |
+
+## 3. Catálogo, estoque e Trier (Morrotes)
+
+| Item | Onde registrar | Responsável | Status |
+|---|---|---|---|
+| Amostra real de exportação CSV/XLSX do Trier para validar mapeador | Validação em staging (nunca commitar amostra no Git) | Gerência / RT | [ ] Pendente |
+| Categorias vendáveis (perfumaria, cosméticos, higiene, fraldas) aprovadas | `/admin/categorias` (`sellable = true`) | Farmacêutico RT | [ ] Pendente |
+| Contagem/revisão inicial de estoque da unidade Morrotes | `/admin/estoque/revisao` | Equipe Morrotes | [ ] Pendente |
+| Amostra da tela de venda do Trier para confirmar layout "Lançar no Trier" | `docs/design/trier-launch-fields.md` (sem dados reais de clientes) | Gerência Morrotes | [ ] Pendente |
+
+## 4. Infraestrutura, e-mail e contatos de plantão
+
+| Item | Onde configurar | Responsável | Status |
+|---|---|---|---|
+| Domínio `mail.santaluziafarmacias.com.br` verificado no Amazon SES (`sa-east-1`), SPF + DKIM + DMARC e saída do sandbox | Console AWS SES + DNS + `.env` na VPS | Dono do repo | [ ] Pendente |
+| Bucket privado B2/R2 + `RESTIC_PASSWORD` em cofre externo + `.env.backup` na VPS | VPS `/opt/santaluzia/.env.backup` | Dono do repo | [ ] Pendente |
+| Contatos de emergência preenchidos no cofre (gerência Morrotes, DPO, plantão) | Cofre privado (ref. `docs/ops/incident-response.md`) | Direção / Dono do repo | [ ] Pendente |

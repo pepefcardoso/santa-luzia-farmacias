@@ -43,5 +43,5 @@ curl -s "$BASE/sitemap.xml" | grep -c "/produtos/"   # deve igualar o nº de pub
 - [ ] Tabela de cookies confere com o navegador (DevTools)
 
 ## Operação
-- [ ] Imagem implantada com migrations 0006–0011 aplicadas pela `tools`
-- [ ] Backup do volume de uploads incluído e restore drill do mês feito
+- [ ] Imagem implantada com todas as migrations até a última entrada de `drizzle/meta/_journal.json` aplicadas pela imagem `tools`
+- [ ] Backup horário + noturno (incluindo volume de uploads) ativo e restore drill do mês aprovado
