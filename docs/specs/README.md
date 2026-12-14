@@ -28,8 +28,10 @@ F2-01 configurações e unidades · F2-02 catálogo · F2-03 mídia · F2-04 led
 ## Fase 3a — Pedido com retirada
 F3-00 jobs · F3a-01 domínio do pedido · F3a-02 acesso, acompanhamento e e-mails de pedido · F3a-03 carrinho e checkout · F3a-04 painel de pedidos · F3a-05 Lançar no Trier e CPF na nota · F3a-06 jobs do ciclo de vida · F3a-07 clientes e LGPD admin · F3a-08 alertas push (opcional)
 
-## Fase 3b/3c/3d
-F3b-01…05 pagamentos Pix · F3c-01…04 crédito (incl. F3c-04 Cielo SOP script oficial) · F3d-01…04 entrega
+## Fase 3b/3c/3d (pós-V1, atrás de feature flags — ver ADR-014)
+- **3b Pix:** F3b-01…05 pagamentos Pix · **F3b-06** arquivamento WAL + PITR drill (RPO ≤ 15 min, pré-requisito bloqueante para ligar Pix)
+- **3c Crédito:** F3c-01 fluxo de cartão · **F3c-02** (re-escopada) PagBank cartão + 3DS · **F3c-05** (aguardando aprovação) antifraude + 3DS · F3c-03/04 Cielo SOP (**CONGELADAS** até decisão de provedor; não deletar)
+- **3d Entrega:** F3d-01…04 entrega (4 faixas de distância) · **F3d-05** conferência de documento na retirada (`order.pickup_id_verified`) e autorização de terceiros
 
 ## Pré-requisitos humanos (calendário sugerido)
 | Quando | O quê |

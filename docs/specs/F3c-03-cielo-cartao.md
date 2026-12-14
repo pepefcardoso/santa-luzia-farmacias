@@ -1,6 +1,9 @@
 <!-- docs/specs/F3c-03-cielo-cartao.md -->
-# F3c-03 — Adapter Cielo (cartão de crédito)
-Fase: 3c · Depende de: F3c-01, F3b-04 · Tamanho: M · Protegido: sim · ADRs: 004
+# [CONGELADA] F3c-03 — Adapter Cielo (cartão de crédito)
+
+> **Status: CONGELADA (FROZEN).** Mantida no repositório sem exclusão enquanto o provedor oficial de cartão online é definido (atualmente **PagBank** via `F3c-02` + `F3c-05`). Não expandir nem habilitar `payments.card.provider = "cielo"` em produção sem nova decisão explícita e spec de 3DS/antifraude equivalente.
+
+Fase: 3c · Depende de: F3c-01, F3b-04 · Tamanho: M · Protegido: sim · ADRs: 004, 014
 
 ## Escopo
 - `createCardCharge(token)` no adapter Cielo usando **tokenização do cartão no navegador** (modelo "Silent Order Post" da documentação) e cobrança com o token, captura imediata e parcelas sem juros. Seguir a documentação atual da API e-commerce 3.0; registrar as páginas usadas no PR.
