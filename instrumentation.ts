@@ -8,18 +8,19 @@ export async function register(): Promise<void> {
     return;
   }
 
-  const [{ getEnv, validateProductionBootEnv }, { startJobs }, { warmActiveCardCspSnapshot }] =
-    await Promise.all([
-      import("@/lib/env"),
-      import("@/app/_composition/jobs"),
-      import("@/app/_composition/payments-csp"),
-    ]);
+  const [
+    { getEnv, isLocalE2eBootBypass, validateProductionBootEnv },
+    { startJobs },
+    { warmActiveCardCspSnapshot },
+  ] = await Promise.all([
+    import("@/lib/env"),
+    import("@/app/_composition/jobs"),
+    import("@/app/_composition/payments-csp"),
+  ]);
 
   const env = getEnv();
-  const isBuildPhase = process.env.NEXT_PHASE === "phase-production-build";
-  const isLocalE2e =
-    env.FAKE_PAYMENT_ALLOW_LOCAL_E2E === "true" &&
-    env.NEXT_PUBLIC_APP_URL.startsWith("http://127.0.0.1");
+  const isBuildPhase = env.NEXT_PHASE === "phase-production-build";
+  const isLocalE2e = isLocalE2eBootBypass(env);
 
   // WS1: Fail fast on production server boot if required secrets, HTTPS URL, or SMTP vars are missing.
   if (env.NODE_ENV === "production" && !isBuildPhase && !isLocalE2e) {

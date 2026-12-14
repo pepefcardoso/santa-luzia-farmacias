@@ -8,6 +8,7 @@ export const publicEnvSchema = z.object({
 export const serverEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   NEXT_RUNTIME: z.enum(["nodejs", "edge"]).optional(),
+  NEXT_PHASE: z.string().min(1).optional(),
   APP_VERSION: z.string().min(1).default("0.2.0"),
   APP_COMMIT_SHA: z.string().min(1).default("local"),
   LOG_LEVEL: z
@@ -147,12 +148,36 @@ export const productionBootEnvSchema = z.object({
   MAIL_FROM: z.string().min(3),
   SMTP_HOST: z.string().min(1),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535),
-  SMTP_USER: z.string().min(1),
-  SMTP_PASS: z.string().min(1),
+  SMTP_USER: z.string().min(1).optional(),
+  SMTP_PASS: z.string().min(1).optional(),
   CSP_MODE: z.enum(["report-only", "enforce"]).default("enforce"),
 });
 
 export type ProductionBootEnv = z.infer<typeof productionBootEnvSchema>;
+
+/**
+ * Returns true ONLY for explicit local E2E runs targeting an exact loopback host
+ * (`127.0.0.1`, `localhost`, or `[::1]`) over HTTP. Never matches spoofed subdomains
+ * such as `http://127.0.0.1.attacker.example`.
+ */
+export function isLocalE2eBootBypass(
+  env: Pick<AppEnv, "FAKE_PAYMENT_ALLOW_LOCAL_E2E" | "NEXT_PUBLIC_APP_URL">,
+): boolean {
+  if (env.FAKE_PAYMENT_ALLOW_LOCAL_E2E !== "true") {
+    return false;
+  }
+  try {
+    const parsed = new URL(env.NEXT_PUBLIC_APP_URL);
+    return (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "[::1]")
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Validates all required production runtime variables on server startup (WS1).

@@ -111,6 +111,20 @@ if [[ "$DB_HEALTHY" != "true" ]]; then
   exit 1
 fi
 
+# Idempotently enforce `app` role query/idle-tx timeouts on existing DB volumes
+# (Postgres only runs /docker-entrypoint-initdb.d on fresh volumes — WS1).
+echo "[deploy] Ensuring app role timeouts (15s statement / 30s idle-in-tx) on $DB_CONTAINER..."
+docker exec -i "$DB_CONTAINER" sh -c 'psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-migrator}" -d "${POSTGRES_DB:-santaluzia}"' <<'EOSQL'
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app') THEN
+    ALTER ROLE app SET statement_timeout = '15s';
+    ALTER ROLE app SET idle_in_transaction_session_timeout = '30s';
+  END IF;
+END
+$$;
+EOSQL
+
 # Take pre-deploy pg_dump BEFORE running migrations (abort deploy on failure).
 PRE_DEPLOY_BACKUP_DIR="${PRE_DEPLOY_BACKUP_DIR:-$APP_DIR/backups/pre-deploy}"
 mkdir -p "$PRE_DEPLOY_BACKUP_DIR"

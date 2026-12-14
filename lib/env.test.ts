@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   EnvValidationError,
+  isLocalE2eBootBypass,
   parseEnv,
   parseRequiredEnv,
   validateProductionBootEnv,
@@ -80,6 +81,16 @@ describe("lib/env", () => {
     expect(validateProductionBootEnv({ NODE_ENV: "test" })).toBeNull();
   });
 
+  it("WS1: validateProductionBootEnv allows unauthenticated SMTP relays without SMTP_USER/SMTP_PASS", () => {
+    const envCopy = { ...VALID_PROD_ENV };
+    delete envCopy.SMTP_USER;
+    delete envCopy.SMTP_PASS;
+    const parsed = validateProductionBootEnv(envCopy);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.SMTP_USER).toBeUndefined();
+    expect(parsed?.SMTP_PASS).toBeUndefined();
+  });
+
   it("WS1: validateProductionBootEnv refuses production boot when any required secret, DB, HTTPS URL, or SMTP var is missing", () => {
     const requiredKeys = [
       "AUTH_CUSTOMER_SECRET",
@@ -91,8 +102,6 @@ describe("lib/env", () => {
       "MAIL_FROM",
       "SMTP_HOST",
       "SMTP_PORT",
-      "SMTP_USER",
-      "SMTP_PASS",
     ] as const;
 
     for (const key of requiredKeys) {
@@ -107,6 +116,33 @@ describe("lib/env", () => {
       expect(caught).toBeInstanceOf(EnvValidationError);
       expect((caught as EnvValidationError).invalidKeys).toContain(key);
     }
+  });
+
+  it("WS1: isLocalE2eBootBypass only allows exact loopback hostnames and rejects spoofed subdomains", () => {
+    expect(
+      isLocalE2eBootBypass({
+        FAKE_PAYMENT_ALLOW_LOCAL_E2E: "true",
+        NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3000",
+      }),
+    ).toBe(true);
+    expect(
+      isLocalE2eBootBypass({
+        FAKE_PAYMENT_ALLOW_LOCAL_E2E: "true",
+        NEXT_PUBLIC_APP_URL: "http://localhost:3000",
+      }),
+    ).toBe(true);
+    expect(
+      isLocalE2eBootBypass({
+        FAKE_PAYMENT_ALLOW_LOCAL_E2E: "true",
+        NEXT_PUBLIC_APP_URL: "http://127.0.0.1.attacker.example",
+      }),
+    ).toBe(false);
+    expect(
+      isLocalE2eBootBypass({
+        FAKE_PAYMENT_ALLOW_LOCAL_E2E: "false",
+        NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3000",
+      }),
+    ).toBe(false);
   });
 
   it("WS1: validateProductionBootEnv rejects non-HTTPS NEXT_PUBLIC_APP_URL in production", () => {
