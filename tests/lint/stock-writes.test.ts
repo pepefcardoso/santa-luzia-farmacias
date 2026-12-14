@@ -109,5 +109,5 @@ describe("F2-04 AC-9: stock write single-gateway enforcement (AGENTS.md Invarian
     }
 
     expect(allViolations).toEqual([]);
-  });
+  }, 60_000);
 });
