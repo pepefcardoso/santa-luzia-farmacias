@@ -447,6 +447,7 @@ export function registerOrderEmailJobHandler(
 
       if (
         payload.template === "order.staff_new" ||
+        payload.template === "order.sla_warning" ||
         payload.template === "order.sla_breach" ||
         payload.template === "order.pickup_hold_paid_alert" ||
         payload.template === "order.payment_divergence_alert" ||
@@ -771,6 +772,7 @@ export async function enqueueOrderPush(
   input: {
     orderId: string;
     unitId: string;
+    dedupeKey?: string;
   },
   queue: JobQueue = defaultJobQueue,
 ): Promise<{ id: string | null; deduped: boolean }> {
@@ -783,7 +785,7 @@ export async function enqueueOrderPush(
       unitId: input.unitId,
     },
     {
-      dedupeKey: `push:order.created:${input.orderId}`,
+      dedupeKey: input.dedupeKey ?? `push:order.created:${input.orderId}`,
       maxAttempts: 5,
     },
   );

@@ -463,6 +463,24 @@ export function renderEmailTemplate<T extends EmailTemplateName>(
       };
     }
 
+    case "order.sla_warning": {
+      const d = data as EmailTemplateDataMap["order.sla_warning"];
+      return {
+        subject: `Aviso de confirmação: pedido ${d.orderNumber} aguardando (${d.unitName})`,
+        ...renderLayout({
+          title: `Pedido aguardando confirmação — ${d.orderNumber}`,
+          greeting: `Equipe ${d.unitName},`,
+          bodyParagraphs: [
+            `O pedido ${d.orderNumber} (${d.totalBrl}) atingiu o alerta intermediário em minutos úteis na unidade ${d.unitName} e ainda aguarda confirmação.`,
+            "Acesse o painel administrativo para revisar o estoque e confirmar ou ajustar o pedido dentro do prazo de SLA.",
+          ],
+          ctaLabel: "Abrir pedido no painel",
+          ctaUrl: actionUrl,
+          footerText: d.legalFooter,
+        }),
+      };
+    }
+
     case "order.sla_breach": {
       const d = data as EmailTemplateDataMap["order.sla_breach"];
       return {

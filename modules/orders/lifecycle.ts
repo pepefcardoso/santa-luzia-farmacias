@@ -488,9 +488,9 @@ export async function runSlaAlertsJob(
             await enqueueOrderEmail(
               tx,
               {
-                template: "order.sla_breach",
+                template: "order.sla_warning",
                 orderId: locked.id,
-                revision: 1,
+                revision: 0,
               },
               deps?.jobQueue,
             );
@@ -500,6 +500,7 @@ export async function runSlaAlertsJob(
               {
                 orderId: locked.id,
                 unitId: locked.unitId,
+                dedupeKey: `push:order.sla_warned:${locked.id}`,
               },
               deps?.jobQueue,
             );
