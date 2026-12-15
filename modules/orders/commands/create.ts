@@ -129,6 +129,7 @@ export async function createOrder(
       storeEnabled,
       checkoutEnabled,
       unitClosed,
+      payAtStoreEnabled,
       minAmountCents,
       maxItemsPerOrder,
       maxOpenPerCustomer,
@@ -144,6 +145,7 @@ export async function createOrder(
         fresh: true,
         db: tx,
       }),
+      getSetting("payment.payAtStoreEnabled", { fresh: true, db: tx }),
       getSetting("orders.minAmountCents", {
         unitId: input.unitId,
         fresh: true,
@@ -161,6 +163,13 @@ export async function createOrder(
           : unitClosed
             ? "Esta unidade está fechada temporariamente e não está recebendo pedidos no momento."
             : "Esta unidade não está recebendo pedidos no momento.",
+      });
+    }
+
+    if (input.paymentMode === "pay_at_store" && !payAtStoreEnabled) {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "Pagamento na retirada na loja não está disponível no momento.",
       });
     }
 
@@ -552,6 +561,13 @@ export async function placeOrder(
     });
   }
 
+  // Check whether this idempotency key already committed before enforcing mutable payment flags
+  const [preExisting] = await db
+    .select({ id: order.id })
+    .from(order)
+    .where(eq(order.idempotencyKey, input.idempotencyKey))
+    .limit(1);
+
   // 3. Fulfillment & payment mode guards (F3d-03 AC-5)
   if (input.fulfillmentType === "delivery") {
     if (input.paymentMode !== "online") {
@@ -567,6 +583,19 @@ export async function placeOrder(
       });
     }
   }
+  if (input.paymentMode === "pay_at_store" && !preExisting) {
+    const payAtStoreEnabled = await getSetting("payment.payAtStoreEnabled", {
+      fresh: true,
+      db,
+    });
+    if (!payAtStoreEnabled) {
+      return err({
+        code: "PaymentMethodUnavailable",
+        message: "Pagamento na retirada na loja não está disponível no momento.",
+      });
+    }
+  }
+
   if (input.paymentMode === "online") {
     const onlineAvailable = await isAnyOnlinePaymentAvailable({
       db,
@@ -739,12 +768,6 @@ export async function placeOrder(
         : {}),
     };
   }
-
-  const [preExisting] = await db
-    .select({ id: order.id })
-    .from(order)
-    .where(eq(order.idempotencyKey, input.idempotencyKey))
-    .limit(1);
 
   const created = await createOrder(
     actor,

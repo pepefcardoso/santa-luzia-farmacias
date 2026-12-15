@@ -930,6 +930,7 @@ export interface CheckoutPageUnitDto {
 
 export interface CheckoutPageDataDto {
   storeEnabled: boolean;
+  payAtStoreEnabled: boolean;
   onlinePixEnabled: boolean;
   onlinePaymentEnabled: boolean;
   units: CheckoutPageUnitDto[];

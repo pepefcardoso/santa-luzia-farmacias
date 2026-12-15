@@ -169,6 +169,13 @@
       "when": 1796826814892,
       "tag": "0023_f3d_03_delivery_slot_booking",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797260400000,
+      "tag": "0024_fx4_remove_legacy_payment_flags",
+      "breakpoints": true
     }
   ]
 }

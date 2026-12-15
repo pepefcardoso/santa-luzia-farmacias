@@ -299,6 +299,7 @@ export async function getCheckoutPageData(deps?: {
 
   const [
     storeEnabled,
+    payAtStoreEnabled,
     onlinePixEnabled,
     onlineCardEnabled,
     termsVersion,
@@ -308,6 +309,7 @@ export async function getCheckoutPageData(deps?: {
     customer,
   ] = await Promise.all([
     getSetting("store.enabled", { fresh: true, db }),
+    getSetting("payment.payAtStoreEnabled", { fresh: true, db }),
     isOnlinePixAvailable({ db, clock: deps?.clock }),
     isOnlineCardAvailable({ db, clock: deps?.clock }),
     getSetting("legal.termsVersion", { fresh: true, db }),
@@ -415,6 +417,7 @@ export async function getCheckoutPageData(deps?: {
 
   return {
     storeEnabled,
+    payAtStoreEnabled,
     onlinePixEnabled,
     onlinePaymentEnabled,
     units,
