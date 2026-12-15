@@ -8,8 +8,8 @@
 
 ## 1. Dados legais e textos aprovados (bloqueante)
 
-- [ ] `store.legal.legalName`, `store.legal.cnpj`, `store.legal.afe`, `store.legal.sanitaryLicense`, `store.legal.rtName`, `store.legal.rtCrf` e `store.legal.dpoEmail` preenchidos em `/admin/configuracoes?aba=legal` (`docs/ops/launch-human-inputs.md`).
-- [ ] Textos legais (`Termos de Uso`, `Política de Privacidade`, `Trocas e Devoluções`, `Sobre a Loja Online`) aprovados pelo jurídico, sem marcadores `[[PREENCHER]]` / `[[CONFIRMAR COM JURÍDICO]]`, com `STATUS = "approved"` e versões sincronizadas em `/admin/configuracoes?aba=legal`.
+- [ ] `store.legal.legalName`, `store.legal.cnpj`, `store.legal.afe`, `store.legal.sanitaryLicense`, `store.legal.rtName`, `store.legal.rtCrf` e `store.legal.dpoEmail` preenchidos em `/admin/configuracoes?aba=loja` (`docs/ops/launch-human-inputs.md`).
+- [ ] Textos legais (`Termos de Uso`, `Política de Privacidade`, `Trocas e Devoluções`) aprovados pelo jurídico, sem marcadores `[[PREENCHER]]` / `[[CONFIRMAR COM JURÍDICO]]`, atualizados em `lib/legal-documents.ts` (`status: "approved"`, `hasPlaceholders: false` e bump de `version`) e com `legal.termsVersion`, `legal.privacyVersion` e `legal.returnsVersion` sincronizadas em `/admin/configuracoes?aba=loja`. Texto institucional `Sobre a Loja Online` (`app/(site)/legal/_content/about-store.tsx`) revisado e aprovado pelo Farmacêutico RT e pelo jurídico (aprovado apenas por revisão; não é verificado pelo painel de prontidão).
 - [ ] Categorias vendáveis (perfumaria, cosméticos, higiene, fraldas) revisadas e aprovadas pelo Farmacêutico RT; auditoria SQL da Fase 2 (`docs/security/checklist-fase-2.md`) com **0 medicamentos publicáveis**.
 
 ## 2. Catálogo, estoque e equipe (Morrotes)

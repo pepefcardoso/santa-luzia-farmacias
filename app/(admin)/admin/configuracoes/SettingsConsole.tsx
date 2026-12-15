@@ -43,6 +43,11 @@ import {
   saveUnitOrderPolicyAction,
   saveUnitProfileAction,
 } from "./actions";
+import {
+  extractSettingsTabFromHref,
+  resolveActiveSettingsTab,
+  type SettingsTabId,
+} from "./tabs";
 
 type ActionUiState<T> = Result<T, { code: string; message: string }> | null;
 
@@ -104,6 +109,7 @@ export interface PaymentSettingsBundle {
 }
 
 export interface SettingsConsoleProps {
+  initialTab?: SettingsTabId;
   canManageLegal: boolean;
   canManageUnits: boolean;
   canManageStoreEnabled: boolean;
@@ -133,18 +139,10 @@ export interface SettingsConsoleProps {
   readiness: StoreReadinessReport | null;
 }
 
-type TabId =
-  | "prontidao"
-  | "loja"
-  | "unidades"
-  | "horarios"
-  | "estoque"
-  | "pedidos"
-  | "pagamentos"
-  | "entrega"
-  | "flags";
+type TabId = SettingsTabId;
 
 export function SettingsConsole({
+  initialTab,
   canManageLegal,
   canManageUnits,
   canManageStoreEnabled,
@@ -192,9 +190,28 @@ export function SettingsConsole({
     availableTabs.push({ id: "flags", label: "Flags" });
   }
 
-  const [activeTab, setActiveTab] = useState<TabId>(
-    availableTabs[0]?.id ?? "unidades",
+  const availableTabIds = availableTabs.map((t) => t.id);
+  const resolvedInitialTab = resolveActiveSettingsTab(
+    initialTab,
+    availableTabIds,
   );
+
+  const [activeTab, setActiveTab] = useState<TabId>(resolvedInitialTab);
+  const [lastInitialTab, setLastInitialTab] = useState<TabId | undefined>(
+    initialTab,
+  );
+  if (initialTab !== lastInitialTab) {
+    setLastInitialTab(initialTab);
+    if (initialTab && availableTabIds.includes(initialTab)) {
+      setActiveTab(initialTab);
+    }
+  }
+
+  const handleSelectTab = (tab: TabId) => {
+    if (availableTabIds.includes(tab)) {
+      setActiveTab(tab);
+    }
+  };
   const [selectedUnitId, setSelectedUnitId] = useState<string>(
     units[0]?.unitId ?? "",
   );
@@ -241,6 +258,7 @@ export function SettingsConsole({
         <ReadinessTab
           readiness={readiness}
           storeEnabled={storeEnabled.value}
+          onSelectTab={handleSelectTab}
         />
       )}
 
@@ -1204,9 +1222,11 @@ function StockSettingsTab({
 function ReadinessTab({
   readiness,
   storeEnabled,
+  onSelectTab,
 }: {
   readiness: StoreReadinessReport;
   storeEnabled: boolean;
+  onSelectTab: (tab: TabId) => void;
 }) {
   return (
     <div className="space-y-6">
@@ -1259,14 +1279,20 @@ function ReadinessTab({
                 </div>
                 <p className="text-xs text-ink-muted">{item.detail}</p>
               </div>
-              {!item.ok && (
-                <Link
-                  href={item.fixHref}
-                  className="text-xs font-semibold text-brand-700 hover:underline"
-                >
-                  {item.fixLabel} →
-                </Link>
-              )}
+              {!item.ok && (() => {
+                const targetTab = extractSettingsTabFromHref(item.fixHref);
+                return (
+                  <Link
+                    href={item.fixHref}
+                    onClick={
+                      targetTab ? () => onSelectTab(targetTab) : undefined
+                    }
+                    className="text-xs font-semibold text-brand-700 hover:underline"
+                  >
+                    {item.fixLabel} →
+                  </Link>
+                );
+              })()}
             </li>
           ))}
         </ul>

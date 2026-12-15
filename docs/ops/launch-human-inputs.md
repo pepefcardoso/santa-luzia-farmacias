@@ -17,18 +17,26 @@ Este documento consolida **todos os marcadores `[[PREENCHER]]` e `[[CONFIRMAR CO
 | `store.legal.rtCrf` | Número de registro no CRF-SC | Farmacêutico RT | [ ] Pendente |
 | `store.legal.dpoEmail` | E-mail oficial do Encarregado de Dados (DPO / LGPD) | Direção / Jurídico | [ ] Pendente |
 | `orders.notifyEmails` (Morrotes) | Lista de e-mails da equipe de Morrotes para alertas de pedido/SLA | Gerência Morrotes | [ ] Pendente |
-| `privacy.cpfRetentionDays` | Prazo de retenção do CPF opcional na nota (padrão técnico: 30 dias — validar com contador/jurídico) | Contador / Jurídico | [ ] Pendente |
+| `privacy.cpfRetentionDays` | Prazo de retenção do CPF opcional na nota (padrão 30 dias — validar com contador/jurídico) | Contador / Jurídico | [ ] Pendente |
 
-## 2. Textos legais e aprovações jurídicas (`STATUS = "approved"`)
+## 2. Textos legais e aprovações jurídicas (`lib/legal-documents.ts`)
 
-Enquanto qualquer marcador `[[PREENCHER]]` permanecer ou `STATUS = "draft"`, as páginas legais ficam `noindex` e bloqueiam a prontidão da loja (F2-08).
+Enquanto qualquer documento em `LEGAL_DOCUMENTS` (`terms`, `privacy`, `returns`) estiver com `status: "draft"` ou `hasPlaceholders: true`, a página fica `noindex`, fora do sitemap e bloqueia a prontidão da loja (F2-08). Os arquivos em `app/(site)/legal/_content/*.tsx` apenas reexportam os metadados de `lib/legal-documents.ts`.
 
 | Documento / Arquivo | Marcadores pendentes | Responsável | Status |
 |---|---|---|---|
 | `docs/legal/templates/termos.md` + `app/(site)/legal/_content/terms.tsx` | Razão social, CNPJ, RT/CRF (via settings), área de atendimento, idade mínima/capacidade civil, validade de preços, regras de estorno/cancelamento, formas de pagamento V1 (pagamento na retirada), prazo `orders.pickupHoldHours`, propriedade intelectual e foro | Jurídico | [ ] Pendente |
 | `docs/legal/templates/privacidade.md` + `app/(site)/legal/_content/privacy.tsx` | Razão social, CNPJ, unidades, DPO (via settings), bases legais por finalidade, transferência internacional (VPS Contabo se fora do Brasil), gateways futuros, termos OpenRouteService (pós-V1), prazos de retenção (conta, pedidos, entrega, CPF, logs) e prazo de resposta ao titular | Jurídico / DPO | [ ] Pendente |
 | `docs/legal/templates/trocas-e-devolucoes.md` + `app/(site)/legal/_content/returns.tsx` | Canais de atendimento e horários, prazos de solicitação/arrependimento (CDC), prazos e meios de devolução/estorno (pagamento na loja na V1; Pix/cartão pós-V1) | Jurídico / Direção | [ ] Pendente |
-| `app/(site)/legal/_content/about-store.tsx` | Dados legais via `store.legal.*` e revisão do texto institucional ("não vendemos medicamentos") | Farmacêutico RT / Jurídico | [ ] Pendente |
+| `app/(site)/legal/_content/about-store.tsx` | Dados legais via `store.legal.*` e revisão do texto institucional ("não vendemos medicamentos"). **Aprovado apenas por revisão** (não possui entrada em `LEGAL_DOCUMENTS` nem bloqueia a prontidão) | Farmacêutico RT / Jurídico | [ ] Pendente |
+
+### Como aprovar um texto legal
+
+1. Substituir todos os marcadores `[[PREENCHER]]` e `[[CONFIRMAR COM JURÍDICO]]` no texto correspondente em `app/(site)/legal/_content/{terms,privacy,returns}.tsx` (e manter o template em `docs/legal/templates/` alinhado).
+2. Em `lib/legal-documents.ts`, para a entrada do documento aprovado (`terms`, `privacy` ou `returns`), alterar `status` para `"approved"`, `hasPlaceholders` para `false` e incrementar `version` (ex.: `"1.0"`).
+3. Abrir PR com a alteração, obter revisão/aprovação jurídica e fazer merge e deploy.
+4. No painel `/admin/configuracoes?aba=loja`, atualizar a chave correspondente (`legal.termsVersion`, `legal.privacyVersion` ou `legal.returnsVersion`) para exatamente o mesmo valor de `version` definido em `lib/legal-documents.ts`.
+5. Conferir no painel de prontidão (`/admin/configuracoes?aba=prontidao`): o check `legal_versions` exige que os 3 documentos em `LEGAL_DOCUMENTS` tenham `status === "approved"`, `hasPlaceholders === false` e que `legal.*Version` no banco seja idêntico ao `version` publicado em código. O texto `about-store.tsx` é aprovado apenas por revisão (Farmacêutico RT + jurídico) e não entra nesse gate.
 
 ## 3. Catálogo, estoque e Trier (Morrotes)
 
