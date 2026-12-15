@@ -43,6 +43,11 @@ import {
   saveUnitOrderPolicyAction,
   saveUnitProfileAction,
 } from "./actions";
+import {
+  extractSettingsTabFromHref,
+  resolveActiveSettingsTab,
+  type SettingsTabId,
+} from "./tabs";
 
 type ActionUiState<T> = Result<T, { code: string; message: string }> | null;
 
@@ -68,6 +73,7 @@ export interface StoreLegalSettingsBundle {
   termsVersion: SettingRecordDto<string>;
   privacyVersion: SettingRecordDto<string>;
   returnsVersion: SettingRecordDto<string>;
+  cpfRetentionDays: SettingRecordDto<number>;
   indexingEnabled: SettingRecordDto<boolean>;
 }
 
@@ -94,6 +100,7 @@ export interface GlobalOrderSettingsBundle {
 }
 
 export interface PaymentSettingsBundle {
+  payAtStoreEnabled: SettingRecordDto<boolean>;
   pixEnabled: SettingRecordDto<boolean>;
   cardEnabled: SettingRecordDto<boolean>;
   pixProvider: SettingRecordDto<PaymentProviderName>;
@@ -105,6 +112,7 @@ export interface PaymentSettingsBundle {
 }
 
 export interface SettingsConsoleProps {
+  initialTab?: SettingsTabId;
   canManageLegal: boolean;
   canManageUnits: boolean;
   canManageStoreEnabled: boolean;
@@ -134,18 +142,10 @@ export interface SettingsConsoleProps {
   readiness: StoreReadinessReport | null;
 }
 
-type TabId =
-  | "prontidao"
-  | "loja"
-  | "unidades"
-  | "horarios"
-  | "estoque"
-  | "pedidos"
-  | "pagamentos"
-  | "entrega"
-  | "flags";
+type TabId = SettingsTabId;
 
 export function SettingsConsole({
+  initialTab,
   canManageLegal,
   canManageUnits,
   canManageStoreEnabled,
@@ -193,9 +193,28 @@ export function SettingsConsole({
     availableTabs.push({ id: "flags", label: "Flags" });
   }
 
-  const [activeTab, setActiveTab] = useState<TabId>(
-    availableTabs[0]?.id ?? "unidades",
+  const availableTabIds = availableTabs.map((t) => t.id);
+  const resolvedInitialTab = resolveActiveSettingsTab(
+    initialTab,
+    availableTabIds,
   );
+
+  const [activeTab, setActiveTab] = useState<TabId>(resolvedInitialTab);
+  const [lastInitialTab, setLastInitialTab] = useState<TabId | undefined>(
+    initialTab,
+  );
+  if (initialTab !== lastInitialTab) {
+    setLastInitialTab(initialTab);
+    if (initialTab && availableTabIds.includes(initialTab)) {
+      setActiveTab(initialTab);
+    }
+  }
+
+  const handleSelectTab = (tab: TabId) => {
+    if (availableTabIds.includes(tab)) {
+      setActiveTab(tab);
+    }
+  };
   const [selectedUnitId, setSelectedUnitId] = useState<string>(
     units[0]?.unitId ?? "",
   );
@@ -242,6 +261,7 @@ export function SettingsConsole({
         <ReadinessTab
           readiness={readiness}
           storeEnabled={storeEnabled.value}
+          onSelectTab={handleSelectTab}
         />
       )}
 
@@ -370,6 +390,11 @@ function StoreLegalTab({
       <input type="hidden" name="returnsVersionVer" value={storeLegal.returnsVersion.version} />
       <input
         type="hidden"
+        name="cpfRetentionDaysVersion"
+        value={storeLegal.cpfRetentionDays.version}
+      />
+      <input
+        type="hidden"
         name="indexingEnabledVersion"
         value={storeLegal.indexingEnabled.version}
       />
@@ -426,6 +451,22 @@ function StoreLegalTab({
             type="email"
             defaultValue={storeLegal.dpoEmail.value ?? ""}
             placeholder="privacidade@santaluziafarmacias.com.br"
+          />
+        </FormField>
+        <FormField
+          id="privacy-cpf-retention-days"
+          label="Retenção do CPF na nota (dias)"
+          hint="Controla por quantos dias o CPF informado na nota fiscal é mantido após conclusão ou cancelamento do pedido (1 a 3650 dias)."
+        >
+          <Input
+            id="privacy-cpf-retention-days"
+            name="cpfRetentionDays"
+            type="number"
+            min={1}
+            max={3650}
+            step={1}
+            defaultValue={storeLegal.cpfRetentionDays.value}
+            required
           />
         </FormField>
       </div>
@@ -1231,9 +1272,11 @@ function StockSettingsTab({
 function ReadinessTab({
   readiness,
   storeEnabled,
+  onSelectTab,
 }: {
   readiness: StoreReadinessReport;
   storeEnabled: boolean;
+  onSelectTab: (tab: TabId) => void;
 }) {
   return (
     <div className="space-y-6">
@@ -1286,14 +1329,20 @@ function ReadinessTab({
                 </div>
                 <p className="text-xs text-ink-muted">{item.detail}</p>
               </div>
-              {!item.ok && (
-                <Link
-                  href={item.fixHref}
-                  className="text-xs font-semibold text-brand-700 hover:underline"
-                >
-                  {item.fixLabel} →
-                </Link>
-              )}
+              {!item.ok && (() => {
+                const targetTab = extractSettingsTabFromHref(item.fixHref);
+                return (
+                  <Link
+                    href={item.fixHref}
+                    onClick={
+                      targetTab ? () => onSelectTab(targetTab) : undefined
+                    }
+                    className="text-xs font-semibold text-brand-700 hover:underline"
+                  >
+                    {item.fixLabel} →
+                  </Link>
+                );
+              })()}
             </li>
           ))}
         </ul>
@@ -1927,6 +1976,11 @@ function PaymentsSettingsTab({
 
         <input
           type="hidden"
+          name="payAtStoreEnabledVersion"
+          value={paymentSettings.payAtStoreEnabled.version}
+        />
+        <input
+          type="hidden"
           name="pixEnabledVersion"
           value={paymentSettings.pixEnabled.version}
         />
@@ -1965,6 +2019,27 @@ function PaymentsSettingsTab({
           name="cardStatementDescriptorVersion"
           value={paymentSettings.cardStatementDescriptor.version}
         />
+
+        <div className="space-y-2 rounded-lg border border-brand-100 p-4">
+          <label
+            htmlFor="payments-pay-at-store-enabled"
+            className="flex items-center gap-2 text-sm font-semibold text-ink"
+          >
+            <input
+              id="payments-pay-at-store-enabled"
+              name="payAtStoreEnabled"
+              type="checkbox"
+              defaultChecked={paymentSettings.payAtStoreEnabled.value}
+              className="h-4 w-4 rounded border-brand-300 text-brand-700"
+            />
+            Habilitar pagamento na retirada na loja (payment.payAtStoreEnabled)
+          </label>
+          <p className="text-xs text-ink-muted">
+            Permite que o cliente pague no balcão ao retirar o pedido (dinheiro,
+            Pix ou cartão). Se todas as formas de pagamento estiverem
+            desativadas, o checkout fica bloqueado.
+          </p>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-3 rounded-lg border border-brand-100 p-4">

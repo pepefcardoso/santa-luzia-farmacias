@@ -118,13 +118,13 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
   it("F2-01 AC-2: setSetting enforces optimistic locking and records before/after in audit_log", async () => {
     const admin = makeStaffActor("admin", []);
 
-    const initial = await getSettingWithMeta("payment.pixEnabled", {
+    const initial = await getSettingWithMeta("payment.payAtStoreEnabled", {
       db: ctx.appDb,
     });
     expect(initial.value).toBe(true);
     expect(initial.version).toBe(0);
 
-    const first = await setSetting(admin, "payment.pixEnabled", false, {
+    const first = await setSetting(admin, "payment.payAtStoreEnabled", false, {
       expectedVersion: 0,
       db: ctx.appDb,
     });
@@ -134,7 +134,7 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
     expect(first.value.value).toBe(false);
 
     // Stale expectedVersion (0 instead of 1) must fail with VERSION_CONFLICT
-    const stale = await setSetting(admin, "payment.pixEnabled", true, {
+    const stale = await setSetting(admin, "payment.payAtStoreEnabled", true, {
       expectedVersion: 0,
       db: ctx.appDb,
     });
@@ -144,9 +144,9 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
     }
 
     // Current value remains false
-    expect(await getSetting("payment.pixEnabled", { db: ctx.appDb })).toBe(
-      false,
-    );
+    expect(
+      await getSetting("payment.payAtStoreEnabled", { db: ctx.appDb }),
+    ).toBe(false);
 
     // Audit log recorded before: true, after: false
     const [audit] = await ctx.appDb
@@ -162,7 +162,7 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
       .limit(1);
 
     expect(audit?.payload).toMatchObject({
-      key: "payment.pixEnabled",
+      key: "payment.payAtStoreEnabled",
       scope: "global",
       versionBefore: 0,
       versionAfter: 1,
@@ -676,5 +676,64 @@ describe.skipIf(!hasDatabase)("F2-01: settings, units, hours, and audit", () => 
     const disabledCsp = readCsp("/pagar/fix1-order");
     expect(disabledCsp).toContain("connect-src 'self';");
     expect(disabledCsp).not.toContain("pagador.com.br");
+  });
+
+  it("FX3: persists privacy.cpfRetentionDays, reads fresh, audits without PII, enforces bounds and settings.legal_manage", async () => {
+    const admin = makeStaffActor("admin", []);
+    const manager = makeStaffActor("manager", []);
+
+    // Non-legal role is denied
+    const denied = await setSetting(manager, "privacy.cpfRetentionDays", 60, {
+      db: ctx.appDb,
+    });
+    expect(isErr(denied)).toBe(true);
+    if (isErr(denied)) {
+      expect(denied.error.code).toBe("FORBIDDEN");
+    }
+
+    // Out-of-bounds values rejected
+    const tooLow = await setSetting(admin, "privacy.cpfRetentionDays", 0, {
+      db: ctx.appDb,
+    });
+    expect(isErr(tooLow)).toBe(true);
+    const tooHigh = await setSetting(admin, "privacy.cpfRetentionDays", 3651, {
+      db: ctx.appDb,
+    });
+    expect(isErr(tooHigh)).toBe(true);
+
+    // Valid update persists and is read with fresh: true
+    const updated = await setSetting(admin, "privacy.cpfRetentionDays", 90, {
+      expectedVersion: 0,
+      db: ctx.appDb,
+    });
+    expect(isOk(updated)).toBe(true);
+
+    const freshValue = await getSetting("privacy.cpfRetentionDays", {
+      fresh: true,
+      db: ctx.appDb,
+    });
+    expect(freshValue).toBe(90);
+
+    // Audit log records change without PII
+    const [audit] = await ctx.appDb
+      .select()
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.action, "settings.update"),
+          eq(auditLog.entityType, "app_setting"),
+        ),
+      )
+      .orderBy(desc(auditLog.createdAt))
+      .limit(1);
+
+    expect(audit?.payload).toMatchObject({
+      key: "privacy.cpfRetentionDays",
+      scope: "global",
+      versionBefore: 0,
+      versionAfter: 1,
+      before: 30,
+      after: 90,
+    });
   });
 });

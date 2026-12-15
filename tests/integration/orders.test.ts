@@ -24,6 +24,7 @@ import {
   expireOrder,
   markPaid,
   markReady,
+  placeOrder,
   recordStorePayment,
   rejectOrder,
   reopenOrder,
@@ -642,6 +643,146 @@ describe.skipIf(!hasDatabase)(
           [ord.id],
         ),
       ).rejects.toThrow();
+    });
+
+    it("FX4: rejects pay_at_store order on the server when payment.payAtStoreEnabled is false", async () => {
+      const admin = makeStaff("admin", []);
+      const { unitId, productId } = await seedUnitAndProduct(ctx, admin);
+      const payload = {
+        unitId,
+        fulfillmentType: "pickup" as const,
+        paymentMode: "pay_at_store" as const,
+        contact: {
+          name: "Cliente FX4",
+          email: "fx4@example.test",
+          phone: "48999990000",
+        },
+        items: [{ productId, quantity: 1 }],
+        idempotencyKey: "idem-fx4-pay-at-store-off",
+      };
+
+      const disabled = await setSetting(
+        admin,
+        "payment.payAtStoreEnabled",
+        false,
+        { db: ctx.appDb },
+      );
+      expect(isOk(disabled)).toBe(true);
+
+      const rejected = await createOrder(ANON_ACTOR, payload, {
+        db: ctx.appDb,
+      });
+      expect(isErr(rejected) && rejected.error.code).toBe(
+        "PaymentMethodUnavailable",
+      );
+
+      // Re-enabling restores the pay-at-store flow
+      await setSetting(admin, "payment.payAtStoreEnabled", true, {
+        db: ctx.appDb,
+      });
+      const accepted = await createOrder(ANON_ACTOR, payload, {
+        db: ctx.appDb,
+      });
+      expect(isOk(accepted)).toBe(true);
+    });
+
+    it("FX4: preserves idempotent retry of pay_at_store order in createOrder and placeOrder after payment.payAtStoreEnabled is disabled", async () => {
+      const admin = makeStaff("admin", []);
+      const { productId } = await seedUnitAndProduct(ctx, admin);
+      const unitSlug = "km60" as const;
+      const unitQuery = await ctx.migratorPool.query<{ id: string }>(
+        `SELECT id FROM "unit" WHERE "slug" = $1 LIMIT 1`,
+        [unitSlug],
+      );
+      const unitId = unitQuery.rows[0]!.id;
+      await ctx.migratorPool.query(
+        `INSERT INTO "unit_profile" ("unit_id", "address_line", "neighborhood", "city", "state", "cep", "phone", "whatsapp")
+         VALUES ($1, 'Rod. Norberto Brunato, 123', 'KM 60', 'Tubarão', 'SC', '88708-000', '(48) 3622-0001', '5548999990001')
+         ON CONFLICT ("unit_id") DO NOTHING`,
+        [unitId],
+      );
+      await setSetting(admin, "checkout.enabled", true, {
+        unitId,
+        db: ctx.appDb,
+      });
+      await applyStock(ctx.appDb, {
+        unitId,
+        productId,
+        newOnHand: 10,
+        reason: "MANUAL_EDIT",
+        actorId: admin.id,
+      });
+
+      const idempotencyKey = randomUUID();
+      const placeInput = {
+        unitSlug,
+        fulfillmentType: "pickup" as const,
+        paymentMode: "pay_at_store" as const,
+        contact: {
+          name: "Cliente Idempotente FX4",
+          email: "fx4-idem@example.test",
+          phone: "(48) 99999-1234",
+        },
+        items: [{ productId, qty: 1 }],
+        acceptTerms: true as const,
+        idempotencyKey,
+      };
+
+      const initial = await placeOrder(placeInput, {
+        db: ctx.appDb,
+        actor: ANON_ACTOR,
+      });
+      expect(isOk(initial)).toBe(true);
+      if (!isOk(initial)) return;
+
+      // Disable pay_at_store after the order has already committed
+      const disabled = await setSetting(
+        admin,
+        "payment.payAtStoreEnabled",
+        false,
+        { db: ctx.appDb },
+      );
+      expect(isOk(disabled)).toBe(true);
+
+      // Retrying placeOrder with the same idempotencyKey must return the existing order
+      const retriedPlace = await placeOrder(placeInput, {
+        db: ctx.appDb,
+        actor: ANON_ACTOR,
+      });
+      expect(isOk(retriedPlace)).toBe(true);
+      if (isOk(retriedPlace)) {
+        expect(retriedPlace.value.orderId).toBe(initial.value.orderId);
+      }
+
+      // Retrying createOrder directly with the same idempotencyKey must also return the existing order
+      const retriedCreate = await createOrder(
+        ANON_ACTOR,
+        {
+          unitId,
+          fulfillmentType: "pickup",
+          paymentMode: "pay_at_store",
+          contact: placeInput.contact,
+          items: [{ productId, quantity: 1 }],
+          idempotencyKey,
+        },
+        { db: ctx.appDb },
+      );
+      expect(isOk(retriedCreate)).toBe(true);
+      if (isOk(retriedCreate)) {
+        expect(retriedCreate.value.id).toBe(initial.value.orderId);
+      }
+
+      // A brand-new idempotencyKey while disabled must still be rejected
+      const freshAttempt = await placeOrder(
+        {
+          ...placeInput,
+          idempotencyKey: randomUUID(),
+        },
+        { db: ctx.appDb, actor: ANON_ACTOR },
+      );
+      expect(isErr(freshAttempt) && freshAttempt.error.code).toBe(
+        "PaymentMethodUnavailable",
+      );
     });
   },
 );

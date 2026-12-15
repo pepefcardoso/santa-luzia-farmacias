@@ -34,10 +34,15 @@ import {
   type StoreLegalSettingsBundle,
   type UnitOrderSettingsBundle,
 } from "./SettingsConsole";
+import { parseSettingsTab } from "./tabs";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminSettingsPage() {
+export default async function AdminSettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const state = await getStaffSessionState();
 
   if (state.status === "unauthenticated") {
@@ -49,6 +54,8 @@ export default async function AdminSettingsPage() {
   }
 
   const { actor } = state;
+  const rawParams = await searchParams;
+  const initialTab = parseSettingsTab(rawParams.aba);
   const unitState = await resolveActiveAdminUnit(actor);
   const allowedUnitIds = unitState.units.map((u) => u.id);
 
@@ -114,6 +121,7 @@ export default async function AdminSettingsPage() {
     termsVersion,
     privacyVersion,
     returnsVersion,
+    cpfRetentionDays,
     indexingEnabled,
     storeEnabled,
     stockLowThreshold,
@@ -135,6 +143,7 @@ export default async function AdminSettingsPage() {
     getSettingWithMeta("legal.termsVersion", { fresh: true }),
     getSettingWithMeta("legal.privacyVersion", { fresh: true }),
     getSettingWithMeta("legal.returnsVersion", { fresh: true }),
+    getSettingWithMeta("privacy.cpfRetentionDays", { fresh: true }),
     getSettingWithMeta("store.indexingEnabled", { fresh: true }),
     getSettingWithMeta("store.enabled", { fresh: true }),
     getSettingWithMeta("stock.lowThreshold", { fresh: true }),
@@ -158,6 +167,7 @@ export default async function AdminSettingsPage() {
     maxItemsPerOrder,
     maxOpenPerCustomer,
     confirmationMode,
+    payAtStoreEnabled,
     pixEnabled,
     cardEnabled,
     pixProvider,
@@ -170,6 +180,7 @@ export default async function AdminSettingsPage() {
     getSettingWithMeta("orders.maxItemsPerOrder", { fresh: true }),
     getSettingWithMeta("orders.maxOpenPerCustomer", { fresh: true }),
     getSettingWithMeta("orders.confirmationMode", { fresh: true }),
+    getSettingWithMeta("payment.payAtStoreEnabled", { fresh: true }),
     getSettingWithMeta("payments.pix.enabled", { fresh: true }),
     getSettingWithMeta("payments.card.enabled", { fresh: true }),
     getSettingWithMeta("payments.pix.provider", { fresh: true }),
@@ -181,6 +192,7 @@ export default async function AdminSettingsPage() {
   ]);
 
   const paymentSettings: PaymentSettingsBundle = {
+    payAtStoreEnabled,
     pixEnabled,
     cardEnabled,
     pixProvider,
@@ -350,6 +362,7 @@ export default async function AdminSettingsPage() {
     termsVersion,
     privacyVersion,
     returnsVersion,
+    cpfRetentionDays,
     indexingEnabled,
   };
 
@@ -367,6 +380,7 @@ export default async function AdminSettingsPage() {
       currentPath="/admin/configuracoes"
     >
       <SettingsConsole
+        initialTab={initialTab}
         canManageLegal={canManageLegal}
         canManageUnits={canManageUnits}
         canManageStoreEnabled={canManageStoreEnabled}

@@ -62,6 +62,7 @@ test.describe("WS3: V1 feature-flag matrix on /checkout at 390x844 with axe", ()
       morrotesUnitId,
     );
     await upsertSetting(pool, "orders.maxOpenPerCustomer", 20);
+    await upsertSetting(pool, "payment.payAtStoreEnabled", true);
     await upsertSetting(pool, "payments.pix.enabled", false);
     await upsertSetting(pool, "payments.card.enabled", false);
     await upsertSetting(pool, "delivery.enabled", false, "unit", morrotesUnitId);
@@ -93,6 +94,7 @@ test.describe("WS3: V1 feature-flag matrix on /checkout at 390x844 with axe", ()
 
   test.afterAll(async () => {
     if (pool) {
+      await upsertSetting(pool, "payment.payAtStoreEnabled", true);
       await upsertSetting(pool, "payments.pix.enabled", false);
       await upsertSetting(pool, "payments.card.enabled", false);
       await upsertSetting(
@@ -238,5 +240,32 @@ test.describe("WS3: V1 feature-flag matrix on /checkout at 390x844 with axe", ()
       (v) => v.impact === "serious" || v.impact === "critical",
     );
     expect(serious).toEqual([]);
+  });
+
+  test("FX4 matrix [all payment methods off]: hides pay_at_store and blocks checkout", async ({
+    page,
+  }) => {
+    await upsertSetting(pool, "payment.payAtStoreEnabled", false);
+    await upsertSetting(pool, "payments.pix.enabled", false);
+    await upsertSetting(pool, "payments.card.enabled", false);
+    await upsertSetting(pool, "delivery.enabled", false, "unit", morrotesUnitId);
+
+    await seedCartAndOpenCheckout(page);
+
+    await expect(
+      page.locator('input[name="paymentMode"][value="pay_at_store"]'),
+    ).toHaveCount(0);
+    await expect(
+      page.locator('input[name="paymentMode"][value="online"]'),
+    ).toHaveCount(0);
+    await expect(
+      page.getByText(/Nenhuma forma de pagamento está habilitada/i),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Enviar pedido/i }),
+    ).toBeDisabled();
+
+    // Restore for any subsequent tests
+    await upsertSetting(pool, "payment.payAtStoreEnabled", true);
   });
 });

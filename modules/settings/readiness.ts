@@ -113,7 +113,7 @@ export async function evaluateStoreReadiness(
       detail: legalDataOk
         ? "Razão social, CNPJ, RT/CRF, AFE, licença sanitária e e-mail do encarregado preenchidos."
         : `Faltando ou inválido: ${missingLegalFields.join(", ")}.`,
-      fixHref: "/admin/configuracoes?aba=legal",
+      fixHref: "/admin/configuracoes?aba=loja",
       fixLabel: "Preencher dados legais",
     },
     {
@@ -124,7 +124,7 @@ export async function evaluateStoreReadiness(
       detail: legalVersionsOk
         ? "Termos, Privacidade e Trocas aprovados e sincronizados com a configuração."
         : versionIssues.join("; "),
-      fixHref: "/admin/configuracoes?aba=legal",
+      fixHref: "/admin/configuracoes?aba=loja",
       fixLabel: "Revisar versões legais",
     },
     {
@@ -217,11 +217,28 @@ export async function evaluateStoreReadiness(
   ];
 
   // WS3: Post-V1 feature flags status (informational — off by design in V1)
-  const [pixEnabled, cardEnabled, unitProfiles] = await Promise.all([
-    getSetting("payments.pix.enabled", { db: options?.db, fresh: true }),
-    getSetting("payments.card.enabled", { db: options?.db, fresh: true }),
-    listUnitProfiles({ db: options?.db }),
-  ]);
+  // FX4: Also read payment.payAtStoreEnabled to ensure at least 1 payment method is enabled.
+  const [payAtStoreEnabled, pixEnabled, cardEnabled, unitProfiles] =
+    await Promise.all([
+      getSetting("payment.payAtStoreEnabled", { db: options?.db, fresh: true }),
+      getSetting("payments.pix.enabled", { db: options?.db, fresh: true }),
+      getSetting("payments.card.enabled", { db: options?.db, fresh: true }),
+      listUnitProfiles({ db: options?.db }),
+    ]);
+  const anyPaymentMethodEnabled =
+    payAtStoreEnabled || pixEnabled || cardEnabled;
+
+  blockers.push({
+    id: "payment_method_enabled",
+    label: "Pelo menos 1 forma de pagamento habilitada",
+    ok: anyPaymentMethodEnabled,
+    severity: "blocker",
+    detail: anyPaymentMethodEnabled
+      ? "Pelo menos uma forma de pagamento (retirada na loja, Pix ou cartão) está ativa."
+      : "Todas as formas de pagamento estão desativadas. Habilite pagamento na retirada, Pix ou cartão.",
+    fixHref: "/admin/configuracoes?aba=pagamentos",
+    fixLabel: "Configurar pagamentos",
+  });
   const unitDeliveryStates = await Promise.all(
     unitProfiles.map((u) =>
       getSetting("delivery.enabled", {
