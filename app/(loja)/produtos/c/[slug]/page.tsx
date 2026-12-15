@@ -32,6 +32,9 @@ export async function generateMetadata({
   if (!storeEnabled) {
     return { robots: { index: false, follow: false } };
   }
+  const indexingEnabled = await getSetting("store.indexingEnabled", {
+    fresh: true,
+  });
 
   const cat = await getPublicCategoryBySlug(slug);
   if (!cat) {
@@ -43,7 +46,8 @@ export async function generateMetadata({
     firstString(sp.ordem) ||
       (Number(firstString(sp.pagina) ?? "1") || 1) > 1,
   );
-  const shouldIndex = list.total > 0 && !hasFiltersOrSort;
+  const shouldIndex =
+    indexingEnabled && list.total > 0 && !hasFiltersOrSort;
 
   return {
     title: `${cat.name} | Santa Luzia Farmácias`,

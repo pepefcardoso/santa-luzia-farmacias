@@ -65,6 +65,17 @@ export const SETTINGS_REGISTRY = {
     pii: false,
     description: "Liga ou desliga a loja online globalmente (kill switch global).",
   }),
+  "store.indexingEnabled": defineSetting({
+    key: "store.indexingEnabled",
+    schema: z.boolean(),
+    defaultValue: false,
+    scope: "global",
+    action: "settings.legal_manage",
+    sensitive: false,
+    pii: false,
+    description:
+      "Permite indexação da vitrine (sitemap e meta robots) por buscadores. Mantenha desligado durante o piloto fechado; ligar apenas no lançamento público.",
+  }),
   "store.noticeBanner": defineSetting({
     key: "store.noticeBanner",
     schema: nullableTrimmed(500),

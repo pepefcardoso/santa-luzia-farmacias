@@ -56,15 +56,20 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   ];
 
   let storeEnabled = false;
+  let indexingEnabled = false;
   try {
-    storeEnabled = await getSetting("store.enabled", { fresh: true });
+    [storeEnabled, indexingEnabled] = await Promise.all([
+      getSetting("store.enabled", { fresh: true }),
+      getSetting("store.indexingEnabled", { fresh: true }),
+    ]);
   } catch {
-    // Graceful fallback if DB is unreachable
+    // Graceful fallback if DB is unreachable (fail closed: no store URLs)
   }
 
   entries.push(...buildLegalSitemapEntries(baseUrl, LEGAL_DOCUMENTS, storeEnabled));
 
-  if (!storeEnabled) {
+  // FX5: during the closed pilot (`store.indexingEnabled = false`) no store catalog URL is listed.
+  if (!storeEnabled || !indexingEnabled) {
     return entries;
   }
 

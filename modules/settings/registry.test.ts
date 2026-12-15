@@ -167,4 +167,13 @@ describe("F2-01 AC-1: settings registry completeness and safety", () => {
       "settings.payment_manage",
     );
   });
+
+  it("FX5: store.indexingEnabled defaults to false, is global, boolean-only, and guarded by settings.legal_manage", () => {
+    const def = SETTINGS_REGISTRY["store.indexingEnabled"];
+    expect(def.defaultValue).toBe(false);
+    expect(def.scope).toBe("global");
+    expect(def.action).toBe("settings.legal_manage");
+    expect(def.schema.safeParse(true).success).toBe(true);
+    expect(def.schema.safeParse("true").success).toBe(false);
+  });
 });

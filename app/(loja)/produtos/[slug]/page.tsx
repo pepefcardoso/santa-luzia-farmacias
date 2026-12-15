@@ -31,7 +31,10 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const storeEnabled = await getSetting("store.enabled");
+  const [storeEnabled, indexingEnabled] = await Promise.all([
+    getSetting("store.enabled"),
+    getSetting("store.indexingEnabled"),
+  ]);
   if (!storeEnabled) {
     return { robots: { index: false, follow: false } };
   }
@@ -47,7 +50,10 @@ export async function generateMetadata({
     alternates: {
       canonical: `${getBaseUrl()}/produtos/${product.slug}`,
     },
-    robots: { index: true, follow: true },
+    // FX5: closed pilot keeps product pages out of search results until indexing is enabled
+    robots: indexingEnabled
+      ? { index: true, follow: true }
+      : { index: false, follow: false },
   };
 }
 

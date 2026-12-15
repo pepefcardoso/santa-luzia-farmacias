@@ -63,6 +63,8 @@ const saveStoreLegalFormSchema = z.object({
     .min(1, "Retenção mínima é de 1 dia.")
     .max(3650, "Retenção máxima é de 3650 dias."),
   cpfRetentionDaysVersion: versionFromForm,
+  indexingEnabled: boolFromForm,
+  indexingEnabledVersion: versionFromForm,
 });
 
 export const saveStoreLegalAction = withStaffAction(
@@ -71,7 +73,7 @@ export const saveStoreLegalAction = withStaffAction(
   async ({ actor, input }) => {
     const entries: Array<{
       key: SettingKey;
-      value: string | number | null;
+      value: string | number | boolean | null;
       expectedVersion: number;
     }> = [
       {
@@ -133,6 +135,11 @@ export const saveStoreLegalAction = withStaffAction(
         key: "privacy.cpfRetentionDays",
         value: input.cpfRetentionDays,
         expectedVersion: input.cpfRetentionDaysVersion,
+      },
+      {
+        key: "store.indexingEnabled",
+        value: input.indexingEnabled,
+        expectedVersion: input.indexingEnabledVersion,
       },
     ];
 
