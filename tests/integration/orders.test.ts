@@ -688,9 +688,29 @@ describe.skipIf(!hasDatabase)(
 
     it("FX4: preserves idempotent retry of pay_at_store order in createOrder and placeOrder after payment.payAtStoreEnabled is disabled", async () => {
       const admin = makeStaff("admin", []);
+      const { productId } = await seedUnitAndProduct(ctx, admin);
       const unitSlug = "km60" as const;
-      const { unitId, productId } = await seedUnitAndProduct(ctx, admin, {
-        slug: unitSlug,
+      const unitQuery = await ctx.migratorPool.query<{ id: string }>(
+        `SELECT id FROM "unit" WHERE "slug" = $1 LIMIT 1`,
+        [unitSlug],
+      );
+      const unitId = unitQuery.rows[0]!.id;
+      await ctx.migratorPool.query(
+        `INSERT INTO "unit_profile" ("unit_id", "address_line", "neighborhood", "city", "state", "cep", "phone", "whatsapp")
+         VALUES ($1, 'Rod. Norberto Brunato, 123', 'KM 60', 'Tubarão', 'SC', '88708-000', '(48) 3622-0001', '5548999990001')
+         ON CONFLICT ("unit_id") DO NOTHING`,
+        [unitId],
+      );
+      await setSetting(admin, "checkout.enabled", true, {
+        unitId,
+        db: ctx.appDb,
+      });
+      await applyStock(ctx.appDb, {
+        unitId,
+        productId,
+        newOnHand: 10,
+        reason: "MANUAL_EDIT",
+        actorId: admin.id,
       });
 
       const idempotencyKey = randomUUID();
