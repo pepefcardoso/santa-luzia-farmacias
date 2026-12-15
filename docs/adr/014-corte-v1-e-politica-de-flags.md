@@ -36,3 +36,9 @@ O código das Fases 1, 2, 3a, 3b, 3c e 3d já reside no monolito modular, porém
 
 - **Remover o código de 3b/3c/3d em branch separada:** alto custo de manutenção/merge e risco de regressão silenciosa.
 - **Lançar V1 já com Pix e entrega nas duas unidades:** amplia simultaneamente riscos financeiros, logísticos e operacionais sem dados de operação real.
+
+## Adendo — Risco aceito no piloto fechado (2026-12-14)
+
+- **Contexto:** durante o piloto fechado da unidade Morrotes, `store.enabled = true` e `checkout.enabled = true` (apenas em `morrotes`), sem bloqueio por convite ou senha na vitrine pública (apenas ausência de link público na landing e exclusão de indexação/sitemap conforme FX5).
+- **Risco aceito:** qualquer pessoa que receba ou conheça a URL direta da loja pode concluir um pedido de retirada em Morrotes enquanto `store.enabled = true`.
+- **Mitigação e gatilho de revisão:** registrar a contagem diária de pedidos do piloto em `docs/ops/pilot-log-template.md`; caso o volume acumulado atinja **15 pedidos** antes do encerramento formal do piloto, pausar ou revisar imediatamente a continuidade com a direção (incluindo eventual acionamento do kill switch `checkout.enabled = false` em Morrotes).
