@@ -113,7 +113,7 @@ export async function evaluateStoreReadiness(
       detail: legalDataOk
         ? "Razão social, CNPJ, RT/CRF, AFE, licença sanitária e e-mail do encarregado preenchidos."
         : `Faltando ou inválido: ${missingLegalFields.join(", ")}.`,
-      fixHref: "/admin/configuracoes?aba=legal",
+      fixHref: "/admin/configuracoes?aba=loja",
       fixLabel: "Preencher dados legais",
     },
     {
@@ -124,7 +124,7 @@ export async function evaluateStoreReadiness(
       detail: legalVersionsOk
         ? "Termos, Privacidade e Trocas aprovados e sincronizados com a configuração."
         : versionIssues.join("; "),
-      fixHref: "/admin/configuracoes?aba=legal",
+      fixHref: "/admin/configuracoes?aba=loja",
       fixLabel: "Revisar versões legais",
     },
     {

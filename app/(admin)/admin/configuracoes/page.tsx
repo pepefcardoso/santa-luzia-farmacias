@@ -34,10 +34,15 @@ import {
   type StoreLegalSettingsBundle,
   type UnitOrderSettingsBundle,
 } from "./SettingsConsole";
+import { parseSettingsTab } from "./tabs";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminSettingsPage() {
+export default async function AdminSettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const state = await getStaffSessionState();
 
   if (state.status === "unauthenticated") {
@@ -49,6 +54,8 @@ export default async function AdminSettingsPage() {
   }
 
   const { actor } = state;
+  const rawParams = await searchParams;
+  const initialTab = parseSettingsTab(rawParams.aba);
   const unitState = await resolveActiveAdminUnit(actor);
   const allowedUnitIds = unitState.units.map((u) => u.id);
 
@@ -367,6 +374,7 @@ export default async function AdminSettingsPage() {
       currentPath="/admin/configuracoes"
     >
       <SettingsConsole
+        initialTab={initialTab}
         canManageLegal={canManageLegal}
         canManageUnits={canManageUnits}
         canManageStoreEnabled={canManageStoreEnabled}
