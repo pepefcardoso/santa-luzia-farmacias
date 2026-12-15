@@ -11,6 +11,15 @@
 - **Encerramento:** `YYYY-MM-DD`
 - **Responsável operacional:** `__________`
 - **Plantão técnico:** Dono do repositório
+- **Risco aceito (ADR-014):** enquanto `store.enabled = true`, qualquer pessoa com a URL direta pode fazer pedido em Morrotes; ao atingir **15 pedidos acumulados**, revisar imediatamente com a direção.
+
+## Contagem diária de pedidos do piloto
+
+| Data (BRT) | Pedidos no dia | Acumulado | Atingiu gatilho de 15 pedidos? (S/N) | Observações |
+|---|---|---|---|---|
+| `YYYY-MM-DD` | | | | |
+| `YYYY-MM-DD` | | | | |
+| `YYYY-MM-DD` | | | | |
 
 ## Planilha de pedidos do piloto
 
