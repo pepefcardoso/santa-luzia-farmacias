@@ -121,6 +121,7 @@ export default async function AdminSettingsPage({
     termsVersion,
     privacyVersion,
     returnsVersion,
+    cpfRetentionDays,
     storeEnabled,
     stockLowThreshold,
     stockSafetyMargin,
@@ -141,6 +142,7 @@ export default async function AdminSettingsPage({
     getSettingWithMeta("legal.termsVersion", { fresh: true }),
     getSettingWithMeta("legal.privacyVersion", { fresh: true }),
     getSettingWithMeta("legal.returnsVersion", { fresh: true }),
+    getSettingWithMeta("privacy.cpfRetentionDays", { fresh: true }),
     getSettingWithMeta("store.enabled", { fresh: true }),
     getSettingWithMeta("stock.lowThreshold", { fresh: true }),
     getSettingWithMeta("stock.safetyMargin", { fresh: true }),
@@ -355,6 +357,7 @@ export default async function AdminSettingsPage({
     termsVersion,
     privacyVersion,
     returnsVersion,
+    cpfRetentionDays,
   };
 
   const stockSettings: StockSettingsBundle = {

@@ -18,7 +18,7 @@ Este documento consolida **todos os marcadores `[[PREENCHER]]` e `[[CONFIRMAR CO
 | `store.legal.dpoEmail` | E-mail oficial do Encarregado de Dados (DPO / LGPD) | Direção / Jurídico | [ ] Pendente |
 | `orders.notifyEmails` (Morrotes) | Lista de e-mails da equipe de Morrotes para alertas de pedido/SLA | Gerência Morrotes | [ ] Pendente |
 | `orders.pickupHoldHours` e `orders.confirmationMode` | Valores oficiais e registro de quem decidiu (padrão: `48` h e `manual`) | Direção / Gerência Morrotes | [ ] Pendente |
-| `privacy.cpfRetentionDays` | Prazo de retenção do CPF opcional na nota (padrão 30 dias — validar com contador/jurídico) | Contador / Jurídico | [ ] Pendente |
+| `privacy.cpfRetentionDays` | Prazo de retenção do CPF opcional na nota — configurável em `/admin/configuracoes?aba=loja` (padrão: 30 dias — validar com contador/jurídico) | Contador / Jurídico | [ ] Pendente |
 | Perfil, horários e feriados de Morrotes | Endereço, telefone, WhatsApp, horários e feriados em `/admin/configuracoes?aba=horarios` | Gerência Morrotes | [ ] Pendente |
 | Fluxo e responsável LGPD (`/admin/privacidade`) | Quem responde às solicitações de titulares e em quantos dias | DPO / Jurídico | [ ] Pendente |
 
