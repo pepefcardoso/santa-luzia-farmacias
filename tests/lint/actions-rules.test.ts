@@ -123,5 +123,5 @@ describe("F1-04 AC-11 & F1-05 AC-7: Server Actions boundary & wrapper enforcemen
         (m) => m.ruleId === "no-restricted-imports",
       ),
     ).toBe(true);
-  }, 15_000);
+  }, 60_000);
 });

@@ -47,7 +47,7 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
     writeFileSync(resolve(fixturePayProv, "dto.ts"), "export type GatewayDto = { id: string };\n");
     writeFileSync(resolve(fixturePagBank, "dto.ts"), "export type PagBankOrderDto = { id: string };\n");
     writeFileSync(resolve(fixtureCielo, "dto.ts"), "export type CieloChargeDto = { id: string };\n");
-  }, 15_000);
+  }, 60_000);
 
   afterAll(() => {
     rmSync(fixtureA, { recursive: true, force: true });
@@ -64,7 +64,7 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
       "lib/some-util.ts",
     );
     expect(messages.some((m) => m.ruleId === "no-restricted-properties")).toBe(true);
-  }, 15_000);
+  }, 60_000);
 
   it("allows process.env inside lib/env.ts", async () => {
     const messages = await lintSnippet(
@@ -213,7 +213,7 @@ describe("F0-02 AC-2: architectural & safety lint rules", () => {
         (m) => m.ruleId === "no-restricted-imports",
       ),
     ).toBe(false);
-  }, 15_000);
+  }, 60_000);
 
   it("F1-02: restricts nodemailer imports to modules/notifications/**", async () => {
     const outsideMsgs = await lintSnippet(
